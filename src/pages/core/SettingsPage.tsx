@@ -104,7 +104,6 @@ const FLAG_LABELS: Array<{
   { key: 'memoryMaintenance', label: 'Memory Maintenance', group: 'Agent Tools' },
   { key: 'promptRefiner', label: 'Prompt Refiner', group: 'Agent Tools' },
   { key: 'usage', label: 'AI Usage', group: 'Agent Tools' },
-  { key: 'graphify', label: 'Graphify', group: 'Engineering' },
   { key: 'mastery', label: 'Engineering Mastery', group: 'Engineering' },
 ];
 
@@ -718,7 +717,7 @@ bash /Volumes/dev/orca-new/fork/scripts/local-push-gateway.sh install \\
                 <div className="flex items-center justify-between gap-3">
                   <div>
                     <h2 className="text-sm font-semibold tracking-tight text-foreground">
-                      Private Fork Studio ({enabledForkCount}/10)
+                      Private Fork Studio ({enabledForkCount}/{FLAG_LABELS.length})
                     </h2>
                     <p className="text-xs text-muted-foreground mt-0.5">
                       Toggle individual Fork Studio pages in the IconRail, Sidebar &amp; Spotlight.

@@ -22,7 +22,6 @@ export type TopLevelViewId =
   | 'fork:memory-maintenance'
   | 'fork:prompt-refiner'
   | 'fork:usage'
-  | 'fork:graphify'
   | 'fork:mastery'
 
 export type InspectorTabId = 'files' | 'search' | 'git' | 'vault' | 'ports' | 'checks'
@@ -73,7 +72,6 @@ const FORK_FLAG_TO_VIEW: Record<keyof ForkFeatureFlags, TopLevelViewId> = {
   memoryMaintenance: 'fork:memory-maintenance',
   promptRefiner: 'fork:prompt-refiner',
   usage: 'fork:usage',
-  graphify: 'fork:graphify',
   mastery: 'fork:mastery'
 }
 

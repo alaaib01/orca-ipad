@@ -1341,56 +1341,179 @@ async function forkCall<T = unknown>(method: string, params?: unknown): Promise<
 }
 
 export const forkApi = {
-  /** 1. Git Control (`fork.git-control.call`) */
+  /** 1. Git Control (`fork.git-control.call` — all repo ops take `cwd: SafeAbsPath`) */
   gitControl: {
     call: <T = unknown>(params: Record<string, unknown>) =>
       forkCall<T>('fork.git-control.call', params),
-    stashList: (repoPath: string) =>
-      forkCall<unknown>('fork.git-control.call', { op: 'stashList', repoPath }),
-    reflogList: (repoPath: string, limit?: number) =>
-      forkCall<unknown>('fork.git-control.call', {
-        op: 'reflogList',
-        repoPath,
-        ...(limit !== undefined ? { limit } : {})
-      }),
-    conflictsList: (repoPath: string) =>
-      forkCall<unknown>('fork.git-control.call', { op: 'conflictsList', repoPath }),
-    forgeListReviews: (repoPath: string) =>
-      forkCall<unknown>('fork.git-control.call', { op: 'forgeListReviews', repoPath }),
-    pipelinesList: (repoPath: string) =>
-      forkCall<unknown>('fork.git-control.call', { op: 'pipelinesList', repoPath }),
-    worktreesList: (repoPath: string) =>
-      forkCall<unknown>('fork.git-control.call', { op: 'worktreesList', repoPath }),
-    refs: (repoPath: string) =>
-      forkCall<unknown>('fork.git-control.call', { op: 'refs', repoPath }),
-    log: (repoPath: string, limit?: number) =>
-      forkCall<unknown>('fork.git-control.call', {
-        op: 'log',
-        repoPath,
-        ...(limit !== undefined ? { limit } : {})
-      }),
-    status: (repoPath: string) =>
-      forkCall<unknown>('fork.git-control.call', { op: 'status', repoPath }),
-    diff: (repoPath: string, file?: string, staged?: boolean) =>
+    repoState: (cwd: string) =>
+      forkCall<unknown>('fork.git-control.call', { op: 'repoState', cwd }),
+    status: (cwd: string) =>
+      forkCall<unknown>('fork.git-control.call', { op: 'status', cwd }),
+    diff: (cwd: string, file: string, staged: boolean, untracked?: boolean) =>
       forkCall<unknown>('fork.git-control.call', {
         op: 'diff',
-        repoPath,
-        ...(file ? { file } : {}),
-        ...(staged !== undefined ? { staged } : {})
+        cwd,
+        file,
+        staged,
+        ...(untracked !== undefined ? { untracked } : {})
       }),
-    commit: (repoPath: string, message: string, amend?: boolean) =>
+    stage: (cwd: string, paths?: string[], all?: boolean) =>
+      forkCall<unknown>('fork.git-control.call', {
+        op: 'stage',
+        cwd,
+        ...(paths ? { paths } : {}),
+        ...(all !== undefined ? { all } : {})
+      }),
+    unstage: (cwd: string, paths?: string[], all?: boolean) =>
+      forkCall<unknown>('fork.git-control.call', {
+        op: 'unstage',
+        cwd,
+        ...(paths ? { paths } : {}),
+        ...(all !== undefined ? { all } : {})
+      }),
+    discard: (cwd: string, paths: string[], untracked?: boolean) =>
+      forkCall<unknown>('fork.git-control.call', {
+        op: 'discard',
+        cwd,
+        paths,
+        ...(untracked !== undefined ? { untracked } : {})
+      }),
+    commit: (cwd: string, message: string, opts?: { amend?: boolean; signoff?: boolean; pushAfter?: boolean }) =>
       forkCall<unknown>('fork.git-control.call', {
         op: 'commit',
-        repoPath,
+        cwd,
         message,
-        ...(amend !== undefined ? { amend } : {})
+        ...(opts?.amend !== undefined ? { amend: opts.amend } : {}),
+        ...(opts?.signoff !== undefined ? { signoff: opts.signoff } : {}),
+        ...(opts?.pushAfter !== undefined ? { pushAfter: opts.pushAfter } : {})
       }),
-    aiCommitMessage: (repoPath: string, agent?: string) =>
-      forkCall<unknown>('fork.git-control.call', {
+    aiCommitMessage: (cwd: string, agent: 'claude' | 'codex' | 'gemini' = 'claude', instructions?: string) =>
+      forkCall<{ message: string }>('fork.git-control.call', {
         op: 'aiCommitMessage',
-        repoPath,
-        ...(agent ? { agent } : {})
-      })
+        cwd,
+        agent,
+        ...(instructions ? { instructions } : {})
+      }),
+    aiPreCommitReview: (cwd: string, agent: 'claude' | 'codex' | 'gemini' = 'claude') =>
+      forkCall<{ review: string }>('fork.git-control.call', { op: 'aiPreCommitReview', cwd, agent }),
+    preCommitCheck: (cwd: string) =>
+      forkCall<unknown>('fork.git-control.call', { op: 'preCommitCheck', cwd }),
+    fetch: (cwd: string, opts?: { remote?: string; prune?: boolean; all?: boolean }) =>
+      forkCall<unknown>('fork.git-control.call', { op: 'fetch', cwd, ...(opts ?? {}) }),
+    pull: (cwd: string, opts?: { mode?: 'merge' | 'rebase' | 'ff-only'; remote?: string; branch?: string }) =>
+      forkCall<unknown>('fork.git-control.call', { op: 'pull', cwd, ...(opts ?? {}) }),
+    push: (cwd: string, opts?: { remote?: string; branch?: string; forceWithLease?: boolean; tags?: boolean; setUpstream?: boolean }) =>
+      forkCall<unknown>('fork.git-control.call', { op: 'push', cwd, ...(opts ?? {}) }),
+
+    // Graph / Log / Refs / Branches
+    log: (cwd: string, opts?: { limit?: number; skip?: number; all?: boolean; search?: string; searchMode?: 'all' | 'message' | 'author' | 'file' | 'hash'; ref?: string }) =>
+      forkCall<unknown>('fork.git-control.call', { op: 'log', cwd, ...(opts ?? {}) }),
+    commitShow: (cwd: string, hash: string) =>
+      forkCall<unknown>('fork.git-control.call', { op: 'commitShow', cwd, hash }),
+    commitFileDiff: (cwd: string, hash: string, file: string) =>
+      forkCall<{ diff: string }>('fork.git-control.call', { op: 'commitFileDiff', cwd, hash, file }),
+    refs: (cwd: string) =>
+      forkCall<unknown>('fork.git-control.call', { op: 'refs', cwd }),
+    checkout: (cwd: string, target: string, opts?: { autoStash?: boolean; createBranch?: boolean }) =>
+      forkCall<unknown>('fork.git-control.call', { op: 'checkout', cwd, target, ...(opts ?? {}) }),
+    branchCreate: (cwd: string, name: string, opts?: { startPoint?: string; checkout?: boolean }) =>
+      forkCall<unknown>('fork.git-control.call', { op: 'branchCreate', cwd, name, ...(opts ?? {}) }),
+    branchDelete: (cwd: string, name: string, opts?: { force?: boolean; deleteRemote?: boolean; remote?: string }) =>
+      forkCall<unknown>('fork.git-control.call', { op: 'branchDelete', cwd, name, ...(opts ?? {}) }),
+    merge: (cwd: string, branch: string, opts?: { noFf?: boolean; squash?: boolean }) =>
+      forkCall<unknown>('fork.git-control.call', { op: 'merge', cwd, branch, ...(opts ?? {}) }),
+    rebase: (cwd: string, onto: string) =>
+      forkCall<unknown>('fork.git-control.call', { op: 'rebase', cwd, onto }),
+    cherryPick: (cwd: string, hash: string) =>
+      forkCall<unknown>('fork.git-control.call', { op: 'cherryPick', cwd, hash }),
+    revert: (cwd: string, hash: string) =>
+      forkCall<unknown>('fork.git-control.call', { op: 'revert', cwd, hash }),
+    reset: (cwd: string, target: string, mode: 'soft' | 'mixed' | 'hard' = 'mixed') =>
+      forkCall<unknown>('fork.git-control.call', { op: 'reset', cwd, target, mode }),
+
+    // Stashes
+    stashList: (cwd: string) =>
+      forkCall<{ stashes: unknown[] }>('fork.git-control.call', { op: 'stashList', cwd }),
+    stashPush: (cwd: string, message?: string, includeUntracked = true) =>
+      forkCall<{ pushed: boolean }>('fork.git-control.call', {
+        op: 'stashPush',
+        cwd,
+        ...(message ? { message } : {}),
+        includeUntracked
+      }),
+    stashOp: (cwd: string, action: 'apply' | 'pop' | 'drop', index: number) =>
+      forkCall<unknown>('fork.git-control.call', { op: 'stashOp', cwd, action, index }),
+    stashShow: (cwd: string, index: number) =>
+      forkCall<{ diff: string }>('fork.git-control.call', { op: 'stashShow', cwd, index }),
+
+    // Reflog & Bisect
+    reflogList: (cwd: string, limit = 60) =>
+      forkCall<{ entries: unknown[] }>('fork.git-control.call', { op: 'reflogList', cwd, limit }),
+    bisectAction: (cwd: string, action: 'start' | 'good' | 'bad' | 'skip' | 'reset', opts?: { badRef?: string; goodRef?: string }) =>
+      forkCall<{ output: string }>('fork.git-control.call', { op: 'bisectAction', cwd, action, ...(opts ?? {}) }),
+
+    // Conflicts & Sequencer
+    conflictsList: (cwd: string) =>
+      forkCall<{ files: string[] }>('fork.git-control.call', { op: 'conflictsList', cwd }),
+    conflictRead: (cwd: string, file: string) =>
+      forkCall<unknown>('fork.git-control.call', { op: 'conflictRead', cwd, file }),
+    conflictWrite: (cwd: string, file: string, content: string, stage = true) =>
+      forkCall<{ saved: boolean }>('fork.git-control.call', { op: 'conflictWrite', cwd, file, content, stage }),
+    sequencerAction: (cwd: string, action: 'continue' | 'skip' | 'abort') =>
+      forkCall<{ output: string }>('fork.git-control.call', { op: 'sequencerAction', cwd, action }),
+    aiResolveConflict: (cwd: string, file: string, agent: 'claude' | 'codex' | 'gemini' = 'claude') =>
+      forkCall<{ resolved: string }>('fork.git-control.call', { op: 'aiResolveConflict', cwd, file, agent }),
+
+    // Reviews (PR / MR)
+    forgeListReviews: (cwd: string, opts?: { scope?: 'forMe' | 'mine' | 'all'; state?: 'open' | 'all'; page?: number }) =>
+      forkCall<{ provider: string; reviews: unknown[] }>('fork.git-control.call', {
+        op: 'forgeListReviews',
+        cwd,
+        ...(opts ?? {})
+      }),
+    forgeReviewDetail: (cwd: string, number: number) =>
+      forkCall<unknown>('fork.git-control.call', { op: 'forgeReviewDetail', cwd, number }),
+    forgeCreateReview: (cwd: string, params: { title: string; body: string; targetBranch?: string; draft?: boolean }) =>
+      forkCall<{ url: string }>('fork.git-control.call', { op: 'forgeCreateReview', cwd, ...params }),
+    forgeApproveReview: (cwd: string, number: number) =>
+      forkCall<{ approved: boolean }>('fork.git-control.call', { op: 'forgeApproveReview', cwd, number }),
+    forgeCommentReview: (cwd: string, number: number, body: string) =>
+      forkCall<{ commented: boolean }>('fork.git-control.call', { op: 'forgeCommentReview', cwd, number, body }),
+    forgeMergeReview: (cwd: string, number: number, opts?: { squash?: boolean; deleteSource?: boolean; whenCiPasses?: boolean }) =>
+      forkCall<{ merged: boolean }>('fork.git-control.call', { op: 'forgeMergeReview', cwd, number, ...(opts ?? {}) }),
+    aiPreReviewBranch: (cwd: string, targetBranch: string, agent: 'claude' | 'codex' | 'gemini' = 'claude') =>
+      forkCall<{ review: string }>('fork.git-control.call', { op: 'aiPreReviewBranch', cwd, targetBranch, agent }),
+
+    // Pipelines / CI
+    pipelinesList: (cwd: string, opts?: { branch?: string; limit?: number }) =>
+      forkCall<{ provider: string; runs: unknown[] }>('fork.git-control.call', {
+        op: 'pipelinesList',
+        cwd,
+        ...(opts ?? {})
+      }),
+    pipelineJobs: (cwd: string, runId: string) =>
+      forkCall<{ jobs: unknown[] }>('fork.git-control.call', { op: 'pipelineJobs', cwd, runId }),
+    pipelineJobLog: (cwd: string, runId: string, jobId: string) =>
+      forkCall<{ log: string }>('fork.git-control.call', { op: 'pipelineJobLog', cwd, runId, jobId }),
+    pipelineAction: (cwd: string, runId: string, action: 'retry' | 'cancel') =>
+      forkCall<unknown>('fork.git-control.call', { op: 'pipelineAction', cwd, runId, action }),
+
+    // Worktrees
+    worktreesList: (cwd: string) =>
+      forkCall<{ worktrees: unknown[] }>('fork.git-control.call', { op: 'worktreesList', cwd }),
+    worktreeAdd: (cwd: string, params: { path: string; branch?: string; newBranch?: string; base?: string }) =>
+      forkCall<{ added: boolean }>('fork.git-control.call', { op: 'worktreeAdd', cwd, ...params }),
+    worktreeRemove: (cwd: string, path: string, force?: boolean) =>
+      forkCall<{ removed: boolean }>('fork.git-control.call', {
+        op: 'worktreeRemove',
+        cwd,
+        path,
+        ...(force !== undefined ? { force } : {})
+      }),
+    worktreeLock: (cwd: string, path: string, lock: boolean) =>
+      forkCall<{ locked: boolean }>('fork.git-control.call', { op: 'worktreeLock', cwd, path, lock }),
+    worktreePrune: (cwd: string) =>
+      forkCall<{ pruned: boolean }>('fork.git-control.call', { op: 'worktreePrune', cwd })
   },
 
   /** 2. Plans (`fork.plans.call` — all 20 store + sidecar ops) */
@@ -1632,17 +1755,51 @@ export const forkApi = {
     showConfig: () =>
       forkCall<unknown>('fork.skills-context.call', { request: { op: 'showConfig' } }),
     sources: () => forkCall<unknown>('fork.skills-context.call', { request: { op: 'sources' } }),
-    status: (target?: unknown) =>
+    validate: (config?: Record<string, unknown>) =>
+      forkCall<unknown>('fork.skills-context.call', {
+        request: { op: 'validate', ...(config !== undefined ? { config } : {}) }
+      }),
+    resolve: (config?: Record<string, unknown>) =>
+      forkCall<unknown>('fork.skills-context.call', {
+        request: { op: 'resolve', ...(config !== undefined ? { config } : {}) }
+      }),
+    status: (target?: { kind: 'global' } | { kind: 'worktree'; id: string }) =>
       forkCall<unknown>('fork.skills-context.call', {
         request: { op: 'status', ...(target !== undefined ? { target } : {}) }
       }),
-    preview: (target: unknown, config?: unknown) =>
+    preview: (
+      target: { kind: 'global' } | { kind: 'worktree'; id: string },
+      config?: Record<string, unknown>
+    ) =>
       forkCall<unknown>('fork.skills-context.call', {
         request: { op: 'preview', target, ...(config !== undefined ? { config } : {}) }
       }),
-    apply: (target: unknown, confirmToken?: string) =>
+    saveConfig: (config: Record<string, unknown>, confirmToken?: string) =>
+      forkCall<unknown>('fork.skills-context.call', {
+        request: { op: 'saveConfig', config },
+        ...(confirmToken ? { confirmToken } : {})
+      }),
+    apply: (
+      target: { kind: 'global' } | { kind: 'worktree'; id: string },
+      confirmToken?: string
+    ) =>
       forkCall<unknown>('fork.skills-context.call', {
         request: { op: 'apply', target },
+        ...(confirmToken ? { confirmToken } : {})
+      }),
+    group: (
+      params: {
+        action: 'create' | 'update' | 'delete'
+        name: string
+        skills?: string[]
+        extends?: string
+        description?: string
+        config?: Record<string, unknown>
+      },
+      confirmToken?: string
+    ) =>
+      forkCall<unknown>('fork.skills-context.call', {
+        request: { op: 'group', ...params },
         ...(confirmToken ? { confirmToken } : {})
       })
   },
@@ -1655,22 +1812,34 @@ export const forkApi = {
       forkCall<unknown>('fork.memoryMaintenance.call', { op: 'capabilities' }),
     preview: (params: Record<string, unknown>) =>
       forkCall<unknown>('fork.memoryMaintenance.call', { op: 'preview', ...params }),
-    browse: (agent: string, scopePaths: string[], extra?: Record<string, unknown>) =>
+    browse: (
+      agent: 'claude' | 'codex',
+      scopePaths: string[],
+      extra?: { query?: string; tryTask?: { prompt: string; file?: string } }
+    ) =>
       forkCall<unknown>('fork.memoryMaintenance.browse', {
         op: 'browse',
         agent,
         hostId: 'local',
         scopePaths,
-        ...(extra ?? {})
+        ...(extra?.query ? { query: extra.query } : {}),
+        ...(extra?.tryTask ? { tryTask: extra.tryTask } : {})
       }),
     cleanup: (
       op: 'classify' | 'archive' | 'delete' | 'summarizeDelete' | 'restore',
       params: Record<string, unknown>
-    ) => forkCall<unknown>('fork.memoryMaintenance.cleanup', { op, ...params }),
-    handoff: (params: Record<string, unknown>) =>
-      forkCall<unknown>('fork.memoryMaintenance.handoff', params),
+    ) => forkCall<unknown>('fork.memoryMaintenance.cleanup', { op, hostId: 'local', ...params }),
+    handoff: (
+      op: 'measure' | 'summarize' | 'finish',
+      params: Record<string, unknown>
+    ) =>
+      forkCall<unknown>('fork.memoryMaintenance.handoff', {
+        op,
+        ...(op !== 'finish' ? { hostId: 'local' } : {}),
+        ...params
+      }),
     history: async (): Promise<{ runs: unknown[]; stats: unknown }> => {
-      const res = await forkCall<Record<string, unknown>>('fork.memoryMaintenance.history')
+      const res = await forkCall<Record<string, unknown>>('fork.memoryMaintenance.history', null)
       return {
         runs: Array.isArray(res?.runs) ? res.runs : [],
         stats: res?.stats ?? null
@@ -1679,7 +1848,12 @@ export const forkApi = {
     memory: (
       op: 'propose' | 'audit' | 'reopen' | 'apply' | 'discard',
       params: Record<string, unknown>
-    ) => forkCall<unknown>('fork.memoryMaintenance.memory', { op, ...params }),
+    ) =>
+      forkCall<unknown>('fork.memoryMaintenance.memory', {
+        op,
+        ...(op === 'propose' || op === 'audit' || op === 'reopen' ? { hostId: 'local' } : {}),
+        ...params
+      }),
     triggers: (params: Record<string, unknown>) =>
       forkCall<unknown>('fork.memoryMaintenance.triggers', params)
   },
@@ -1702,51 +1876,65 @@ export const forkApi = {
       forkCall<unknown>('fork.promptRefiner.call', { op: 'grill', ...params })
   },
 
-  /** 8. AI Usage (`usage.call` with `{ method, params }` + `accounts.list`) */
+  /** 8. AI Usage (`accounts.list` / `accounts.subscribe` for rate limits + `usage.call` for token/cost analytics) */
   usage: {
     call: <T = unknown>(method: string, params?: Record<string, unknown>) =>
-      orcaRpc.call<T>('usage.call', { method, ...(params ? { params } : {}) }),
-    claudeSummary: (params?: Record<string, unknown>) =>
+      orcaRpc.call<T>('usage.call', { method, ...(params !== undefined ? { params } : {}) }),
+    getScanState: (prefix: 'claudeUsage' | 'codexUsage' | 'openCodeUsage' | 'museUsage') =>
+      orcaRpc.call<unknown>('usage.call', { method: `${prefix}:getScanState` }),
+    setAnalyticsEnabled: (
+      prefix: 'claudeUsage' | 'codexUsage' | 'openCodeUsage' | 'museUsage',
+      enabled: boolean
+    ) => orcaRpc.call<unknown>('usage.call', { method: `${prefix}:setEnabled`, params: { enabled } }),
+    refreshAnalytics: (
+      prefix: 'claudeUsage' | 'codexUsage' | 'openCodeUsage' | 'museUsage',
+      force = true
+    ) => orcaRpc.call<unknown>('usage.call', { method: `${prefix}:refresh`, params: { force } }),
+    getSnapshot: (
+      prefix: 'claudeUsage' | 'codexUsage' | 'openCodeUsage' | 'museUsage',
+      scope: 'orca' | 'all' = 'all',
+      range: '7d' | '30d' | '90d' | 'all' = '30d',
+      limit = 20
+    ) =>
+      orcaRpc.call<unknown>('usage.call', {
+        method: `${prefix}:getSnapshot`,
+        params: { scope, range, limit }
+      }),
+    claudeSummary: (scope: 'orca' | 'all' = 'all', range: '7d' | '30d' | '90d' | 'all' = '30d') =>
       orcaRpc.call<unknown>('usage.call', {
         method: 'claudeUsage:getSummary',
-        ...(params ? { params } : {})
+        params: { scope, range }
       }),
-    codexSummary: (params?: Record<string, unknown>) =>
+    codexSummary: (scope: 'orca' | 'all' = 'all', range: '7d' | '30d' | '90d' | 'all' = '30d') =>
       orcaRpc.call<unknown>('usage.call', {
         method: 'codexUsage:getSummary',
-        ...(params ? { params } : {})
+        params: { scope, range }
       }),
-    openCodeSummary: (params?: Record<string, unknown>) =>
+    openCodeSummary: (scope: 'orca' | 'all' = 'all', range: '7d' | '30d' | '90d' | 'all' = '30d') =>
       orcaRpc.call<unknown>('usage.call', {
         method: 'openCodeUsage:getSummary',
-        ...(params ? { params } : {})
+        params: { scope, range }
       }),
-    museSummary: (params?: Record<string, unknown>) =>
+    museSummary: (scope: 'orca' | 'all' = 'all', range: '7d' | '30d' | '90d' | 'all' = '30d') =>
       orcaRpc.call<unknown>('usage.call', {
         method: 'museUsage:getSummary',
-        ...(params ? { params } : {})
+        params: { scope, range }
       }),
-    accounts: <T = unknown>() => orcaRpc.call<T>('accounts.list', {})
+    accounts: <T = unknown>(params?: {
+      refreshUsage?: boolean
+      refreshStaleUsage?: boolean
+      refreshProvider?: 'grok' | 'cursor' | 'copilot' | 'opencode-go' | 'zcode' | 'deepseek'
+      displayedAccounts?: Array<'claude' | 'codex'>
+    }) => orcaRpc.call<T>('accounts.list', params ?? { refreshUsage: true }),
+    subscribeAccounts: (handlers: RpcSubscriptionHandlers<unknown>): RpcSubscriptionHandle =>
+      orcaRpc.subscribe('accounts.subscribe', null, handlers),
+    selectClaude: (accountId: string | null) =>
+      orcaRpc.call<unknown>('accounts.selectClaude', { accountId }),
+    selectCodex: (accountId: string | null) =>
+      orcaRpc.call<unknown>('accounts.selectCodex', { accountId })
   },
 
-  /** 9. Graphify (`fork.graphify.call` with `{ op, workspace: { kind, id } }`) */
-  graphify: {
-    call: <T = unknown>(
-      op:
-        | 'status'
-        | 'initialize'
-        | 'update'
-        | 'rebuild'
-        | 'excludeOutput'
-        | 'enrich'
-        | 'enrichStop'
-        | 'enrichAgy',
-      workspace: { kind: 'worktree' | 'folder'; id: string },
-      extra?: Record<string, unknown>
-    ) => forkCall<T>('fork.graphify.call', { op, workspace, ...(extra ?? {}) })
-  },
-
-  /** 10. Engineering Mastery (`fork.mastery.call` — always includes `hostId: 'local'`) */
+  /** 9. Engineering Mastery (`fork.mastery.call` — always includes `hostId: 'local'`) */
   mastery: {
     call: <T = unknown>(
       op:

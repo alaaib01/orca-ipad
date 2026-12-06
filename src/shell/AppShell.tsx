@@ -40,7 +40,6 @@ const SkillsContextPage = lazy(() => import('@/pages/fork/SkillsContextPage').th
 const MemoryMaintenancePage = lazy(() => import('@/pages/fork/MemoryMaintenancePage').then((m) => ({ default: m.MemoryMaintenancePage })));
 const PromptRefinerPage = lazy(() => import('@/pages/fork/PromptRefinerPage').then((m) => ({ default: m.PromptRefinerPage })));
 const UsagePage = lazy(() => import('@/pages/fork/UsagePage').then((m) => ({ default: m.UsagePage })));
-const GraphifyPage = lazy(() => import('@/pages/fork/GraphifyPage').then((m) => ({ default: m.GraphifyPage })));
 const MasteryPage = lazy(() => import('@/pages/fork/MasteryPage').then((m) => ({ default: m.MasteryPage })));
 
 const SHORTCUT_VIEW_MAP: Record<string, TopLevelViewId> = {
@@ -87,8 +86,6 @@ function ActivePageRouter({ viewId }: { viewId: Exclude<TopLevelViewId, 'workben
       return <PromptRefinerPage />;
     case 'fork:usage':
       return <UsagePage />;
-    case 'fork:graphify':
-      return <GraphifyPage />;
     case 'fork:mastery':
       return <MasteryPage />;
   }

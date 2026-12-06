@@ -95,7 +95,7 @@ Complete inventory of features discovered in `/Volumes/dev/orca-new` (upstream c
 
 ---
 
-## 6. Private Fork Pages (10/10 Implemented)
+## 6. Private Fork Pages (9/9 Implemented)
 
 Organized in the 3 collapsible sidebar groups (**Workflows**, **Agent tools**, **Engineering**) with feature-flag gating:
 
@@ -112,7 +112,6 @@ Organized in the 3 collapsible sidebar groups (**Workflows**, **Agent tools**, *
 - [x] **AI Usage** (`usage.call` + `accounts.list`): Unified multi-provider rate-limit dashboard with utilization meters, reset timers, and near-limit alerts
 
 ### Engineering
-- [x] **Graphify** (`fork.graphify.call`): Project list with freshness badges, Graph tab (init/update/rebuild, node/edge/community/file metrics, logs), and Semantic enrichment tab (Colab Qwen / agy backend status)
 - [x] **Engineering Mastery** (`fork.mastery.call`): Overview, Programs & Roadmap, interactive Socratic Learning Workspace, Spaced Review queue, and competency progress meters
 
 ---

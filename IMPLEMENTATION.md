@@ -20,7 +20,7 @@ A complete, production-quality, iPad-first engineering workstation connecting to
 - **Private Fork Pages (10 Pages in 3 Collapsible Groups, all feature-flagged default ON)**:
   - *Workflows*: **Git Control** (`fork.git-control.call`), **Plans** (`fork.plans.call`), **Reports** (`fork.reports.call`), **Orchestra** (`fork.orchestra.call`).
   - *Agent tools*: **Skills & Agent Context** (`fork.skills-context.call`), **AI Memory Maintenance** (`fork.memoryMaintenance.*`), **Prompt Refiner** (`fork.promptRefiner.*`), **AI Usage** (`fork.usage.*` / provider usage RPCs).
-  - *Engineering*: **Graphify** (`fork.graphify.call`), **Engineering Mastery** (`fork.mastery.call`).
+  - *Engineering*: **Engineering Mastery** (`fork.mastery.call`).
   - *iPad Web Parity*: `fork.ipadParity.*` RPCs.
 
 ## 3. Architecture Decisions
@@ -56,7 +56,7 @@ A complete, production-quality, iPad-first engineering workstation connecting to
   - Actions: `openTab(tab: Omit<PaneTab, 'id'>, paneId?: string): string`, `closeTab(paneId: string, tabId: string): void`, `setActiveTab(paneId: string, tabId: string): void`, `splitPane(paneId: string, direction: 'horizontal' | 'vertical', initialTab?: Omit<PaneTab, 'id'>): string`, `closePane(paneId: string): void`, `resizeSplit(splitId: string, ratio: number): void`, `setActivePane(paneId: string): void`
 - `useUiStore`:
   - State: `theme: 'dark' | 'light' | 'system'`, `activeView: TopLevelViewId`, `sidebarOpen: boolean`, `inspectorOpen: boolean`, `inspectorTab: InspectorTabId`, `commandPaletteOpen: boolean`, `forkGroupsOpen: Record<'workflows' | 'agentTools' | 'engineering', boolean>`, `featureFlags: ForkFeatureFlags`
-  - `TopLevelViewId`: `'workbench' | 'tasks' | 'activity' | 'automations' | 'artifacts' | 'skills' | 'plugins' | 'space' | 'bots' | 'settings' | 'fork:git-control' | 'fork:plans' | 'fork:reports' | 'fork:orchestra' | 'fork:skills-context' | 'fork:memory-maintenance' | 'fork:prompt-refiner' | 'fork:usage' | 'fork:graphify' | 'fork:mastery'`
+  - `TopLevelViewId`: `'workbench' | 'tasks' | 'activity' | 'automations' | 'artifacts' | 'skills' | 'plugins' | 'space' | 'bots' | 'settings' | 'fork:git-control' | 'fork:plans' | 'fork:reports' | 'fork:orchestra' | 'fork:skills-context' | 'fork:memory-maintenance' | 'fork:prompt-refiner' | 'fork:usage' | 'fork:mastery'`
   - `InspectorTabId`: `'files' | 'search' | 'git' | 'vault' | 'ports' | 'checks'`
 
 ### 5.2 RPC Client (`src/rpc/index.ts`)

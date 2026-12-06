@@ -42,7 +42,7 @@ const CAPABILITIES = [
   {
     icon: Layers,
     title: 'Full Fork Studio',
-    desc: 'All 10 private fork hubs — Git Control, Plans, Orchestra, AI Usage, Graphify & more.',
+    desc: 'All 9 private fork hubs — Git Control, Plans, Reports, Orchestra, AI Usage & more.',
   },
   {
     icon: ShieldCheck,

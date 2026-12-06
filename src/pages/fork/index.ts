@@ -6,5 +6,4 @@ export { SkillsContextPage } from './SkillsContextPage';
 export { MemoryMaintenancePage } from './MemoryMaintenancePage';
 export { PromptRefinerPage } from './PromptRefinerPage';
 export { UsagePage } from './UsagePage';
-export { GraphifyPage } from './GraphifyPage';
 export { MasteryPage } from './MasteryPage';

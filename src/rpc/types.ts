@@ -308,7 +308,6 @@ export interface ForkFeatureFlags {
   memoryMaintenance: boolean
   promptRefiner: boolean
   usage: boolean
-  graphify: boolean
   mastery: boolean
 }
 
@@ -321,6 +320,5 @@ export const DEFAULT_FORK_FEATURE_FLAGS: ForkFeatureFlags = {
   memoryMaintenance: true,
   promptRefiner: true,
   usage: true,
-  graphify: true,
   mastery: true
 }

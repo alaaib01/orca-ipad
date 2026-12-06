@@ -11,7 +11,6 @@ import {
   GraduationCap,
   HardDrive,
   ListChecks,
-  Network,
   Puzzle,
   Settings,
   Sparkles,
@@ -199,14 +198,6 @@ export const FORK_NAV_GROUPS: ForkGroupDef[] = [
     key: 'engineering',
     label: 'Engineering',
     items: [
-      {
-        id: 'fork:graphify',
-        label: 'Graphify',
-        icon: Network,
-        group: 'engineering',
-        flagKey: 'graphify',
-        description: 'Codebase architecture & call graphs',
-      },
       {
         id: 'fork:mastery',
         label: 'Engineering Mastery',
