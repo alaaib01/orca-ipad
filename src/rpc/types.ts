@@ -44,6 +44,7 @@ export interface WorktreeSummary {
 
 export interface TerminalSessionInfo {
   id: string
+  handle?: string
   terminal?: string
   title?: string
   cwd?: string
@@ -54,6 +55,13 @@ export interface TerminalSessionInfo {
   running?: boolean
   status?: 'running' | 'exited' | 'sleeping'
   [key: string]: unknown
+}
+
+export interface MutationEnvelope {
+  clientOperationId: string
+  sessionId: string
+  expectedRuntimeFence: string | null
+  payloadFingerprint: string
 }
 
 export interface AgentSessionSummary {
@@ -93,6 +101,9 @@ export interface AgentTurn {
 export interface FileEntry {
   name: string
   path: string
+  relativePath: string
+  isDirectory: boolean
+  isSymlink?: boolean
   kind: 'file' | 'directory' | 'symlink'
   size?: number
   mtimeMs?: number
@@ -100,16 +111,22 @@ export interface FileEntry {
   gitStatus?: string
 }
 
-export interface FileSearchMatch {
+export interface SearchMatch {
+  filePath: string
+  relativePath: string
   path: string
   line: number
   column?: number
   text: string
 }
 
+/** Alias kept for compatibility */
+export type FileSearchMatch = SearchMatch
+
 export interface GitStatusEntry {
   path: string
   status: 'M' | 'A' | 'D' | 'R' | 'C' | 'U' | '?' | string
+  area?: 'staged' | 'unstaged' | 'untracked' | 'conflicted' | string
   staged: boolean
   origPath?: string
 }
@@ -117,8 +134,8 @@ export interface GitStatusEntry {
 export interface GitStatus {
   branch: string
   upstream?: string | null
-  ahead?: number
-  behind?: number
+  ahead: number
+  behind: number
   entries: GitStatusEntry[]
   merging?: boolean
   rebasing?: boolean
@@ -128,21 +145,33 @@ export interface GitStatus {
 export interface GitDiffFile {
   path: string
   oldPath?: string
+  kind?: 'text' | 'binary' | string
   status?: string
   additions?: number
   deletions?: number
+  originalContent?: string
+  modifiedContent?: string
   patch: string
   binary?: boolean
 }
 
-export interface GitCommitSummary {
+export interface GitCommitEntry {
   hash: string
-  shortHash?: string
+  shortHash: string
   parents: string[]
   author: string
   date: string
+  message: string
   subject: string
-  refs?: string[]
+  refs: string[]
+}
+
+/** Alias kept for compatibility */
+export type GitCommitSummary = GitCommitEntry
+
+export interface LocalBranchesResult {
+  current: string | null
+  branches: string[]
 }
 
 export interface TaskItem {
@@ -160,6 +189,7 @@ export interface TaskItem {
 
 export interface ActivityNotification {
   id: string
+  seq?: number
   type: string
   title: string
   body?: string
@@ -173,6 +203,10 @@ export interface AutomationSummary {
   id: string
   name: string
   enabled: boolean
+  prompt?: string
+  agentId?: string
+  rrule?: string
+  dtstart?: string
   schedule?: string
   lastRunAt?: string
   lastStatus?: string
@@ -200,6 +234,7 @@ export interface SkillSummary {
 
 export interface PluginSummary {
   id: string
+  pluginKey?: string
   name: string
   version?: string
   enabled: boolean

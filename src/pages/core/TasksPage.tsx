@@ -3,7 +3,14 @@ import { Bot, CheckSquare, ExternalLink, Search, Terminal } from 'lucide-react';
 import { useUiStore, useWorkbenchStore, useWorkspaceStore } from '@/state';
 import { tasksApi, type TaskItem } from '@/rpc';
 import { nativeBridge } from '@/native/bridge';
-import { Badge, Button, EmptyState, LoadingState, SegmentedControl, cn } from '@/components/ui';
+import {
+  Badge,
+  Button,
+  EmptyState,
+  LoadingState,
+  SegmentedControl,
+  cn,
+} from '@/components/ui';
 import { PageFrame, extractList } from '../PageShell';
 
 type ProviderFilter = 'all' | 'github' | 'linear';
@@ -11,8 +18,13 @@ type ProviderFilter = 'all' | 'github' | 'linear';
 export function TasksPage() {
   const setActiveView = useUiStore((s) => s.setActiveView);
   const openTab = useWorkbenchStore((s) => s.openTab);
+  const worktrees = useWorkspaceStore((s) => s.worktrees);
+  const repos = useWorkspaceStore((s) => s.repos);
   const activeWorktreeId = useWorkspaceStore((s) => s.activeWorktreeId);
   const activeWorktreePath = useWorkspaceStore((s) => s.activeWorktreePath);
+
+  const activeWorktree = worktrees.find((w) => w.id === activeWorktreeId);
+  const activeRepoId = activeWorktree?.repoId ?? repos[0]?.id ?? null;
 
   const [tasks, setTasks] = useState<TaskItem[]>([]);
   const [loading, setLoading] = useState(false);
@@ -25,31 +37,53 @@ export function TasksPage() {
     setLoading(true);
     setError(null);
     try {
-      const [ghRes, linRes] = await Promise.allSettled([
-        tasksApi.listGithub(),
-        tasksApi.listLinear(),
-      ]);
+      const requests: Array<{
+        source: 'github' | 'linear';
+        promise: Promise<TaskItem[]>;
+      }> = [];
+      if (activeRepoId) {
+        requests.push({
+          source: 'github',
+          promise: tasksApi.listGitHub(activeRepoId),
+        });
+      }
+      requests.push({ source: 'linear', promise: tasksApi.listLinear() });
+
+      const settled = await Promise.allSettled(requests.map((r) => r.promise));
       const combined: TaskItem[] = [];
-      if (ghRes.status === 'fulfilled') {
-        for (const item of extractList<TaskItem>(ghRes.value)) {
-          combined.push({ ...item, provider: item.provider ?? 'github' });
+      const errors: string[] = [];
+
+      settled.forEach((res, idx) => {
+        const source = requests[idx]!.source;
+        if (res.status === 'fulfilled') {
+          for (const item of extractList<TaskItem>(res.value, [
+            'items',
+            'issues',
+            'workItems',
+          ])) {
+            combined.push({ ...item, provider: item.provider ?? source });
+          }
+        } else {
+          const msg =
+            res.reason instanceof Error
+              ? res.reason.message
+              : `${source} fetch failed`;
+          errors.push(`${source}: ${msg}`);
         }
-      }
-      if (linRes.status === 'fulfilled') {
-        for (const item of extractList<TaskItem>(linRes.value)) {
-          combined.push({ ...item, provider: item.provider ?? 'linear' });
-        }
-      }
+      });
+
       setTasks(combined);
-      if (combined.length > 0 && !selectedId) {
-        setSelectedId(combined[0].id);
+      setSelectedId((prev) => prev ?? combined[0]?.id ?? null);
+
+      if (combined.length === 0 && errors.length === requests.length) {
+        setError(errors.join(' · '));
       }
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to load tasks');
     } finally {
       setLoading(false);
     }
-  }, [selectedId]);
+  }, [activeRepoId]);
 
   useEffect(() => {
     void loadTasks();
@@ -60,20 +94,34 @@ export function TasksPage() {
     return tasks.filter((t) => {
       if (provider !== 'all' && t.provider !== provider) return false;
       if (!q) return true;
-      return `${t.key} ${t.title} ${t.state} ${t.assignee ?? ''}`.toLowerCase().includes(q);
+      return `${t.key} ${t.title} ${t.state} ${t.assignee ?? ''}`
+        .toLowerCase()
+        .includes(q);
     });
   }, [tasks, provider, query]);
 
-  const selected = filtered.find((t) => t.id === selectedId) ?? filtered[0] ?? null;
+  const selected =
+    filtered.find((t) => t.id === selectedId) ?? filtered[0] ?? null;
 
   const startAgentForTask = (task: TaskItem) => {
     nativeBridge.haptic('medium');
     setActiveView('workbench');
+    const promptLines = [
+      `Work on ${task.provider.toUpperCase()} issue ${task.key || task.id}: ${task.title}`,
+      task.state ? `Status: ${task.state}` : null,
+      task.url ? `Reference: ${task.url}` : null,
+      'Please inspect the codebase and propose an implementation plan.',
+    ].filter(Boolean);
+
     openTab({
       kind: 'agent-session',
       title: `${task.key || 'Task'} · Agent`,
       worktreeId: activeWorktreeId ?? undefined,
       cwd: activeWorktreePath ?? undefined,
+      metadata: {
+        initialPrompt: promptLines.join('\n'),
+        taskId: task.id,
+      },
     });
   };
 
@@ -97,14 +145,14 @@ export function TasksPage() {
               { value: 'linear', label: 'Linear' },
             ]}
           />
-          <div className="relative flex-1 min-w-[180px] max-w-xs">
-            <Search className="w-3.5 h-3.5 text-muted-foreground absolute left-2.5 top-1/2 -translate-y-1/2" />
+          <div className="relative flex-1 min-w-[190px] max-w-xs">
+            <Search className="w-3.5 h-3.5 text-muted-foreground absolute left-3 top-1/2 -translate-y-1/2" />
             <input
               type="text"
               value={query}
               onChange={(e) => setQuery(e.target.value)}
               placeholder="Filter issues or PRs…"
-              className="w-full h-8 pl-8 pr-2.5 rounded-lg bg-card border border-border text-xs text-foreground placeholder:text-muted-foreground focus:outline-none"
+              className="w-full h-8 pl-8 pr-3 rounded-[9px] bg-card border border-border text-xs text-foreground placeholder:text-muted-foreground focus:outline-none focus:ring-2 focus:ring-ring/40"
             />
           </div>
         </div>
@@ -112,7 +160,7 @@ export function TasksPage() {
     >
       <div className="h-full flex flex-col md:flex-row overflow-hidden">
         {/* Master List */}
-        <div className="w-full md:w-[340px] lg:w-[380px] border-b md:border-b-0 md:border-r border-border overflow-y-auto orca-scroll p-2 space-y-1 shrink-0">
+        <div className="w-full md:w-[356px] lg:w-[388px] border-b md:border-b-0 md:border-r border-border overflow-y-auto orca-scroll overscroll-contain p-2.5 space-y-1.5 shrink-0">
           {loading && tasks.length === 0 ? (
             <LoadingState compact label="Fetching issues…" />
           ) : filtered.length === 0 ? (
@@ -120,7 +168,11 @@ export function TasksPage() {
               compact
               icon={<CheckSquare className="w-4 h-4" />}
               title="No matching tasks"
-              description="Connect GitHub or Linear on your remote Orca host to sync issues."
+              description={
+                !activeRepoId && provider === 'github'
+                  ? 'Select a repository worktree in the sidebar to sync GitHub issues & PRs.'
+                  : 'Connect GitHub or Linear on your remote Orca host to sync issues.'
+              }
             />
           ) : (
             filtered.map((task) => {
@@ -134,22 +186,32 @@ export function TasksPage() {
                     setSelectedId(task.id);
                   }}
                   className={cn(
-                    'w-full text-left p-2.5 rounded-xl border transition-colors cursor-pointer space-y-1',
+                    'relative w-full text-left p-3 rounded-[12px] border transition-all cursor-pointer space-y-1.5',
                     active
-                      ? 'bg-muted border-border text-foreground'
-                      : 'bg-card/50 border-transparent hover-surface'
+                      ? 'orca-card border-foreground/25 text-foreground'
+                      : 'bg-card/45 border-transparent hover-surface'
                   )}
                 >
+                  {active && (
+                    <span className="absolute left-1 top-3 bottom-3 w-[2.5px] rounded-full bg-foreground" />
+                  )}
                   <div className="flex items-center justify-between gap-2">
-                    <span className="font-mono text-[11px] text-muted-foreground">{task.key}</span>
+                    <span className="font-mono text-[11px] text-muted-foreground orca-tabular">
+                      {task.key}
+                    </span>
                     <div className="flex items-center gap-1">
-                      <Badge variant="outline" className="uppercase text-[9.5px]">
+                      <Badge
+                        variant="outline"
+                        className="uppercase text-[9.5px]"
+                      >
                         {task.provider}
                       </Badge>
                       <Badge variant="neutral">{task.state}</Badge>
                     </div>
                   </div>
-                  <div className="text-xs font-medium text-foreground line-clamp-2">{task.title}</div>
+                  <div className="text-xs font-medium text-foreground line-clamp-2 leading-snug">
+                    {task.title}
+                  </div>
                 </button>
               );
             })
@@ -157,9 +219,9 @@ export function TasksPage() {
         </div>
 
         {/* Detail Panel */}
-        <div className="flex-1 min-w-0 overflow-y-auto orca-scroll p-4 sm:p-6">
+        <div className="flex-1 min-w-0 overflow-y-auto orca-scroll overscroll-contain p-5 sm:p-7">
           {selected ? (
-            <div className="max-w-2xl space-y-4">
+            <div className="max-w-2xl orca-card rounded-2xl p-5 sm:p-6 space-y-4">
               <div className="flex flex-wrap items-center gap-2">
                 <Badge variant="outline" className="font-mono">
                   {selected.key}
@@ -169,11 +231,16 @@ export function TasksPage() {
                   {selected.provider}
                 </Badge>
               </div>
-              <h2 className="text-base font-semibold text-foreground leading-snug">
+              <h2 className="text-base font-semibold tracking-tight text-foreground leading-snug">
                 {selected.title}
               </h2>
               {selected.assignee && (
-                <p className="text-xs text-muted-foreground">Assignee: {selected.assignee}</p>
+                <p className="text-xs text-muted-foreground">
+                  Assignee:{' '}
+                  <span className="text-foreground font-medium">
+                    {selected.assignee}
+                  </span>
+                </p>
               )}
               {selected.labels && selected.labels.length > 0 && (
                 <div className="flex flex-wrap gap-1.5">
@@ -184,7 +251,7 @@ export function TasksPage() {
                   ))}
                 </div>
               )}
-              <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-border">
+              <div className="flex flex-wrap items-center gap-2 pt-3 border-t border-border">
                 <Button
                   size="sm"
                   variant="primary"
@@ -214,7 +281,7 @@ export function TasksPage() {
                     href={selected.url}
                     target="_blank"
                     rel="noopener noreferrer"
-                    className="inline-flex items-center gap-1.5 h-8 px-2.5 rounded-md border border-border text-xs text-muted-foreground hover-surface hover-text-fg"
+                    className="inline-flex items-center gap-1.5 h-8 px-3 rounded-[8px] border border-border text-xs font-medium text-muted-foreground hover-surface hover-text-fg transition-colors"
                   >
                     <ExternalLink className="w-3.5 h-3.5" />
                     <span>Open Link</span>

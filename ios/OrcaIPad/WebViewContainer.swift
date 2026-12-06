@@ -144,19 +144,7 @@ final class WebViewHostController: UIViewController {
         web.load(URLRequest(url: AppSchemeHandler.appURL))
     }
 
-    override func viewSafeAreaInsetsDidChange() {
-        super.viewSafeAreaInsetsDidChange()
-        injectSafeAreaCSSVariables()
-    }
-
-    private func injectSafeAreaCSSVariables() {
-        let insets = view.safeAreaInsets
-        let js = """
-        document.documentElement.style.setProperty('--orca-safe-top', '\(insets.top)px');
-        document.documentElement.style.setProperty('--orca-safe-bottom', '\(insets.bottom)px');
-        document.documentElement.style.setProperty('--orca-safe-left', '\(insets.left)px');
-        document.documentElement.style.setProperty('--orca-safe-right', '\(insets.right)px');
-        """
-        webView?.evaluateJavaScript(js, completionHandler: nil)
+    deinit {
+        webView?.configuration.userContentController.removeScriptMessageHandler(forName: NativeBridge.handlerName)
     }
 }

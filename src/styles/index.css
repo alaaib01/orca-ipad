@@ -16,25 +16,31 @@
   font-display: swap;
 }
 
+/* ==========================================================================
+   Paper Precision (Light) & Obsidian Studio (Dark) Design Tokens
+   ========================================================================== */
+
 :root {
   color-scheme: light;
 
-  --background: #ffffff;
-  --foreground: #09090b;
-  --card: #fafafa;
-  --card-foreground: #09090b;
-  --surface: #f4f4f5;
-  --sidebar: #f7f7f8;
-  --worktree-sidebar: #f2f2f4;
+  --background: #f5f6f8;
+  --foreground: #0c0e14;
+  --card: #ffffff;
+  --card-foreground: #0c0e14;
+  --surface: #eceff3;
+  --sidebar: #f0f2f6;
+  --worktree-sidebar: #eef0f4;
   --editor-surface: #ffffff;
-  --floating-surface: rgba(255, 255, 255, 0.94);
+  --floating-surface: rgba(255, 255, 255, 0.9);
+  --glass-bg: rgba(248, 249, 251, 0.84);
 
-  --muted: #ececef;
-  --muted-foreground: #52525b;
-  --border: #e4e4e7;
+  --muted: #e5e8ee;
+  --muted-foreground: #5c6370;
+  --border: rgba(15, 23, 42, 0.085);
+  --border-strong: rgba(15, 23, 42, 0.14);
   --ring: #18181b;
 
-  --primary: #18181b;
+  --primary: #111318;
   --primary-foreground: #fafafa;
 
   --destructive: #dc2626;
@@ -46,6 +52,12 @@
   --agent-question: #ea580c;
   --unread: #2563eb;
   --ai-action: #7c3aed;
+
+  --highlight-rim: inset 0 1px 0 rgba(255, 255, 255, 0.85);
+  --shadow-card: 0 1px 2px rgba(15, 23, 42, 0.05), 0 0 0 1px rgba(15, 23, 42, 0.06);
+  --shadow-popover: 0 12px 32px -8px rgba(15, 23, 42, 0.14), 0 2px 6px rgba(15, 23, 42, 0.06), 0 0 0 1px rgba(15, 23, 42, 0.07);
+  --shadow-modal: 0 24px 64px -16px rgba(15, 23, 42, 0.22), 0 4px 16px rgba(15, 23, 42, 0.08), 0 0 0 1px rgba(15, 23, 42, 0.08);
+  --shadow-button: 0 1px 1px rgba(15, 23, 42, 0.05);
 
   --git-lane-0: #2563eb;
   --git-lane-1: #16a34a;
@@ -60,23 +72,25 @@
 .dark {
   color-scheme: dark;
 
-  --background: #0a0a0b;
-  --foreground: #f4f4f5;
-  --card: #111113;
-  --card-foreground: #f4f4f5;
-  --surface: #161619;
-  --sidebar: #0e0e10;
-  --worktree-sidebar: #0c0c0e;
-  --editor-surface: #0b0b0d;
-  --floating-surface: rgba(20, 20, 23, 0.94);
+  --background: #09090c;
+  --foreground: #f4f5f8;
+  --card: #14161c;
+  --card-foreground: #f4f5f8;
+  --surface: #1b1e26;
+  --sidebar: #0e1015;
+  --worktree-sidebar: #0c0e13;
+  --editor-surface: #07080a;
+  --floating-surface: rgba(18, 20, 27, 0.88);
+  --glass-bg: rgba(14, 16, 21, 0.78);
 
-  --muted: #1e1e22;
-  --muted-foreground: #a1a1aa;
-  --border: #252529;
+  --muted: #1e222c;
+  --muted-foreground: #8f96a6;
+  --border: rgba(255, 255, 255, 0.08);
+  --border-strong: rgba(255, 255, 255, 0.14);
   --ring: #e4e4e7;
 
-  --primary: #f4f4f5;
-  --primary-foreground: #09090b;
+  --primary: #f4f5f8;
+  --primary-foreground: #09090c;
 
   --destructive: #ef4444;
   --destructive-foreground: #fafafa;
@@ -87,6 +101,12 @@
   --agent-question: #fb923c;
   --unread: #3b82f6;
   --ai-action: #a78bfa;
+
+  --highlight-rim: inset 0 1px 0 rgba(255, 255, 255, 0.06);
+  --shadow-card: 0 1px 2px rgba(0, 0, 0, 0.45), 0 0 0 1px rgba(255, 255, 255, 0.055);
+  --shadow-popover: 0 16px 40px -10px rgba(0, 0, 0, 0.65), 0 4px 12px rgba(0, 0, 0, 0.42), 0 0 0 1px rgba(255, 255, 255, 0.085);
+  --shadow-modal: 0 28px 72px -12px rgba(0, 0, 0, 0.78), 0 6px 20px rgba(0, 0, 0, 0.48), 0 0 0 1px rgba(255, 255, 255, 0.1);
+  --shadow-button: 0 1px 2px rgba(0, 0, 0, 0.35);
 
   --git-lane-0: #60a5fa;
   --git-lane-1: #4ade80;
@@ -165,6 +185,60 @@
   }
 }
 
+/* ==========================================================================
+   Architectural Surfaces & Elevation Utilities
+   ========================================================================== */
+
+.orca-card {
+  background-color: var(--card);
+  border: 1px solid var(--border);
+  box-shadow: var(--shadow-card), var(--highlight-rim);
+}
+
+.orca-glass {
+  background-color: var(--glass-bg);
+  backdrop-filter: blur(20px) saturate(160%);
+  -webkit-backdrop-filter: blur(20px) saturate(160%);
+}
+
+.orca-popover {
+  background-color: var(--floating-surface);
+  backdrop-filter: blur(24px) saturate(175%);
+  -webkit-backdrop-filter: blur(24px) saturate(175%);
+  border: 1px solid var(--border-strong);
+  box-shadow: var(--shadow-popover), var(--highlight-rim);
+  overscroll-behavior: contain;
+}
+
+.orca-modal {
+  background-color: var(--card);
+  border: 1px solid var(--border-strong);
+  box-shadow: var(--shadow-modal), var(--highlight-rim);
+}
+
+.orca-rim {
+  box-shadow: var(--highlight-rim);
+}
+
+.orca-tabular {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Subtle ambient mesh glow for PairingView & Empty/Launcher states */
+.orca-hero-glow {
+  background-image:
+    radial-gradient(64% 52% at 24% 12%, rgba(99, 102, 241, 0.08) 0%, transparent 70%),
+    radial-gradient(56% 48% at 78% 18%, rgba(139, 92, 246, 0.065) 0%, transparent 72%),
+    radial-gradient(60% 45% at 50% 95%, rgba(15, 23, 42, 0.04) 0%, transparent 70%);
+}
+
+.dark .orca-hero-glow {
+  background-image:
+    radial-gradient(62% 50% at 20% 10%, rgba(124, 58, 237, 0.14) 0%, transparent 68%),
+    radial-gradient(54% 46% at 82% 16%, rgba(59, 130, 246, 0.1) 0%, transparent 70%),
+    radial-gradient(70% 50% at 50% 100%, rgba(255, 255, 255, 0.03) 0%, transparent 65%);
+}
+
 /* iPadOS Safe-Area Utilities */
 .pt-safe {
   padding-top: env(safe-area-inset-top, 0px);
@@ -189,10 +263,17 @@
 
 /* Hover-capable pointer guards so touch never leaves stuck hover states */
 .hover-surface {
-  transition: background-color 120ms ease, color 120ms ease, border-color 120ms ease;
+  transition: background-color 140ms ease, color 140ms ease, border-color 140ms ease, transform 120ms ease;
 }
 .hover-surface:active {
   background-color: var(--muted);
+}
+
+.orca-interactive-card {
+  transition: background-color 150ms ease, border-color 150ms ease, box-shadow 160ms ease, transform 130ms ease;
+}
+.orca-interactive-card:active {
+  transform: scale(0.985);
 }
 
 @media (hover: hover) {
@@ -202,14 +283,19 @@
   .hover-text-fg:hover {
     color: var(--foreground);
   }
+  .orca-interactive-card:hover {
+    border-color: var(--border-strong);
+    background-color: var(--surface);
+  }
 }
 
-/* Sleek iPad-grade thin scrollbars */
+/* Sleek iPad-grade thin scrollbars with overscroll containment */
 .orca-scroll {
   overflow: auto;
+  overscroll-behavior: contain;
   -webkit-overflow-scrolling: touch;
   scrollbar-width: thin;
-  scrollbar-color: rgba(161, 161, 170, 0.25) transparent;
+  scrollbar-color: rgba(143, 150, 166, 0.25) transparent;
 }
 .orca-scroll::-webkit-scrollbar {
   width: 6px;
@@ -219,11 +305,11 @@
   background: transparent;
 }
 .orca-scroll::-webkit-scrollbar-thumb {
-  background-color: rgba(161, 161, 170, 0.24);
+  background-color: rgba(143, 150, 166, 0.22);
   border-radius: 9999px;
 }
 .orca-scroll::-webkit-scrollbar-thumb:hover {
-  background-color: rgba(161, 161, 170, 0.42);
+  background-color: rgba(143, 150, 166, 0.4);
 }
 
 /* Smooth panel transitions */
@@ -231,6 +317,62 @@
   transition: transform 200ms cubic-bezier(0.22, 1, 0.36, 1),
     opacity 180ms ease,
     width 200ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+/* Micro-animations */
+@keyframes orca-fade-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes orca-scale-in {
+  from {
+    opacity: 0;
+    transform: translateY(4px) scale(0.985);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes orca-pulse {
+  0%,
+  100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.42;
+  }
+}
+
+.animate-orca-fade {
+  animation: orca-fade-in 150ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.animate-orca-in {
+  animation: orca-scale-in 170ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.animate-orca-pulse {
+  animation: orca-pulse 1.8s cubic-bezier(0.4, 0, 0.6, 1) infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .animate-orca-fade,
+  .animate-orca-in,
+  .animate-orca-pulse {
+    animation: none;
+  }
+  .orca-panel-transition,
+  .orca-interactive-card,
+  .hover-surface {
+    transition: none;
+  }
 }
 
 /* xterm.js Container Polish */
@@ -247,6 +389,7 @@
 }
 .orca-xterm-container .xterm-viewport {
   overflow-y: auto !important;
+  overscroll-behavior: contain;
   -webkit-overflow-scrolling: touch;
 }
 .orca-xterm-container .xterm-screen {
@@ -314,7 +457,7 @@
 .orca-markdown blockquote {
   margin: 0.7em 0;
   padding: 0.25em 0.85em;
-  border-left: 2px solid var(--border);
+  border-left: 2px solid var(--border-strong);
   color: var(--muted-foreground);
 }
 .orca-markdown code:not(pre code) {
@@ -327,7 +470,7 @@
 }
 .orca-markdown pre {
   margin: 0.7em 0;
-  border-radius: 8px;
+  border-radius: 10px;
   background-color: var(--card);
   border: 1px solid var(--border);
   overflow-x: auto;
@@ -359,18 +502,4 @@
   border: 0;
   border-top: 1px solid var(--border);
   margin: 1em 0;
-}
-
-/* Status pulse for active agents / reconnecting */
-@keyframes orca-pulse {
-  0%,
-  100% {
-    opacity: 1;
-  }
-  50% {
-    opacity: 0.45;
-  }
-}
-.animate-orca-pulse {
-  animation: orca-pulse 1.8s cubic-bezier(0.4, 0, 0.6, 1) infinite;
 }

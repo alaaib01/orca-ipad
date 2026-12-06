@@ -6,6 +6,7 @@ export interface WorkspaceStoreState {
   worktrees: WorktreeSummary[]
   activeWorktreeId: string | null
   activeWorktreePath: string | null
+  activeRepoId: string | null
   loading: boolean
   error: string | null
 
@@ -39,6 +40,7 @@ export const useWorkspaceStore = create<WorkspaceStoreState>((set, get) => ({
   worktrees: [],
   activeWorktreeId: null,
   activeWorktreePath: null,
+  activeRepoId: null,
   loading: false,
   error: null,
 
@@ -61,6 +63,7 @@ export const useWorkspaceStore = create<WorkspaceStoreState>((set, get) => ({
         worktrees,
         activeWorktreeId: fallback?.id ?? null,
         activeWorktreePath: fallback?.path ?? null,
+        activeRepoId: fallback?.repoId ?? repos[0]?.id ?? null,
         loading: false,
         error: null
       })
@@ -75,7 +78,11 @@ export const useWorkspaceStore = create<WorkspaceStoreState>((set, get) => ({
   selectWorktree: (id: string) => {
     const found = get().worktrees.find((w) => w.id === id)
     if (!found) return
-    set({ activeWorktreeId: found.id, activeWorktreePath: found.path })
+    set({
+      activeWorktreeId: found.id,
+      activeWorktreePath: found.path,
+      activeRepoId: found.repoId ?? null
+    })
     void workspacesApi.activateWorktree(found.id).catch(() => {
       // Best-effort remote activation
     })
@@ -100,7 +107,8 @@ export const useWorkspaceStore = create<WorkspaceStoreState>((set, get) => ({
       ...(wasActive
         ? {
             activeWorktreeId: nextActive?.id ?? null,
-            activeWorktreePath: nextActive?.path ?? null
+            activeWorktreePath: nextActive?.path ?? null,
+            activeRepoId: nextActive?.repoId ?? get().repos[0]?.id ?? null
           }
         : {})
     })

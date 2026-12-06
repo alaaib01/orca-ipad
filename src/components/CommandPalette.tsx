@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Bot,
   Columns2,
+  CornerDownLeft,
   GitBranch,
   Moon,
   PanelLeft,
@@ -9,6 +10,7 @@ import {
   RefreshCw,
   Rows2,
   Search,
+  Sparkles,
   Sun,
   Terminal,
 } from 'lucide-react';
@@ -19,17 +21,24 @@ import {
   useWorkspaceStore,
 } from '@/state';
 import { nativeBridge } from '@/native/bridge';
-import { ALL_NAV_ITEMS, isForkFeatureEnabled } from '@/shell/navigation';
-import { cn } from './ui';
+import {
+  CORE_NAV_ITEMS,
+  FORK_NAV_GROUPS,
+  isForkFeatureEnabled,
+} from '@/shell/navigation';
+import { Badge, StatusDot, cn } from './ui';
 
 interface CommandItem {
   id: string;
   section: string;
   label: string;
   subtitle?: string;
+  badge?: string;
   shortcut?: string;
   keywords?: string;
   icon: React.ReactNode;
+  accent?: boolean;
+  statusDot?: 'working' | 'question' | 'unread';
   run: () => void;
 }
 
@@ -76,6 +85,7 @@ export function CommandPalette() {
   const [query, setQuery] = useState('');
   const [selectedIdx, setSelectedIdx] = useState(0);
   const inputRef = useRef<HTMLInputElement>(null);
+  const itemRefs = useRef<Array<HTMLButtonElement | null>>([]);
 
   useEffect(() => {
     if (open) {
@@ -89,9 +99,9 @@ export function CommandPalette() {
     const items: CommandItem[] = [
       {
         id: 'action:new-terminal',
-        section: 'Actions',
+        section: 'Quick Actions',
         label: 'New Terminal',
-        subtitle: activeWorktreePath ?? 'Remote shell session',
+        subtitle: activeWorktreePath ?? 'Persistent remote shell session',
         shortcut: '⌘T',
         keywords: 'shell pty bash zsh console',
         icon: <Terminal className="w-4 h-4" />,
@@ -107,11 +117,12 @@ export function CommandPalette() {
       },
       {
         id: 'action:new-agent',
-        section: 'Actions',
-        label: 'New AI Agent Session',
-        subtitle: 'Start structured Claude / Codex / Gemini chat',
+        section: 'Quick Actions',
+        label: 'Launch AI Agent Session',
+        subtitle: 'Start structured Claude / Codex / Gemini session',
         keywords: 'ai chat claude codex gemini copilot',
         icon: <Bot className="w-4 h-4 text-ai-action" />,
+        accent: true,
         run: () => {
           setActiveView('workbench');
           openTab({
@@ -124,7 +135,7 @@ export function CommandPalette() {
       },
       {
         id: 'action:split-horizontal',
-        section: 'Actions',
+        section: 'Quick Actions',
         label: 'Split Pane Side-by-Side',
         shortcut: '⌘\\',
         keywords: 'split horizontal columns workbench',
@@ -141,7 +152,7 @@ export function CommandPalette() {
       },
       {
         id: 'action:split-vertical',
-        section: 'Actions',
+        section: 'Quick Actions',
         label: 'Split Pane Top & Bottom',
         keywords: 'split vertical rows workbench',
         icon: <Rows2 className="w-4 h-4" />,
@@ -157,8 +168,8 @@ export function CommandPalette() {
       },
       {
         id: 'action:toggle-sidebar',
-        section: 'Actions',
-        label: 'Toggle Sidebar',
+        section: 'Quick Actions',
+        label: 'Toggle Workspace Sidebar',
         shortcut: '⌘B',
         keywords: 'navigation worktrees drawer',
         icon: <PanelLeft className="w-4 h-4" />,
@@ -166,7 +177,7 @@ export function CommandPalette() {
       },
       {
         id: 'action:toggle-inspector',
-        section: 'Actions',
+        section: 'Quick Actions',
         label: 'Toggle Right Inspector',
         shortcut: '⌘I',
         keywords: 'files git search vault ports checks',
@@ -175,16 +186,16 @@ export function CommandPalette() {
       },
       {
         id: 'action:toggle-theme',
-        section: 'Actions',
-        label: theme === 'dark' ? 'Switch to Light Theme' : 'Switch to Dark Theme',
-        subtitle: `Current: ${theme}`,
-        keywords: 'appearance dark light mode color',
+        section: 'Quick Actions',
+        label: theme === 'dark' ? 'Switch to Paper Light Theme' : 'Switch to Obsidian Dark Theme',
+        subtitle: `Current appearance: ${theme}`,
+        keywords: 'appearance dark light mode color theme',
         icon: theme === 'dark' ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />,
         run: () => setTheme(theme === 'dark' ? 'light' : 'dark'),
       },
       {
         id: 'action:reconnect',
-        section: 'Actions',
+        section: 'Quick Actions',
         label: 'Reconnect Remote Orca Host',
         keywords: 'host connection websocket retry',
         icon: <RefreshCw className="w-4 h-4" />,
@@ -196,6 +207,10 @@ export function CommandPalette() {
 
     // Worktrees
     for (const wt of worktrees) {
+      const statusDot =
+        wt.agentStatus === 'working' || wt.agentStatus === 'question' || wt.agentStatus === 'unread'
+          ? wt.agentStatus
+          : undefined;
       items.push({
         id: `worktree:${wt.id}`,
         section: 'Worktrees',
@@ -203,6 +218,7 @@ export function CommandPalette() {
         subtitle: wt.path,
         keywords: `worktree branch repo ${wt.name ?? ''} ${wt.branch ?? ''} ${wt.path}`,
         icon: <GitBranch className="w-4 h-4" />,
+        statusDot,
         run: () => {
           selectWorktree(wt.id);
           setActiveView('workbench');
@@ -210,22 +226,40 @@ export function CommandPalette() {
       });
     }
 
-    // Core & Fork Views
-    for (const nav of ALL_NAV_ITEMS) {
-      if (nav.flagKey && !isForkFeatureEnabled(featureFlags as unknown as Record<string, boolean>, nav.flagKey)) {
-        continue;
-      }
+    // Core Views
+    for (const nav of CORE_NAV_ITEMS) {
       const Icon = nav.icon;
       items.push({
         id: `view:${nav.id}`,
-        section: nav.group === 'core' ? 'Views' : 'Fork Pages',
+        section: 'Core Views',
         label: nav.label,
         subtitle: nav.description,
         shortcut: nav.shortcut,
-        keywords: `${nav.group} ${nav.description ?? ''}`,
+        keywords: `core view ${nav.description ?? ''}`,
         icon: <Icon className="w-4 h-4" />,
         run: () => setActiveView(nav.id),
       });
+    }
+
+    // Private Fork Studio (all 10 pages)
+    for (const group of FORK_NAV_GROUPS) {
+      for (const nav of group.items) {
+        if (nav.flagKey && !isForkFeatureEnabled(featureFlags as unknown as Record<string, boolean>, nav.flagKey)) {
+          continue;
+        }
+        const Icon = nav.icon;
+        items.push({
+          id: `view:${nav.id}`,
+          section: 'Private Fork Studio',
+          label: nav.label,
+          subtitle: nav.description,
+          badge: group.label,
+          keywords: `fork studio ${group.label} ${nav.description ?? ''}`,
+          icon: <Icon className="w-4 h-4 text-ai-action" />,
+          accent: true,
+          run: () => setActiveView(nav.id),
+        });
+      }
     }
 
     return items;
@@ -253,7 +287,10 @@ export function CommandPalette() {
         cmd,
         score: Math.max(
           fuzzyScore(query, cmd.label),
-          fuzzyScore(query, `${cmd.label} ${cmd.subtitle ?? ''} ${cmd.keywords ?? ''} ${cmd.section}`) * 0.85
+          fuzzyScore(
+            query,
+            `${cmd.label} ${cmd.subtitle ?? ''} ${cmd.badge ?? ''} ${cmd.keywords ?? ''} ${cmd.section}`
+          ) * 0.85
         ),
       }))
       .filter((entry) => entry.score > 0)
@@ -265,6 +302,11 @@ export function CommandPalette() {
     setSelectedIdx(0);
   }, [query]);
 
+  useEffect(() => {
+    const el = itemRefs.current[selectedIdx];
+    el?.scrollIntoView({ block: 'nearest' });
+  }, [selectedIdx]);
+
   const execute = (item: CommandItem) => {
     nativeBridge.haptic('light');
     setOpen(false);
@@ -275,8 +317,8 @@ export function CommandPalette() {
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-start justify-center pt-[10vh] px-4 bg-black/50 backdrop-blur-[2px]"
-      onMouseDown={(e) => {
+      className="fixed inset-0 z-50 flex items-start justify-center pt-[9vh] px-4 bg-black/55 backdrop-blur-[6px] animate-orca-fade"
+      onPointerDown={(e) => {
         if (e.target === e.currentTarget) setOpen(false);
       }}
     >
@@ -284,11 +326,11 @@ export function CommandPalette() {
         role="dialog"
         aria-modal="true"
         aria-label="Command Palette"
-        className="w-full max-w-xl rounded-2xl border border-border bg-floating-surface backdrop-blur-xl shadow-2xl overflow-hidden flex flex-col max-h-[70vh]"
+        className="w-full max-w-[600px] rounded-2xl orca-popover overflow-hidden flex flex-col max-h-[72vh] animate-orca-in"
       >
-        {/* Search input */}
-        <div className="flex items-center gap-2.5 px-4 h-12 border-b border-border shrink-0">
-          <Search className="w-4 h-4 text-muted-foreground shrink-0" />
+        {/* Spotlight Search Input */}
+        <div className="flex items-center gap-3 px-4 h-[52px] border-b border-border shrink-0">
+          <Search className="w-[18px] h-[18px] text-muted-foreground shrink-0" />
           <input
             ref={inputRef}
             type="text"
@@ -309,50 +351,88 @@ export function CommandPalette() {
                 execute(filtered[selectedIdx]);
               }
             }}
-            placeholder="Search views, worktrees, terminals, AI agents, actions…"
-            className="flex-1 bg-transparent text-sm text-foreground placeholder:text-muted-foreground focus:outline-none"
+            placeholder="Jump to worktree, Fork Studio page, terminal, AI agent…"
+            className="flex-1 bg-transparent text-[14.5px] text-foreground placeholder:text-muted-foreground focus:outline-none"
           />
-          <kbd className="hidden sm:inline-flex items-center px-1.5 py-0.5 text-[10px] font-mono text-muted-foreground bg-surface border border-border rounded">
+          <kbd className="hidden sm:inline-flex items-center px-1.5 py-0.5 text-[10px] font-mono text-muted-foreground bg-surface border border-border rounded-md">
             ESC
           </kbd>
         </div>
 
-        {/* Results */}
-        <div className="flex-1 overflow-y-auto orca-scroll p-2 space-y-0.5">
+        {/* Grouped Results */}
+        <div className="flex-1 overflow-y-auto orca-scroll overscroll-contain p-2 space-y-0.5">
           {filtered.length === 0 ? (
-            <div className="py-10 text-center text-xs text-muted-foreground">
-              No matching commands for “{query}”
+            <div className="py-12 text-center space-y-1">
+              <p className="text-xs font-medium text-foreground">No matching commands</p>
+              <p className="text-[11.5px] text-muted-foreground">
+                Nothing matched “{query}”
+              </p>
             </div>
           ) : (
             filtered.map((item, idx) => {
               const prevSection = idx > 0 ? filtered[idx - 1].section : null;
               const showSection = prevSection !== item.section;
               const isSelected = idx === selectedIdx;
+              const isForkSection = item.section === 'Private Fork Studio';
               return (
                 <React.Fragment key={item.id}>
                   {showSection && (
-                    <div className="px-2.5 pt-2 pb-1 text-[10px] font-semibold uppercase tracking-wider text-muted-foreground/80">
-                      {item.section}
+                    <div className="flex items-center gap-1.5 px-2.5 pt-2.5 pb-1 text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
+                      {isForkSection && <Sparkles className="w-3 h-3 text-ai-action" />}
+                      <span>{item.section}</span>
                     </div>
                   )}
                   <button
+                    ref={(el) => {
+                      itemRefs.current[idx] = el;
+                    }}
                     type="button"
                     onMouseEnter={() => setSelectedIdx(idx)}
                     onClick={() => execute(item)}
                     className={cn(
-                      'w-full flex items-center gap-3 px-2.5 min-h-[40px] py-1.5 rounded-lg text-left transition-colors cursor-pointer',
-                      isSelected ? 'bg-muted text-foreground' : 'text-foreground/90 hover-surface'
+                      'relative w-full flex items-center gap-3 px-2.5 min-h-[42px] py-1.5 rounded-[10px] text-left transition-colors cursor-pointer',
+                      isSelected
+                        ? 'bg-surface text-foreground [box-shadow:var(--highlight-rim)]'
+                        : 'text-foreground/90 hover-surface'
                     )}
                   >
-                    <span className="text-muted-foreground shrink-0">{item.icon}</span>
+                    {isSelected && (
+                      <span className="absolute left-0.5 top-2 bottom-2 w-[2.5px] rounded-full bg-foreground" />
+                    )}
+                    <span
+                      className={cn(
+                        'w-7 h-7 rounded-[7px] flex items-center justify-center shrink-0 border',
+                        isSelected
+                          ? 'bg-card border-border text-foreground'
+                          : 'bg-surface/70 border-transparent text-muted-foreground'
+                      )}
+                    >
+                      {item.icon}
+                    </span>
                     <div className="flex-1 min-w-0">
-                      <div className="text-[13px] font-medium truncate">{item.label}</div>
+                      <div className="flex items-center gap-2">
+                        <span className="text-[13px] font-medium truncate">{item.label}</span>
+                        {item.statusDot && (
+                          <StatusDot
+                            kind={item.statusDot}
+                            pulse={item.statusDot === 'working'}
+                            size="xs"
+                          />
+                        )}
+                      </div>
                       {item.subtitle && (
-                        <div className="text-[11px] text-muted-foreground truncate">{item.subtitle}</div>
+                        <div className="text-[11px] text-muted-foreground truncate">
+                          {item.subtitle}
+                        </div>
                       )}
                     </div>
+                    {item.badge && (
+                      <Badge variant="outline" className="text-[10px] shrink-0">
+                        {item.badge}
+                      </Badge>
+                    )}
                     {item.shortcut && (
-                      <kbd className="text-[10.5px] font-mono text-muted-foreground px-1.5 py-0.5 rounded bg-surface border border-border shrink-0">
+                      <kbd className="text-[10.5px] font-mono text-muted-foreground px-1.5 py-0.5 rounded-md bg-card border border-border shrink-0">
                         {item.shortcut}
                       </kbd>
                     )}
@@ -361,6 +441,23 @@ export function CommandPalette() {
               );
             })
           )}
+        </div>
+
+        {/* Subtle Keyboard Footer */}
+        <div className="hidden sm:flex items-center justify-between px-4 py-2 border-t border-border bg-sidebar/50 text-[11px] text-muted-foreground shrink-0">
+          <div className="flex items-center gap-3">
+            <span className="inline-flex items-center gap-1">
+              <kbd className="font-mono px-1 py-px rounded bg-surface border border-border text-[10px]">↑↓</kbd>
+              <span>Navigate</span>
+            </span>
+            <span className="inline-flex items-center gap-1">
+              <kbd className="font-mono px-1 py-px rounded bg-surface border border-border text-[10px] inline-flex items-center">
+                <CornerDownLeft className="w-2.5 h-2.5" />
+              </kbd>
+              <span>Open</span>
+            </span>
+          </div>
+          <span className="orca-tabular">{filtered.length} commands</span>
         </div>
       </div>
     </div>

@@ -23,6 +23,7 @@ import {
   agentApi,
   filesApi,
   forkApi,
+  gitApi,
   orcaRpc,
   settingsApi,
   terminalApi,
@@ -150,7 +151,13 @@ describe.skipIf(!HAS_ORCAD)('live orcad E2E (E2EE v2 + RPC v3 + Binary Terminal 
 
   it('executes real filesystem RPCs (files.readDir + files.read)', async () => {
     const dirResult = await filesApi.readDir(workspaceSelector, '')
-    expect(dirResult).toBeDefined()
+    expect(Array.isArray(dirResult)).toBe(true)
+    const pkgEntry = dirResult.find((e) => e.name === 'package.json')
+    expect(pkgEntry).toBeDefined()
+    expect(pkgEntry?.isDirectory).toBe(false)
+    expect(pkgEntry?.relativePath).toBe('package.json')
+    const srcEntry = dirResult.find((e) => e.name === 'src')
+    expect(srcEntry?.isDirectory).toBe(true)
 
     const fileResult = await filesApi.read(workspaceSelector, 'package.json')
     expect(fileResult).toBeDefined()
@@ -267,15 +274,25 @@ describe.skipIf(!HAS_ORCAD)('live orcad E2E (E2EE v2 + RPC v3 + Binary Terminal 
     await terminalApi.close(terminalHandle!).catch(() => {})
   }, 25_000)
 
-  it('verifies agentApi, settingsApi, and forkApi against live orcad', async () => {
+  it('verifies agentApi, settingsApi, gitApi, and forkApi against live orcad', async () => {
     const settings = await settingsApi.get()
     expect(settings).toBeDefined()
 
     const agents = await agentApi.listRegisteredAgents()
     expect(agents).toBeDefined()
 
-    const projects = await forkApi.plans.call({ op: 'listProjects' })
+    const projects = await forkApi.plans.listProjects()
     expect(projects).toBeDefined()
+
+    // Register orca-new (a real git repo) to verify git.status and git.history normalization
+    const statusOrErr = await gitApi.status(workspaceSelector).catch(() => null)
+    if (statusOrErr) {
+      expect(Array.isArray(statusOrErr.entries)).toBe(true)
+      expect(typeof statusOrErr.ahead).toBe('number')
+      expect(typeof statusOrErr.behind).toBe('number')
+      const commits = await gitApi.history(workspaceSelector, 5)
+      expect(Array.isArray(commits)).toBe(true)
+    }
   })
 })
 

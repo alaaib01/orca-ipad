@@ -264,6 +264,7 @@ export class OrcaRpcClient {
   private heartbeatTimer: ReturnType<typeof setInterval> | null = null
   private lastInboundAt = 0
   private inboundQueue: Promise<void> = Promise.resolve()
+  private inboundQueueDepth = 0
 
   readonly terminal: TerminalStreamManager
 
@@ -579,15 +580,20 @@ export class OrcaRpcClient {
     socket.addEventListener('message', (event) => {
       if (this.ws !== socket) return
       this.lastInboundAt = Date.now()
-      // Fast synchronous path for connected state when data is string / ArrayBuffer / Uint8Array
-      // so E2EE v2 inboundCounter never reorders across concurrent microtasks.
-      if (this.state === 'connected' && !(typeof Blob !== 'undefined' && event.data instanceof Blob)) {
+      // Fast synchronous path ONLY when connected, queue is completely drained, and payload is not a Blob,
+      // so E2EE v2 inboundCounter never reorders across queued async/Blob/handshake frames.
+      const isBlob = typeof Blob !== 'undefined' && event.data instanceof Blob
+      if (this.state === 'connected' && this.inboundQueueDepth === 0 && !isBlob) {
         this.handleConnectedSync(event.data, socket)
         return
       }
+      this.inboundQueueDepth += 1
       this.inboundQueue = this.inboundQueue
         .then(() => this.handleMessage(event.data, socket))
         .catch(() => {})
+        .finally(() => {
+          this.inboundQueueDepth = Math.max(0, this.inboundQueueDepth - 1)
+        })
     })
 
     socket.addEventListener('error', () => {
@@ -683,6 +689,9 @@ export class OrcaRpcClient {
   private dispatchConnectedBinary(bytes: Uint8Array): void {
     const plaintext = this.e2ee ? this.e2ee.openBinary(bytes) : bytes
     if (!plaintext) {
+      if (this.e2ee) {
+        this.handleE2EEDecryptFailure('binary')
+      }
       return
     }
     this.terminal.dispatchBinary(plaintext)
@@ -694,6 +703,9 @@ export class OrcaRpcClient {
   private dispatchConnectedText(rawText: string): void {
     const plaintext = this.e2ee ? this.e2ee.openText(rawText) : rawText
     if (plaintext === null) {
+      if (this.e2ee) {
+        this.handleE2EEDecryptFailure('text')
+      }
       return
     }
     let msg: Record<string, unknown>
@@ -759,6 +771,18 @@ export class OrcaRpcClient {
     }
 
     pending.resolve(msg.result)
+  }
+
+  private handleE2EEDecryptFailure(kind: 'text' | 'binary'): void {
+    console.error(`[orca-rpc] E2EE v2 ${kind} frame decryption failed; closing socket to resync session`)
+    const socket = this.ws
+    if (socket && socket.readyState === WebSocket.OPEN) {
+      try {
+        socket.close(4003, 'E2EE frame decryption failed')
+      } catch {
+        // ignore
+      }
+    }
   }
 
   private onConnected(): void {

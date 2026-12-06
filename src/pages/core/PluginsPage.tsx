@@ -5,12 +5,16 @@ import { nativeBridge } from '@/native/bridge';
 import { Badge, Button, EmptyState, LoadingState, cn } from '@/components/ui';
 import { PageFrame, extractList } from '../PageShell';
 
+function getPluginKey(p: PluginSummary): string {
+  return p.pluginKey ?? p.id;
+}
+
 export function PluginsPage() {
   const [plugins, setPlugins] = useState<PluginSummary[]>([]);
-  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [selectedKey, setSelectedKey] = useState<string | null>(null);
   const [logs, setLogs] = useState<string[]>([]);
   const [loading, setLoading] = useState(false);
-  const [busyId, setBusyId] = useState<string | null>(null);
+  const [busyKey, setBusyKey] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
   const load = useCallback(async () => {
@@ -20,41 +24,60 @@ export function PluginsPage() {
       const res = await pluginsApi.list();
       const list = extractList<PluginSummary>(res, ['plugins', 'items']);
       setPlugins(list);
-      if (list.length > 0 && !selectedId) setSelectedId(list[0].id);
+      setSelectedKey((prev) => prev ?? (list[0] ? getPluginKey(list[0]) : null));
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to load plugins');
     } finally {
       setLoading(false);
     }
-  }, [selectedId]);
+  }, []);
 
   useEffect(() => {
     void load();
   }, [load]);
 
-  const selected = plugins.find((p) => p.id === selectedId) ?? plugins[0] ?? null;
+  const selected =
+    plugins.find((p) => getPluginKey(p) === selectedKey) ?? plugins[0] ?? null;
 
   useEffect(() => {
     if (!selected) {
       setLogs([]);
       return;
     }
+    const key = getPluginKey(selected);
     void pluginsApi
-      .getLogs(selected.id)
-      .then((res) => setLogs(Array.isArray(res) ? res : []))
+      .getLogs(key)
+      .then((lines) => setLogs(Array.isArray(lines) ? lines : []))
       .catch(() => setLogs([]));
   }, [selected]);
 
   const togglePlugin = async (p: PluginSummary) => {
-    setBusyId(p.id);
+    const key = getPluginKey(p);
+    setBusyKey(key);
+    setError(null);
     try {
-      await pluginsApi.setEnabled(p.id, !p.enabled);
+      await pluginsApi.setEnabled(key, !p.enabled);
       nativeBridge.haptic('light');
       await load();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to update plugin');
     } finally {
-      setBusyId(null);
+      setBusyKey(null);
+    }
+  };
+
+  const restartPlugin = async (p: PluginSummary) => {
+    const key = getPluginKey(p);
+    setBusyKey(key);
+    setError(null);
+    try {
+      await pluginsApi.restart(key);
+      nativeBridge.haptic('medium');
+      await load();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to restart plugin');
+    } finally {
+      setBusyKey(null);
     }
   };
 
@@ -69,49 +92,79 @@ export function PluginsPage() {
       onClearError={() => setError(null)}
     >
       <div className="h-full flex flex-col md:flex-row overflow-hidden">
-        <div className="w-full md:w-[320px] border-b md:border-b-0 md:border-r border-border overflow-y-auto orca-scroll p-2 space-y-1 shrink-0">
+        <div className="w-full md:w-[340px] border-b md:border-b-0 md:border-r border-border overflow-y-auto orca-scroll overscroll-contain p-2.5 space-y-1.5 shrink-0">
           {loading && plugins.length === 0 ? (
             <LoadingState compact label="Loading plugins…" />
           ) : plugins.length === 0 ? (
-            <EmptyState compact icon={<Puzzle className="w-4 h-4" />} title="No plugins installed" />
+            <EmptyState
+              compact
+              icon={<Puzzle className="w-4 h-4" />}
+              title="No plugins installed"
+            />
           ) : (
-            plugins.map((p) => (
-              <button
-                key={p.id}
-                type="button"
-                onClick={() => setSelectedId(p.id)}
-                className={cn(
-                  'w-full text-left p-2.5 rounded-xl border transition-colors cursor-pointer space-y-1',
-                  selected?.id === p.id ? 'bg-muted border-border' : 'bg-card/50 border-transparent hover-surface'
-                )}
-              >
-                <div className="flex items-center justify-between gap-2">
-                  <span className="text-xs font-medium text-foreground truncate">{p.name}</span>
-                  <Badge variant={p.enabled ? 'success' : 'neutral'}>
-                    {p.enabled ? 'Enabled' : 'Disabled'}
-                  </Badge>
-                </div>
-                {p.version && <div className="font-mono text-[10.5px] text-muted-foreground">v{p.version}</div>}
-              </button>
-            ))
+            plugins.map((p) => {
+              const key = getPluginKey(p);
+              const active = selected && getPluginKey(selected) === key;
+              return (
+                <button
+                  key={key}
+                  type="button"
+                  onClick={() => setSelectedKey(key)}
+                  className={cn(
+                    'relative w-full text-left p-3 rounded-[12px] border transition-all cursor-pointer space-y-1.5',
+                    active
+                      ? 'orca-card border-foreground/25'
+                      : 'bg-card/45 border-transparent hover-surface'
+                  )}
+                >
+                  {active && (
+                    <span className="absolute left-1 top-3 bottom-3 w-[2.5px] rounded-full bg-foreground" />
+                  )}
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-xs font-medium text-foreground truncate">
+                      {p.name}
+                    </span>
+                    <Badge variant={p.enabled ? 'success' : 'neutral'}>
+                      {p.enabled ? 'Enabled' : 'Disabled'}
+                    </Badge>
+                  </div>
+                  {p.version && (
+                    <div className="font-mono text-[10.5px] text-muted-foreground orca-tabular">
+                      v{p.version}
+                    </div>
+                  )}
+                </button>
+              );
+            })
           )}
         </div>
 
-        <div className="flex-1 min-w-0 overflow-y-auto orca-scroll p-4 sm:p-6">
+        <div className="flex-1 min-w-0 overflow-y-auto orca-scroll overscroll-contain p-5 sm:p-7">
           {selected ? (
-            <div className="max-w-2xl space-y-4">
-              <div className="flex items-start justify-between gap-3">
-                <div>
-                  <h2 className="text-base font-semibold text-foreground">{selected.name}</h2>
+            <div className="max-w-2xl space-y-5">
+              <div className="orca-card rounded-2xl p-5 flex flex-wrap items-start justify-between gap-3">
+                <div className="min-w-0 space-y-1">
+                  <div className="flex items-center gap-2">
+                    <h2 className="text-base font-semibold tracking-tight text-foreground">
+                      {selected.name}
+                    </h2>
+                    {selected.version && (
+                      <Badge variant="outline" className="font-mono orca-tabular">
+                        v{selected.version}
+                      </Badge>
+                    )}
+                  </div>
                   {selected.description && (
-                    <p className="text-xs text-muted-foreground mt-1">{selected.description}</p>
+                    <p className="text-xs text-muted-foreground leading-relaxed">
+                      {selected.description}
+                    </p>
                   )}
                 </div>
                 <div className="flex items-center gap-1.5">
                   <Button
                     size="xs"
                     variant="secondary"
-                    loading={busyId === selected.id}
+                    loading={busyKey === getPluginKey(selected)}
                     onClick={() => void togglePlugin(selected)}
                   >
                     {selected.enabled ? 'Disable' : 'Enable'}
@@ -120,24 +173,28 @@ export function PluginsPage() {
                     size="xs"
                     variant="outline"
                     icon={<RotateCw className="w-3.5 h-3.5" />}
-                    onClick={() => void pluginsApi.restart(selected.id).then(() => load())}
+                    loading={busyKey === getPluginKey(selected)}
+                    onClick={() => void restartPlugin(selected)}
                   >
                     Restart
                   </Button>
                 </div>
               </div>
 
-              <div className="space-y-1.5">
+              <div className="space-y-2">
                 <div className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
                   Plugin Logs
                 </div>
-                <pre className="p-3 rounded-xl border border-border bg-card font-mono text-[11px] text-foreground/90 max-h-80 overflow-auto orca-scroll whitespace-pre-wrap">
+                <pre className="p-4 rounded-[14px] orca-card font-mono text-[11px] text-foreground/90 max-h-96 overflow-auto orca-scroll overscroll-contain whitespace-pre-wrap leading-relaxed">
                   {logs.length > 0 ? logs.join('\n') : 'No recent logs.'}
                 </pre>
               </div>
             </div>
           ) : (
-            <EmptyState icon={<Puzzle className="w-5 h-5" />} title="Select a plugin" />
+            <EmptyState
+              icon={<Puzzle className="w-5 h-5" />}
+              title="Select a plugin"
+            />
           )}
         </div>
       </div>

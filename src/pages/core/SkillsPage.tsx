@@ -21,25 +21,56 @@ export function SkillsPage() {
         skillsApi.listManaged(),
       ]);
       const map = new Map<string, SkillSummary>();
+      const errors: string[] = [];
+
       if (disc.status === 'fulfilled') {
-        for (const s of extractList<SkillSummary>(disc.value, ['skills', 'items'])) {
+        for (const s of extractList<SkillSummary>(disc.value, [
+          'skills',
+          'items',
+        ])) {
           map.set(s.id || s.name, s);
         }
+      } else {
+        errors.push(
+          disc.reason instanceof Error
+            ? disc.reason.message
+            : 'Skill discovery failed'
+        );
       }
+
       if (managed.status === 'fulfilled') {
-        for (const s of extractList<SkillSummary>(managed.value, ['skills', 'items'])) {
-          map.set(s.id || s.name, { ...map.get(s.id || s.name), ...s, installed: true });
+        for (const s of extractList<SkillSummary>(managed.value, [
+          'skills',
+          'items',
+          'installs',
+        ])) {
+          map.set(s.id || s.name, {
+            ...map.get(s.id || s.name),
+            ...s,
+            installed: true,
+          });
         }
+      } else {
+        errors.push(
+          managed.reason instanceof Error
+            ? managed.reason.message
+            : 'Managed skills fetch failed'
+        );
       }
+
       const list = Array.from(map.values());
       setSkills(list);
-      if (list.length > 0 && !selectedId) setSelectedId(list[0].id || list[0].name);
+      setSelectedId((prev) => prev ?? (list[0]?.id || list[0]?.name || null));
+
+      if (list.length === 0 && errors.length === 2) {
+        setError(errors.join(' · '));
+      }
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to load skills');
     } finally {
       setLoading(false);
     }
-  }, [selectedId]);
+  }, []);
 
   useEffect(() => {
     void load();
@@ -48,10 +79,17 @@ export function SkillsPage() {
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
     if (!q) return skills;
-    return skills.filter((s) => `${s.name} ${s.description ?? ''} ${s.source ?? ''}`.toLowerCase().includes(q));
+    return skills.filter((s) =>
+      `${s.name} ${s.description ?? ''} ${s.source ?? ''}`
+        .toLowerCase()
+        .includes(q)
+    );
   }, [skills, query]);
 
-  const selected = filtered.find((s) => (s.id || s.name) === selectedId) ?? filtered[0] ?? null;
+  const selected =
+    filtered.find((s) => (s.id || s.name) === selectedId) ??
+    filtered[0] ??
+    null;
 
   return (
     <PageFrame
@@ -64,44 +102,57 @@ export function SkillsPage() {
       onClearError={() => setError(null)}
       toolbar={
         <div className="relative max-w-sm">
-          <Search className="w-3.5 h-3.5 text-muted-foreground absolute left-2.5 top-1/2 -translate-y-1/2" />
+          <Search className="w-3.5 h-3.5 text-muted-foreground absolute left-3 top-1/2 -translate-y-1/2" />
           <input
             type="text"
             value={query}
             onChange={(e) => setQuery(e.target.value)}
             placeholder="Search skills…"
-            className="w-full h-8 pl-8 pr-2.5 rounded-lg bg-card border border-border text-xs text-foreground placeholder:text-muted-foreground focus:outline-none"
+            className="w-full h-8 pl-8 pr-3 rounded-[9px] bg-card border border-border text-xs text-foreground placeholder:text-muted-foreground focus:outline-none focus:ring-2 focus:ring-ring/40"
           />
         </div>
       }
     >
       <div className="h-full flex flex-col md:flex-row overflow-hidden">
-        <div className="w-full md:w-[320px] border-b md:border-b-0 md:border-r border-border overflow-y-auto orca-scroll p-2 space-y-1 shrink-0">
+        <div className="w-full md:w-[340px] border-b md:border-b-0 md:border-r border-border overflow-y-auto orca-scroll overscroll-contain p-2.5 space-y-1.5 shrink-0">
           {loading && skills.length === 0 ? (
             <LoadingState compact label="Discovering skills…" />
           ) : filtered.length === 0 ? (
-            <EmptyState compact icon={<Sparkles className="w-4 h-4" />} title="No skills found" />
+            <EmptyState
+              compact
+              icon={<Sparkles className="w-4 h-4" />}
+              title="No skills found"
+            />
           ) : (
             filtered.map((s) => {
               const key = s.id || s.name;
+              const active =
+                selected && (selected.id || selected.name) === key;
               return (
                 <button
                   key={key}
                   type="button"
                   onClick={() => setSelectedId(key)}
                   className={cn(
-                    'w-full text-left p-2.5 rounded-xl border transition-colors cursor-pointer space-y-1',
-                    selected && (selected.id || selected.name) === key
-                      ? 'bg-muted border-border'
-                      : 'bg-card/50 border-transparent hover-surface'
+                    'relative w-full text-left p-3 rounded-[12px] border transition-all cursor-pointer space-y-1.5',
+                    active
+                      ? 'orca-card border-foreground/25'
+                      : 'bg-card/45 border-transparent hover-surface'
                   )}
                 >
+                  {active && (
+                    <span className="absolute left-1 top-3 bottom-3 w-[2.5px] rounded-full bg-foreground" />
+                  )}
                   <div className="flex items-center justify-between gap-2">
-                    <span className="text-xs font-medium text-foreground truncate">{s.name}</span>
+                    <span className="text-xs font-medium text-foreground truncate">
+                      {s.name}
+                    </span>
                     {s.installed && <Badge variant="success">Installed</Badge>}
                   </div>
                   {s.description && (
-                    <p className="text-[11px] text-muted-foreground line-clamp-2">{s.description}</p>
+                    <p className="text-[11px] text-muted-foreground line-clamp-2 leading-relaxed">
+                      {s.description}
+                    </p>
                   )}
                 </button>
               );
@@ -109,23 +160,31 @@ export function SkillsPage() {
           )}
         </div>
 
-        <div className="flex-1 min-w-0 overflow-y-auto orca-scroll p-4 sm:p-6">
+        <div className="flex-1 min-w-0 overflow-y-auto orca-scroll overscroll-contain p-5 sm:p-7">
           {selected ? (
-            <div className="max-w-3xl space-y-4">
-              <div className="flex items-center gap-2">
-                <h2 className="text-base font-semibold text-foreground">{selected.name}</h2>
-                {selected.source && <Badge variant="outline">{selected.source}</Badge>}
+            <div className="max-w-3xl orca-card rounded-2xl p-5 sm:p-6 space-y-4">
+              <div className="flex flex-wrap items-center gap-2">
+                <h2 className="text-base font-semibold tracking-tight text-foreground">
+                  {selected.name}
+                </h2>
+                {selected.source && (
+                  <Badge variant="outline">{selected.source}</Badge>
+                )}
               </div>
               <MarkdownView
                 content={
                   typeof selected.content === 'string'
                     ? selected.content
-                    : selected.description || 'No skill documentation available.'
+                    : selected.description ||
+                      'No skill documentation available.'
                 }
               />
             </div>
           ) : (
-            <EmptyState icon={<Sparkles className="w-5 h-5" />} title="Select a skill" />
+            <EmptyState
+              icon={<Sparkles className="w-5 h-5" />}
+              title="Select a skill"
+            />
           )}
         </div>
       </div>

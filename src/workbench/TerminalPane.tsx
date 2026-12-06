@@ -23,35 +23,35 @@ import { Badge, ErrorBanner, IconButton, StatusDot } from '@/components/ui';
 import { TerminalAccessoryBar } from './TerminalAccessoryBar';
 
 const DARK_XTERM_THEME: ITheme = {
-  background: '#0b0b0d',
-  foreground: '#f4f4f5',
-  cursor: '#f4f4f5',
-  cursorAccent: '#0b0b0d',
-  selectionBackground: 'rgba(244, 244, 245, 0.22)',
-  black: '#18181b',
+  background: '#07080a',
+  foreground: '#f4f5f8',
+  cursor: '#f4f5f8',
+  cursorAccent: '#07080a',
+  selectionBackground: 'rgba(244, 245, 248, 0.22)',
+  black: '#181a20',
   red: '#ef4444',
   green: '#22c55e',
   yellow: '#f59e0b',
   blue: '#3b82f6',
   magenta: '#a78bfa',
   cyan: '#06b6d4',
-  white: '#e4e4e7',
-  brightBlack: '#52525b',
+  white: '#e4e6ed',
+  brightBlack: '#5c6370',
   brightRed: '#f87171',
   brightGreen: '#4ade80',
   brightYellow: '#fbbf24',
   brightBlue: '#60a5fa',
   brightMagenta: '#c4b5fd',
   brightCyan: '#22d3ee',
-  brightWhite: '#fafafa',
+  brightWhite: '#ffffff',
 };
 
 const LIGHT_XTERM_THEME: ITheme = {
   background: '#ffffff',
-  foreground: '#09090b',
-  cursor: '#18181b',
+  foreground: '#0c0e14',
+  cursor: '#111318',
   cursorAccent: '#ffffff',
-  selectionBackground: 'rgba(24, 24, 27, 0.16)',
+  selectionBackground: 'rgba(15, 23, 42, 0.14)',
   black: '#18181b',
   red: '#dc2626',
   green: '#16a34a',
@@ -115,10 +115,14 @@ export function TerminalPane({ paneId, tab }: TerminalPaneProps) {
   const openTab = useWorkbenchStore((s) => s.openTab);
 
   const containerRef = useRef<HTMLDivElement>(null);
+  const agentMenuRef = useRef<HTMLDivElement>(null);
   const xtermRef = useRef<XTerm | null>(null);
   const fitRef = useRef<FitAddon | null>(null);
   const streamIdRef = useRef<number | null>(null);
   const terminalIdRef = useRef<string | null>(tab.terminalId ?? null);
+  const tabTitleRef = useRef<string>(tab.title);
+  tabTitleRef.current = tab.title;
+
   const clientIdRef = useRef<string>(`ipad-${tab.id}-${Math.random().toString(36).slice(2, 7)}`);
   const snapshotChunksRef = useRef<Uint8Array[]>([]);
   const ctrlArmedRef = useRef(false);
@@ -150,6 +154,25 @@ export function TerminalPane({ paneId, tab }: TerminalPaneProps) {
       void terminalApi.send(termId, raw).catch(() => {});
     }
   }, []);
+
+  // Dismiss TUI Agent dropdown on pointerdown outside or Escape
+  useEffect(() => {
+    if (!agentMenuOpen) return;
+    const onPointerDown = (e: PointerEvent) => {
+      if (!agentMenuRef.current?.contains(e.target as Node)) {
+        setAgentMenuOpen(false);
+      }
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setAgentMenuOpen(false);
+    };
+    window.addEventListener('pointerdown', onPointerDown);
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      window.removeEventListener('pointerdown', onPointerDown);
+      window.removeEventListener('keydown', onKeyDown);
+    };
+  }, [agentMenuOpen]);
 
   // Initialize xterm instance once per tab mount
   useEffect(() => {
@@ -187,10 +210,12 @@ export function TerminalPane({ paneId, tab }: TerminalPaneProps) {
       // Graceful fallback to default canvas/DOM renderer
     }
 
-    try {
-      fit.fit();
-    } catch {
-      // ignore initial fit before layout settles
+    if (el.clientWidth > 0 && el.clientHeight > 0) {
+      try {
+        fit.fit();
+      } catch {
+        // ignore initial fit before layout settles
+      }
     }
 
     xtermRef.current = term;
@@ -206,9 +231,15 @@ export function TerminalPane({ paneId, tab }: TerminalPaneProps) {
       sendInput(data);
     });
 
+    let rafId: number | null = null;
     const resizeObserver = new ResizeObserver(() => {
-      requestAnimationFrame(() => {
-        if (!fitRef.current || !xtermRef.current) return;
+      if (rafId !== null) cancelAnimationFrame(rafId);
+      rafId = requestAnimationFrame(() => {
+        rafId = null;
+        if (!fitRef.current || !xtermRef.current || !containerRef.current) return;
+        const { clientWidth, clientHeight } = containerRef.current;
+        // Guard against 0x0 hidden containers (inactive tabs use CSS hidden)
+        if (clientWidth <= 0 || clientHeight <= 0) return;
         try {
           fitRef.current.fit();
           const { cols, rows } = xtermRef.current;
@@ -218,13 +249,7 @@ export function TerminalPane({ paneId, tab }: TerminalPaneProps) {
             }
             if (terminalIdRef.current) {
               void terminalApi
-                .resizeForClient({
-                  terminal: terminalIdRef.current,
-                  mode: 'mobile-fit',
-                  cols,
-                  rows,
-                  clientId: clientIdRef.current,
-                })
+                .updateViewport(terminalIdRef.current, cols, rows, clientIdRef.current)
                 .catch(() => {});
             }
           }
@@ -244,6 +269,7 @@ export function TerminalPane({ paneId, tab }: TerminalPaneProps) {
     });
 
     return () => {
+      if (rafId !== null) cancelAnimationFrame(rafId);
       dataDisp.dispose();
       resizeObserver.disconnect();
       window.removeEventListener('blur', onBlur);
@@ -263,14 +289,27 @@ export function TerminalPane({ paneId, tab }: TerminalPaneProps) {
       : LIGHT_XTERM_THEME;
   }, [themePref]);
 
-  // Update font size & refit
+  // Update font size & refit when visible
   useEffect(() => {
-    if (!xtermRef.current || !fitRef.current) return;
+    if (!xtermRef.current || !fitRef.current || !containerRef.current) return;
     xtermRef.current.options.fontSize = fontSize;
-    try {
-      fitRef.current.fit();
-    } catch {
-      // ignore
+    if (containerRef.current.clientWidth > 0 && containerRef.current.clientHeight > 0) {
+      try {
+        fitRef.current.fit();
+        const { cols, rows } = xtermRef.current;
+        if (cols > 0 && rows > 0) {
+          if (streamIdRef.current !== null) {
+            orcaRpc.terminal.sendResize(streamIdRef.current, cols, rows);
+          }
+          if (terminalIdRef.current) {
+            void terminalApi
+              .updateViewport(terminalIdRef.current, cols, rows, clientIdRef.current)
+              .catch(() => {});
+          }
+        }
+      } catch {
+        // ignore
+      }
     }
   }, [fontSize]);
 
@@ -284,6 +323,7 @@ export function TerminalPane({ paneId, tab }: TerminalPaneProps) {
     let cancelled = false;
     let subHandle: { unsubscribe: () => void } | null = null;
     let unbindBinary: (() => void) | null = null;
+    let attachedTermId: string | null = null;
 
     const attach = async () => {
       setTermState('connecting');
@@ -292,19 +332,21 @@ export function TerminalPane({ paneId, tab }: TerminalPaneProps) {
       try {
         const cols = xtermRef.current?.cols || 100;
         const rows = xtermRef.current?.rows || 32;
+        const worktreeTarget =
+          tab.cwd || (tab.worktreeId ? `id:${tab.worktreeId}` : undefined);
 
         let termId = terminalIdRef.current;
         if (!termId) {
           const created = tab.agentId
             ? await terminalApi.createAgentSession({
-                cwd: tab.cwd,
-                worktreeId: tab.worktreeId,
-                agentId: tab.agentId,
+                worktree: worktreeTarget,
+                agent: tab.agentId,
               })
             : await terminalApi.create({
+                worktree: worktreeTarget,
                 cwd: tab.cwd,
                 worktreeId: tab.worktreeId,
-                title: tab.title,
+                title: tabTitleRef.current,
                 cols,
                 rows,
               });
@@ -313,18 +355,21 @@ export function TerminalPane({ paneId, tab }: TerminalPaneProps) {
           terminalIdRef.current = termId;
           updateTab(paneId, tab.id, {
             terminalId: termId,
-            title: created.title || tab.title,
+            title: created.title || tabTitleRef.current,
           });
         }
+        attachedTermId = termId;
 
         const handleBinaryFrame = (frame: TerminalStreamFrame) => {
           const term = xtermRef.current;
           if (!term) return;
 
           switch (frame.opcode) {
-            case TerminalStreamOpcode.Output: {
+            case TerminalStreamOpcode.Output:
+            case TerminalStreamOpcode.OutputSpan: {
               term.write(frame.payload);
               orcaRpc.terminal.sendAck(frame.streamId, frame.seq);
+              setTermState('live');
               break;
             }
             case TerminalStreamOpcode.SnapshotStart: {
@@ -353,11 +398,21 @@ export function TerminalPane({ paneId, tab }: TerminalPaneProps) {
               setTermState('live');
               break;
             }
-            case TerminalStreamOpcode.Resized: {
-              const info = decodeTerminalStreamJson<{ cols?: number; rows?: number }>(frame.payload);
-              if (info?.cols && info?.rows && term.cols !== info.cols && term.rows !== info.rows) {
-                // Keep local fit authoritative on iPad, no forced shrink loop
+            case TerminalStreamOpcode.Metadata: {
+              const meta = decodeTerminalStreamJson<{ title?: string; cwd?: string }>(
+                frame.payload
+              );
+              if (meta?.title && meta.title !== tabTitleRef.current) {
+                updateTab(paneId, tab.id, { title: meta.title });
               }
+              break;
+            }
+            case TerminalStreamOpcode.Resized: {
+              // Keep local iPad fit authoritative; avoid forced shrink feedback loops
+              break;
+            }
+            case TerminalStreamOpcode.WriteUnavailable: {
+              setErrorMsg('Terminal input is temporarily unavailable on host.');
               break;
             }
             case TerminalStreamOpcode.Error: {
@@ -382,6 +437,7 @@ export function TerminalPane({ paneId, tab }: TerminalPaneProps) {
           orcaRpc.terminal.sendSnapshotRequest(sid);
         };
 
+        // Intentionally omit `outputAck: 1` so host never pauses output after 512 KiB
         subHandle = terminalApi.subscribe(
           {
             terminal: termId,
@@ -390,7 +446,6 @@ export function TerminalPane({ paneId, tab }: TerminalPaneProps) {
             capabilities: {
               terminalBinaryStream: 1,
               desktopViewportClaims: 1,
-              outputAck: 1,
             },
           },
           {
@@ -413,9 +468,6 @@ export function TerminalPane({ paneId, tab }: TerminalPaneProps) {
               }
               if (obj.type === 'exit' || obj.exited === true) {
                 setTermState('exited');
-              }
-              if (typeof obj.streamToken === 'string' && typeof obj.units === 'number') {
-                void terminalApi.ackOutput(obj.streamToken, obj.units).catch(() => {});
               }
             },
             onError: (err) => {
@@ -461,8 +513,11 @@ export function TerminalPane({ paneId, tab }: TerminalPaneProps) {
         orcaRpc.terminal.sendUnsubscribe(streamIdRef.current);
         streamIdRef.current = null;
       }
+      if (attachedTermId) {
+        void terminalApi.unsubscribe(attachedTermId).catch(() => {});
+      }
     };
-  }, [connStatus, paneId, tab.id, tab.cwd, tab.worktreeId, tab.agentId, tab.title, updateTab, attachSeq]);
+  }, [connStatus, paneId, tab.id, tab.cwd, tab.worktreeId, tab.agentId, updateTab, attachSeq]);
 
   const handlePaste = useCallback(async () => {
     try {
@@ -491,17 +546,17 @@ export function TerminalPane({ paneId, tab }: TerminalPaneProps) {
   return (
     <div className="flex flex-col h-full w-full min-h-0 bg-editor-surface overflow-hidden">
       {/* Compact Terminal Sub-bar */}
-      <div className="flex items-center justify-between gap-2 px-2.5 h-8 border-b border-border/70 bg-sidebar/60 shrink-0 select-none">
+      <div className="flex items-center justify-between gap-2 px-3 h-8 border-b border-border/80 bg-sidebar/80 shrink-0 select-none">
         <div className="flex items-center gap-2 min-w-0">
           <StatusDot
             kind={
               termState === 'live'
                 ? 'connected'
                 : termState === 'connecting'
-                ? 'working'
-                : termState === 'error'
-                ? 'error'
-                : 'idle'
+                  ? 'working'
+                  : termState === 'error'
+                    ? 'error'
+                    : 'idle'
             }
             pulse={termState === 'connecting'}
             size="xs"
@@ -513,12 +568,15 @@ export function TerminalPane({ paneId, tab }: TerminalPaneProps) {
           {tab.agentId && <Badge variant="ai">{tab.agentId}</Badge>}
         </div>
 
-        <div className="flex items-center gap-1 shrink-0 relative">
+        <div className="flex items-center gap-1 shrink-0 relative" ref={agentMenuRef}>
           {/* Quick-launch TUI AI Agent dropdown */}
           <button
             type="button"
-            onClick={() => setAgentMenuOpen((o) => !o)}
-            className="h-6 px-2 rounded-md border border-border bg-card text-[11px] font-medium text-foreground inline-flex items-center gap-1 hover-surface cursor-pointer"
+            onClick={() => {
+              nativeBridge.haptic('light');
+              setAgentMenuOpen((o) => !o);
+            }}
+            className="h-6 px-2 rounded-[7px] border border-border bg-card [box-shadow:var(--shadow-button),var(--highlight-rim)] text-[11px] font-medium text-foreground inline-flex items-center gap-1 hover:bg-surface cursor-pointer transition-colors"
           >
             <Bot className="w-3 h-3 text-ai-action" />
             <span>TUI Agent</span>
@@ -526,16 +584,16 @@ export function TerminalPane({ paneId, tab }: TerminalPaneProps) {
           </button>
 
           {agentMenuOpen && (
-            <div className="absolute right-8 top-7 w-44 rounded-xl border border-border bg-floating-surface backdrop-blur-xl shadow-xl p-1 z-30">
+            <div className="absolute right-7 top-7 w-48 rounded-[12px] orca-popover p-1.5 z-30 animate-orca-in">
               {TUI_AGENTS.map((a) => (
                 <button
                   key={a.id}
                   type="button"
                   onClick={() => handleLaunchTuiAgent(a.id, a.label)}
-                  className="w-full text-left px-2.5 py-1.5 rounded-md text-xs text-foreground hover-surface cursor-pointer flex items-center gap-2"
+                  className="w-full text-left px-2.5 py-2 rounded-[8px] text-xs text-foreground hover-surface cursor-pointer flex items-center gap-2 transition-colors"
                 >
                   <Bot className="w-3.5 h-3.5 text-ai-action shrink-0" />
-                  <span>{a.label}</span>
+                  <span className="font-medium">{a.label}</span>
                 </button>
               ))}
             </div>

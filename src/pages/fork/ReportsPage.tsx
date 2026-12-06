@@ -1,161 +1,241 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { Copy, FileText, Minus, Plus, Search, Share } from 'lucide-react';
-import { forkApi } from '@/rpc';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { Copy, FileText, Share2 } from 'lucide-react';
 import { nativeBridge } from '@/native/bridge';
+import { forkApi } from '@/rpc';
+import { useConnectionStore, useWorkspaceStore } from '@/state';
+import {
+  Badge,
+  Button,
+  EmptyState,
+  LoadingState,
+  SegmentedControl,
+  cn,
+} from '@/components/ui';
 import { MarkdownView } from '@/components/MarkdownView';
-import { Badge, Button, EmptyState, IconButton, LoadingState, cn } from '@/components/ui';
-import { PageFrame, extractList } from '../PageShell';
+import { PageFrame } from '../PageShell';
 
-interface ReportRecord {
+type RecordKindFilter = 'all' | 'report' | 'deviation' | 'decision' | 'bug';
+type TextScale = 'sm' | 'md' | 'lg';
+
+interface AgentRecordSummary {
   id: string;
-  title?: string;
+  title: string;
   kind?: string;
-  content?: string;
-  body?: string;
   createdAt?: string;
-  [key: string]: unknown;
+  updatedAt?: string;
+  summary?: string;
+  body?: string;
 }
 
 export function ReportsPage() {
-  const [reports, setReports] = useState<ReportRecord[]>([]);
-  const [query, setQuery] = useState('');
+  const connStatus = useConnectionStore((s) => s.status);
+  const cwd = useWorkspaceStore((s) => s.activeWorktreePath);
+
+  const [kindFilter, setKindFilter] = useState<RecordKindFilter>('all');
+  const [textScale, setTextScale] = useState<TextScale>('md');
+  const [records, setRecords] = useState<AgentRecordSummary[]>([]);
   const [selectedId, setSelectedId] = useState<string | null>(null);
-  const [textScale, setTextScale] = useState<'sm' | 'md' | 'lg'>('md');
+  const [selectedBody, setSelectedBody] = useState<string>('');
   const [loading, setLoading] = useState(false);
+  const [loadingBody, setLoadingBody] = useState(false);
+  const [copied, setCopied] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
+  const selectedIdRef = useRef(selectedId);
+  selectedIdRef.current = selectedId;
+
+  const loadRecordBody = useCallback(
+    async (recordId: string) => {
+      if (!cwd) return;
+      setLoadingBody(true);
+      try {
+        const res = (await forkApi.reports.recordsShow(cwd, recordId)) as
+          | AgentRecordSummary
+          | { record?: AgentRecordSummary };
+        const rec = (res && 'record' in res && res.record ? res.record : res) as AgentRecordSummary;
+        setSelectedBody(rec?.body ?? rec?.summary ?? '');
+      } catch (err) {
+        setError(err instanceof Error ? err.message : 'Failed to load record content');
+      } finally {
+        setLoadingBody(false);
+      }
+    },
+    [cwd],
+  );
+
   const load = useCallback(async () => {
+    if (connStatus !== 'connected' || !cwd) return;
     setLoading(true);
     setError(null);
     try {
-      const res = await forkApi.reports.call({ op: 'records.list', kind: 'report' });
-      const list = extractList<ReportRecord>(res, ['records', 'reports', 'items']);
-      setReports(list);
-      if (list.length > 0 && !selectedId) setSelectedId(list[0].id);
+      const res = (await forkApi.reports.recordsList(
+        cwd,
+        kindFilter === 'all' ? undefined : kindFilter,
+      )) as AgentRecordSummary[] | { records?: AgentRecordSummary[]; items?: AgentRecordSummary[] };
+      const list = Array.isArray(res)
+        ? res
+        : Array.isArray(res?.records)
+          ? res.records
+          : Array.isArray(res?.items)
+            ? res.items
+            : [];
+      setRecords(list);
+      const current = selectedIdRef.current;
+      const nextId =
+        current && list.some((r) => r.id === current) ? current : (list[0]?.id ?? null);
+      setSelectedId(nextId);
+      if (nextId) {
+        void loadRecordBody(nextId);
+      } else {
+        setSelectedBody('');
+      }
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to load reports');
     } finally {
       setLoading(false);
     }
-  }, [selectedId]);
+  }, [connStatus, cwd, kindFilter, loadRecordBody]);
 
   useEffect(() => {
     void load();
   }, [load]);
 
-  const filtered = useMemo(() => {
-    const q = query.trim().toLowerCase();
-    if (!q) return reports;
-    return reports.filter((r) => `${r.title ?? ''} ${r.kind ?? ''} ${r.id}`.toLowerCase().includes(q));
-  }, [reports, query]);
+  const selectedRecord = records.find((r) => r.id === selectedId) ?? null;
 
-  const selected = filtered.find((r) => r.id === selectedId) ?? filtered[0] ?? null;
-  const body = selected?.content ?? selected?.body ?? '';
+  const handleCopy = async () => {
+    if (!selectedBody) return;
+    try {
+      await navigator.clipboard.writeText(selectedBody);
+      setCopied(true);
+      setTimeout(() => setCopied(false), 1800);
+    } catch {
+      // ignore
+    }
+  };
+
+  const handleShare = () => {
+    if (!selectedRecord) return;
+    void nativeBridge.shareText(selectedBody || selectedRecord.title, selectedRecord.title);
+  };
 
   return (
     <PageFrame
       title="Reports"
-      subtitle="Engineering reports, reviews & audit records"
+      subtitle={cwd || 'Agent store reports, decisions, deviations, and bug records'}
       icon={<FileText className="w-4 h-4" />}
-      loading={loading}
+      loading={loading || loadingBody}
       error={error}
       onRefresh={() => void load()}
       onClearError={() => setError(null)}
+      actions={
+        selectedRecord ? (
+          <div className="flex items-center gap-1.5">
+            <SegmentedControl<TextScale>
+              size="sm"
+              value={textScale}
+              onChange={setTextScale}
+              options={[
+                { value: 'sm', label: 'A-' },
+                { value: 'md', label: 'A' },
+                { value: 'lg', label: 'A+' },
+              ]}
+            />
+            <Button size="xs" variant="outline" onClick={() => void handleCopy()}>
+              <Copy className="w-3.5 h-3.5" />
+              {copied ? 'Copied' : 'Copy'}
+            </Button>
+            <Button size="xs" variant="secondary" onClick={handleShare}>
+              <Share2 className="w-3.5 h-3.5" />
+              Share
+            </Button>
+          </div>
+        ) : undefined
+      }
       toolbar={
-        <div className="relative max-w-sm">
-          <Search className="w-3.5 h-3.5 text-muted-foreground absolute left-2.5 top-1/2 -translate-y-1/2" />
-          <input
-            value={query}
-            onChange={(e) => setQuery(e.target.value)}
-            placeholder="Filter reports…"
-            className="w-full h-8 pl-8 pr-2.5 rounded-lg bg-card border border-border text-xs text-foreground"
-          />
-        </div>
+        <SegmentedControl<RecordKindFilter>
+          size="sm"
+          value={kindFilter}
+          onChange={setKindFilter}
+          options={[
+            { value: 'all', label: 'All' },
+            { value: 'report', label: 'Reports' },
+            { value: 'decision', label: 'Decisions' },
+            { value: 'deviation', label: 'Deviations' },
+            { value: 'bug', label: 'Bugs' },
+          ]}
+        />
       }
     >
-      <div className="h-full flex flex-col md:flex-row overflow-hidden">
-        <div className="w-full md:w-[320px] border-b md:border-b-0 md:border-r border-border overflow-y-auto orca-scroll p-2 space-y-1 shrink-0">
-          {loading && reports.length === 0 ? (
-            <LoadingState compact label="Loading reports…" />
-          ) : filtered.length === 0 ? (
-            <EmptyState compact icon={<FileText className="w-4 h-4" />} title="No reports found" />
-          ) : (
-            filtered.map((r) => (
-              <button
-                key={r.id}
-                type="button"
-                onClick={() => setSelectedId(r.id)}
+      {!cwd ? (
+        <EmptyState
+          icon={<FileText className="w-7 h-7" />}
+          title="No active worktree selected"
+          description="Select a workspace from the sidebar to read agent reports and engineering records."
+        />
+      ) : (
+        <div className="flex-1 min-h-0 grid grid-cols-1 lg:grid-cols-[320px_1fr] divide-y lg:divide-y-0 lg:divide-x divide-border overflow-hidden">
+          <div className="overflow-y-auto orca-scroll p-3 space-y-2 bg-sidebar/20">
+            {loading && records.length === 0 ? (
+              <LoadingState compact label="Loading records…" />
+            ) : records.length === 0 ? (
+              <EmptyState compact icon={<FileText className="w-5 h-5" />} title="No records found" />
+            ) : (
+              records.map((rec) => {
+                const active = rec.id === selectedId;
+                return (
+                  <button
+                    key={rec.id}
+                    type="button"
+                    onClick={() => {
+                      setSelectedId(rec.id);
+                      void loadRecordBody(rec.id);
+                    }}
+                    className={cn(
+                      'w-full text-left rounded-xl border p-3.5 transition-colors space-y-1.5',
+                      active
+                        ? 'bg-card border-ring/50 shadow-sm'
+                        : 'bg-card/50 border-border hover:bg-card',
+                    )}
+                  >
+                    <div className="flex items-start justify-between gap-2">
+                      <span className="text-xs font-semibold text-foreground line-clamp-2">
+                        {rec.title}
+                      </span>
+                      {rec.kind && <Badge variant="neutral">{rec.kind}</Badge>}
+                    </div>
+                    {rec.createdAt && (
+                      <div className="text-[10px] text-muted-foreground tabular-nums">
+                        {new Date(rec.createdAt).toLocaleString()}
+                      </div>
+                    )}
+                  </button>
+                );
+              })
+            )}
+          </div>
+
+          <div className="flex-1 min-h-0 overflow-y-auto orca-scroll p-6">
+            {!selectedRecord ? (
+              <EmptyState icon={<FileText className="w-6 h-6" />} title="Select a report" />
+            ) : loadingBody ? (
+              <LoadingState label="Loading document…" />
+            ) : (
+              <article
                 className={cn(
-                  'w-full text-left p-2.5 rounded-xl border transition-colors cursor-pointer space-y-1',
-                  selected?.id === r.id ? 'bg-muted border-border' : 'bg-card/50 border-transparent hover-surface'
+                  'max-w-3xl mx-auto bg-card border border-border rounded-xl p-6 space-y-4',
+                  textScale === 'sm' ? 'text-xs' : textScale === 'lg' ? 'text-base' : 'text-sm',
                 )}
               >
-                <div className="flex items-center justify-between gap-2">
-                  <span className="text-xs font-medium text-foreground truncate">{r.title || r.id}</span>
-                  {r.kind && <Badge variant="outline">{r.kind}</Badge>}
+                <div className="border-b border-border pb-3 flex items-center justify-between gap-3">
+                  <h2 className="text-lg font-semibold text-foreground">{selectedRecord.title}</h2>
+                  {selectedRecord.kind && <Badge variant="outline">{selectedRecord.kind}</Badge>}
                 </div>
-                {r.createdAt && (
-                  <div className="text-[10.5px] text-muted-foreground">
-                    {new Date(r.createdAt).toLocaleString()}
-                  </div>
-                )}
-              </button>
-            ))
-          )}
+                <MarkdownView content={selectedBody || '_Empty record body._'} />
+              </article>
+            )}
+          </div>
         </div>
-
-        <div className="flex-1 min-w-0 flex flex-col overflow-hidden">
-          {selected ? (
-            <>
-              <div className="flex items-center justify-between gap-2 px-4 h-10 border-b border-border bg-sidebar/50 shrink-0">
-                <span className="text-xs font-semibold text-foreground truncate">
-                  {selected.title || selected.id}
-                </span>
-                <div className="flex items-center gap-1">
-                  <IconButton
-                    label="Smaller text"
-                    size="xs"
-                    onClick={() => setTextScale((s) => (s === 'lg' ? 'md' : 'sm'))}
-                  >
-                    <Minus className="w-3.5 h-3.5" />
-                  </IconButton>
-                  <IconButton
-                    label="Larger text"
-                    size="xs"
-                    onClick={() => setTextScale((s) => (s === 'sm' ? 'md' : 'lg'))}
-                  >
-                    <Plus className="w-3.5 h-3.5" />
-                  </IconButton>
-                  <Button
-                    size="xs"
-                    variant="ghost"
-                    icon={<Copy className="w-3.5 h-3.5" />}
-                    onClick={() => void navigator.clipboard?.writeText(body)}
-                  >
-                    Copy
-                  </Button>
-                  <Button
-                    size="xs"
-                    variant="secondary"
-                    icon={<Share className="w-3.5 h-3.5" />}
-                    onClick={() => void nativeBridge.shareText(body, selected.title)}
-                  >
-                    Share
-                  </Button>
-                </div>
-              </div>
-              <div className="flex-1 min-h-0 overflow-y-auto orca-scroll p-5 sm:p-8 max-w-4xl">
-                <MarkdownView
-                  content={body || 'Empty report.'}
-                  className={textScale === 'sm' ? 'text-xs' : textScale === 'lg' ? 'text-[15px]' : ''}
-                />
-              </div>
-            </>
-          ) : (
-            <EmptyState icon={<FileText className="w-5 h-5" />} title="Select a report" />
-          )}
-        </div>
-      </div>
+      )}
     </PageFrame>
   );
 }

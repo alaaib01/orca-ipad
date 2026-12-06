@@ -19,22 +19,22 @@ export interface ButtonProps extends React.ButtonHTMLAttributes<HTMLButtonElemen
 
 const BUTTON_VARIANTS: Record<ButtonVariant, string> = {
   primary:
-    'bg-primary text-primary-foreground border border-transparent hover:opacity-90 active:opacity-80',
+    'bg-primary text-primary-foreground border border-transparent [box-shadow:var(--shadow-button),inset_0_1px_0_rgba(255,255,255,0.22)] dark:[box-shadow:var(--shadow-button),inset_0_1px_0_rgba(255,255,255,0.45)] hover:opacity-92 active:opacity-85',
   secondary:
-    'bg-muted text-foreground border border-border hover:bg-surface active:opacity-85',
+    'bg-surface text-foreground border border-border [box-shadow:var(--shadow-button),var(--highlight-rim)] hover:bg-muted active:bg-muted',
   outline:
     'bg-transparent text-foreground border border-border hover-surface',
   ghost:
     'bg-transparent text-muted-foreground border border-transparent hover-surface hover-text-fg',
   danger:
-    'bg-destructive/15 text-destructive border border-destructive/30 hover:bg-destructive/25 active:bg-destructive/30',
+    'bg-destructive/12 text-destructive border border-destructive/28 hover:bg-destructive/20 active:bg-destructive/25',
 };
 
 const BUTTON_SIZES: Record<ButtonSize, string> = {
-  xs: 'h-7 px-2 text-[11.5px] gap-1 rounded-md',
-  sm: 'h-8 px-2.5 text-xs gap-1.5 rounded-md',
-  md: 'h-9 px-3 text-[13px] gap-1.5 rounded-lg',
-  touch: 'min-h-[44px] px-4 text-sm gap-2 rounded-lg',
+  xs: 'h-7 px-2.5 text-[11.5px] gap-1.5 rounded-[7px]',
+  sm: 'h-8 px-3 text-xs gap-1.5 rounded-[8px]',
+  md: 'h-9 px-3.5 text-[13px] gap-1.5 rounded-[10px]',
+  touch: 'min-h-[44px] px-4 text-sm gap-2 rounded-[11px]',
 };
 
 export const Button = React.forwardRef<HTMLButtonElement, ButtonProps>(
@@ -44,14 +44,18 @@ export const Button = React.forwardRef<HTMLButtonElement, ButtonProps>(
       type={props.type ?? 'button'}
       disabled={disabled || loading}
       className={cn(
-        'inline-flex items-center justify-center font-medium whitespace-nowrap select-none cursor-pointer transition-colors disabled:opacity-45 disabled:pointer-events-none focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring',
+        'inline-flex items-center justify-center font-medium whitespace-nowrap select-none cursor-pointer transition-[background-color,color,border-color,opacity,transform] duration-150 active:scale-[0.985] disabled:opacity-45 disabled:pointer-events-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40',
         BUTTON_VARIANTS[variant],
         BUTTON_SIZES[size],
         className
       )}
       {...props}
     >
-      {loading ? <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" /> : icon ? <span className="shrink-0 flex items-center">{icon}</span> : null}
+      {loading ? (
+        <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
+      ) : icon ? (
+        <span className="shrink-0 flex items-center -ml-0.5">{icon}</span>
+      ) : null}
       {children}
     </button>
   )
@@ -67,10 +71,10 @@ export interface IconButtonProps extends React.ButtonHTMLAttributes<HTMLButtonEl
 }
 
 const ICON_BUTTON_SIZES = {
-  xs: 'h-7 w-7 rounded-md',
-  sm: 'h-8 w-8 rounded-md',
-  md: 'h-9 w-9 rounded-lg',
-  touch: 'h-11 w-11 rounded-lg',
+  xs: 'h-7 w-7 rounded-[7px]',
+  sm: 'h-8 w-8 rounded-[8px]',
+  md: 'h-9 w-9 rounded-[10px]',
+  touch: 'h-11 w-11 rounded-[11px]',
 };
 
 export const IconButton = React.forwardRef<HTMLButtonElement, IconButtonProps>(
@@ -81,9 +85,9 @@ export const IconButton = React.forwardRef<HTMLButtonElement, IconButtonProps>(
       aria-label={label}
       title={props.title ?? label}
       className={cn(
-        'inline-flex items-center justify-center shrink-0 select-none cursor-pointer transition-colors disabled:opacity-40 disabled:pointer-events-none focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring',
+        'inline-flex items-center justify-center shrink-0 select-none cursor-pointer transition-[background-color,color,border-color,transform] duration-150 active:scale-[0.96] disabled:opacity-40 disabled:pointer-events-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40',
         active
-          ? 'bg-muted text-foreground border border-border'
+          ? 'bg-surface text-foreground border border-border [box-shadow:var(--highlight-rim)]'
           : 'text-muted-foreground border border-transparent hover-surface hover-text-fg',
         ICON_BUTTON_SIZES[size],
         className
@@ -101,12 +105,12 @@ IconButton.displayName = 'IconButton';
 export type BadgeVariant = 'neutral' | 'success' | 'warning' | 'danger' | 'ai' | 'unread' | 'outline';
 
 const BADGE_VARIANTS: Record<BadgeVariant, string> = {
-  neutral: 'bg-muted text-muted-foreground border-border',
-  success: 'bg-success/15 text-success border-success/25',
-  warning: 'bg-warning/15 text-warning border-warning/25',
-  danger: 'bg-destructive/15 text-destructive border-destructive/25',
-  ai: 'bg-ai-action/15 text-ai-action border-ai-action/25',
-  unread: 'bg-unread/15 text-unread border-unread/25',
+  neutral: 'bg-surface text-muted-foreground border-border',
+  success: 'bg-success/12 text-success border-success/25',
+  warning: 'bg-warning/12 text-warning border-warning/25',
+  danger: 'bg-destructive/12 text-destructive border-destructive/25',
+  ai: 'bg-ai-action/14 text-ai-action border-ai-action/25',
+  unread: 'bg-unread/12 text-unread border-unread/25',
   outline: 'bg-transparent text-muted-foreground border-border',
 };
 
@@ -118,7 +122,7 @@ export function Badge({ className, variant = 'neutral', ...props }: BadgeProps) 
   return (
     <span
       className={cn(
-        'inline-flex items-center gap-1 px-1.5 py-0.5 text-[10.5px] leading-tight font-medium rounded border whitespace-nowrap',
+        'inline-flex items-center gap-1 px-2 py-0.5 text-[10.5px] leading-tight font-medium rounded-full border whitespace-nowrap tracking-tight',
         BADGE_VARIANTS[variant],
         className
       )}
@@ -157,7 +161,8 @@ export function SegmentedControl<T extends string>({
     <div
       role="tablist"
       className={cn(
-        'inline-flex items-center p-0.5 bg-surface border border-border rounded-lg',
+        'inline-flex items-center p-[3px] bg-surface/90 border border-border',
+        size === 'sm' ? 'rounded-[10px]' : 'rounded-[12px]',
         fullWidth && 'w-full',
         className
       )}
@@ -172,18 +177,20 @@ export function SegmentedControl<T extends string>({
             aria-selected={active}
             onClick={() => onChange(opt.value)}
             className={cn(
-              'inline-flex items-center justify-center gap-1.5 font-medium rounded-md transition-colors cursor-pointer select-none whitespace-nowrap',
+              'inline-flex items-center justify-center gap-1.5 font-medium transition-[background-color,color,box-shadow,transform] duration-150 cursor-pointer select-none whitespace-nowrap active:scale-[0.985]',
               fullWidth && 'flex-1',
-              size === 'sm' ? 'h-7 px-2.5 text-xs' : 'h-9 px-3 text-[13px]',
+              size === 'sm' ? 'h-7 px-2.5 text-xs rounded-[7px]' : 'h-9 px-3.5 text-[13px] rounded-[9px]',
               active
-                ? 'bg-card text-foreground shadow-xs border border-border/80'
-                : 'text-muted-foreground border border-transparent hover-text-fg'
+                ? 'bg-card text-foreground [box-shadow:var(--shadow-card),var(--highlight-rim)]'
+                : 'text-muted-foreground hover-text-fg'
             )}
           >
             {opt.icon}
             <span>{opt.label}</span>
             {opt.badge !== undefined && (
-              <span className="text-[10px] px-1 rounded bg-muted text-muted-foreground">{opt.badge}</span>
+              <span className="text-[10px] px-1.5 py-px rounded-full bg-muted text-muted-foreground orca-tabular">
+                {opt.badge}
+              </span>
             )}
           </button>
         );
@@ -206,7 +213,7 @@ export function PanelHeader({ title, subtitle, icon, actions, className }: Panel
   return (
     <div
       className={cn(
-        'flex items-center justify-between gap-2 h-10 px-3 border-b border-border bg-sidebar shrink-0',
+        'flex items-center justify-between gap-2 h-10 px-3 border-b border-border bg-sidebar/85 shrink-0',
         className
       )}
     >
@@ -238,18 +245,33 @@ export function EmptyState({ icon, title, description, action, compact, classNam
     <div
       className={cn(
         'flex flex-col items-center justify-center text-center',
-        compact ? 'py-8 px-4 gap-2' : 'py-14 px-6 gap-3',
+        compact ? 'py-8 px-4 gap-2.5' : 'py-14 px-6 gap-3.5',
         className
       )}
     >
       {icon && (
-        <div className="w-10 h-10 rounded-xl bg-surface border border-border flex items-center justify-center text-muted-foreground">
-          {icon}
+        <div className="relative flex items-center justify-center">
+          <div
+            aria-hidden="true"
+            className="absolute -inset-4 rounded-full bg-ai-action/10 dark:bg-ai-action/14 blur-xl pointer-events-none"
+          />
+          <div
+            className={cn(
+              'relative flex items-center justify-center text-foreground/80 bg-card border border-border [box-shadow:var(--shadow-card),var(--highlight-rim)]',
+              compact ? 'w-10 h-10 rounded-[12px]' : 'w-12 h-12 rounded-[14px]'
+            )}
+          >
+            {icon}
+          </div>
         </div>
       )}
       <div className="space-y-1 max-w-xs">
-        <p className="text-[13px] font-medium text-foreground">{title}</p>
-        {description && <p className="text-xs text-muted-foreground leading-relaxed">{description}</p>}
+        <p className={cn('font-semibold tracking-tight text-foreground', compact ? 'text-[12.5px]' : 'text-sm')}>
+          {title}
+        </p>
+        {description && (
+          <p className="text-xs text-muted-foreground leading-relaxed">{description}</p>
+        )}
       </div>
       {action && <div className="mt-1">{action}</div>}
     </div>
@@ -271,7 +293,7 @@ export function ErrorBanner({ message, title, onRetry, onDismiss, className }: E
     <div
       role="alert"
       className={cn(
-        'flex items-start gap-2.5 p-3 rounded-lg bg-destructive/10 border border-destructive/25 text-destructive text-xs',
+        'flex items-start gap-2.5 p-3 rounded-[11px] bg-destructive/10 border border-destructive/25 text-destructive text-xs',
         className
       )}
     >
@@ -291,7 +313,7 @@ export function ErrorBanner({ message, title, onRetry, onDismiss, className }: E
             type="button"
             onClick={onDismiss}
             aria-label="Dismiss error"
-            className="p-1 rounded hover:bg-destructive/15 cursor-pointer"
+            className="p-1 rounded-md hover:bg-destructive/15 cursor-pointer transition-colors"
           >
             <X className="w-3.5 h-3.5" />
           </button>
@@ -313,7 +335,7 @@ export function LoadingState({ label = 'Loading…', compact, className }: Loadi
   return (
     <div
       className={cn(
-        'flex items-center justify-center gap-2 text-muted-foreground',
+        'flex items-center justify-center gap-2.5 text-muted-foreground',
         compact ? 'py-6 text-xs' : 'py-12 text-[13px]',
         className
       )}
@@ -358,8 +380,8 @@ export function Modal({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/55 backdrop-blur-[2px]"
-      onMouseDown={(e) => {
+      className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/55 backdrop-blur-[6px] animate-orca-fade"
+      onPointerDown={(e) => {
         if (e.target === e.currentTarget) onClose();
       }}
     >
@@ -367,14 +389,14 @@ export function Modal({
         role="dialog"
         aria-modal="true"
         className={cn(
-          'w-full rounded-xl border border-border bg-card shadow-2xl overflow-hidden flex flex-col max-h-[85vh]',
+          'w-full rounded-2xl orca-modal overflow-hidden flex flex-col max-h-[85vh] animate-orca-in',
           maxWidthClass
         )}
       >
         {(title || subtitle) && (
-          <div className="flex items-center justify-between gap-3 px-4 py-3 border-b border-border">
+          <div className="flex items-center justify-between gap-3 px-5 py-3.5 border-b border-border bg-sidebar/40">
             <div className="min-w-0">
-              {title && <h3 className="text-sm font-semibold text-foreground truncate">{title}</h3>}
+              {title && <h3 className="text-[14px] font-semibold tracking-tight text-foreground truncate">{title}</h3>}
               {subtitle && <p className="text-xs text-muted-foreground truncate mt-0.5">{subtitle}</p>}
             </div>
             <IconButton label="Close modal" size="xs" onClick={onClose}>
@@ -382,9 +404,9 @@ export function Modal({
             </IconButton>
           </div>
         )}
-        <div className="p-4 overflow-y-auto orca-scroll">{children}</div>
+        <div className="p-5 overflow-y-auto orca-scroll overscroll-contain">{children}</div>
         {footer && (
-          <div className="flex items-center justify-end gap-2 px-4 py-3 border-t border-border bg-surface/60">
+          <div className="flex items-center justify-end gap-2 px-5 py-3 border-t border-border bg-sidebar/50">
             {footer}
           </div>
         )}

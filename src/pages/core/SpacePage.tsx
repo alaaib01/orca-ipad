@@ -27,10 +27,19 @@ export function SpacePage() {
     setLoading(true);
     setError(null);
     try {
-      const res = forceScan ? await spaceApi.scan() : await spaceApi.getCachedScan();
-      setScanData((res && typeof res === 'object' ? res : null) as Record<string, unknown> | null);
+      const res = forceScan
+        ? await spaceApi.scan()
+        : await spaceApi.getCachedScan();
+      setScanData(
+        (res && typeof res === 'object' ? res : null) as Record<
+          string,
+          unknown
+        > | null
+      );
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to inspect disk space');
+      setError(
+        err instanceof Error ? err.message : 'Failed to inspect disk space'
+      );
     } finally {
       setLoading(false);
     }
@@ -40,11 +49,25 @@ export function SpacePage() {
     void load(false);
   }, [load]);
 
-  const entries = extractList<Record<string, unknown>>(scanData, ['worktrees', 'entries', 'items', 'repos']);
+  const entries = extractList<Record<string, unknown>>(scanData, [
+    'worktrees',
+    'entries',
+    'items',
+    'repos',
+  ]);
   const totalBytes =
     typeof scanData?.totalBytes === 'number'
       ? scanData.totalBytes
-      : entries.reduce((acc, e) => acc + (typeof e.bytes === 'number' ? e.bytes : typeof e.sizeBytes === 'number' ? e.sizeBytes : 0), 0);
+      : entries.reduce(
+          (acc, e) =>
+            acc +
+            (typeof e.bytes === 'number'
+              ? e.bytes
+              : typeof e.sizeBytes === 'number'
+                ? e.sizeBytes
+                : 0),
+          0
+        );
 
   const handleCleanup = async () => {
     setCleaning(true);
@@ -81,17 +104,21 @@ export function SpacePage() {
         </Button>
       }
     >
-      <div className="h-full overflow-y-auto orca-scroll p-4 sm:p-6">
+      <div className="h-full overflow-y-auto orca-scroll overscroll-contain p-5 sm:p-7">
         <div className="max-w-3xl space-y-5">
-          {/* Summary card */}
-          <div className="rounded-xl border border-border bg-card p-4 flex items-center justify-between gap-4">
+          {/* Summary Card */}
+          <div className="orca-card rounded-2xl p-5 flex items-center justify-between gap-4">
             <div>
-              <div className="text-xs text-muted-foreground">Total Tracked Workspace Footprint</div>
-              <div className="text-2xl font-semibold font-mono text-foreground mt-0.5">
+              <div className="text-xs text-muted-foreground">
+                Total Tracked Workspace Footprint
+              </div>
+              <div className="text-2xl sm:text-3xl font-semibold font-mono tracking-tight text-foreground mt-1 orca-tabular">
                 {formatBytes(totalBytes)}
               </div>
             </div>
-            <Badge variant="outline">{entries.length} items</Badge>
+            <Badge variant="outline" className="orca-tabular">
+              {entries.length} items
+            </Badge>
           </div>
 
           {loading && entries.length === 0 ? (
@@ -103,27 +130,46 @@ export function SpacePage() {
               title="No disk breakdown yet"
               description="Tap refresh to run a workspace disk scan on your remote host."
               action={
-                <Button size="sm" variant="primary" onClick={() => void load(true)}>
+                <Button
+                  size="sm"
+                  variant="primary"
+                  onClick={() => void load(true)}
+                >
                   Scan Now
                 </Button>
               }
             />
           ) : (
-            <div className="space-y-2">
+            <div className="space-y-2.5">
               {entries.map((entry, idx) => {
-                const name = String(entry.name ?? entry.path ?? `Workspace ${idx + 1}`);
-                const bytes = Number(entry.bytes ?? entry.sizeBytes ?? entry.size ?? 0);
-                const pct = totalBytes > 0 ? Math.min(100, Math.round((bytes / totalBytes) * 100)) : 0;
+                const name = String(
+                  entry.name ?? entry.path ?? `Workspace ${idx + 1}`
+                );
+                const bytes = Number(
+                  entry.bytes ?? entry.sizeBytes ?? entry.size ?? 0
+                );
+                const pct =
+                  totalBytes > 0
+                    ? Math.min(100, Math.round((bytes / totalBytes) * 100))
+                    : 0;
                 return (
-                  <div key={`${name}-${idx}`} className="rounded-xl border border-border bg-card p-3 space-y-2">
+                  <div
+                    key={`${name}-${idx}`}
+                    className="orca-card rounded-[13px] p-3.5 space-y-2.5"
+                  >
                     <div className="flex items-center justify-between gap-2 text-xs">
-                      <span className="font-mono text-foreground truncate">{name}</span>
-                      <span className="font-mono text-muted-foreground shrink-0">
+                      <span className="font-mono text-foreground truncate">
+                        {name}
+                      </span>
+                      <span className="font-mono text-muted-foreground shrink-0 orca-tabular">
                         {formatBytes(bytes)} ({pct}%)
                       </span>
                     </div>
                     <div className="h-1.5 w-full rounded-full bg-surface overflow-hidden">
-                      <div className="h-full rounded-full bg-foreground/70" style={{ width: `${pct}%` }} />
+                      <div
+                        className="h-full rounded-full bg-foreground/75 transition-all"
+                        style={{ width: `${pct}%` }}
+                      />
                     </div>
                   </div>
                 );

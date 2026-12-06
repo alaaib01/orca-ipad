@@ -1,12 +1,21 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { Activity, CheckCheck, TerminalSquare } from 'lucide-react';
-import { useUiStore, useWorkspaceStore } from '@/state';
+import { useConnectionStore, useUiStore, useWorkspaceStore } from '@/state';
 import { activityApi, type ActivityNotification } from '@/rpc';
 import { nativeBridge } from '@/native/bridge';
-import { Badge, Button, EmptyState, LoadingState, SegmentedControl, StatusDot, cn } from '@/components/ui';
-import { PageFrame, extractList } from '../PageShell';
+import {
+  Badge,
+  Button,
+  EmptyState,
+  LoadingState,
+  SegmentedControl,
+  StatusDot,
+  cn,
+} from '@/components/ui';
+import { PageFrame } from '../PageShell';
 
 export function ActivityPage() {
+  const connStatus = useConnectionStore((s) => s.status);
   const setActiveView = useUiStore((s) => s.setActiveView);
   const selectWorktree = useWorkspaceStore((s) => s.selectWorktree);
 
@@ -21,18 +30,19 @@ export function ActivityPage() {
     setLoading(true);
     setError(null);
     try {
-      const res = await activityApi.getMissedSince();
-      const list = extractList<ActivityNotification>(res);
+      const list = await activityApi.getMissed(0);
       setItems(list);
-      if (list.length > 0 && !selectedId) setSelectedId(list[0].id);
+      setSelectedId((prev) => prev ?? list[0]?.id ?? null);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to load activity');
     } finally {
       setLoading(false);
     }
-  }, [selectedId]);
+  }, []);
 
+  // Re-fetch & re-subscribe whenever connection transitions to connected
   useEffect(() => {
+    if (connStatus !== 'connected') return;
     void load();
     const sub = activityApi.subscribe({
       onData: (notif) => {
@@ -42,9 +52,10 @@ export function ActivityPage() {
       },
     });
     return () => sub.unsubscribe();
-  }, [load]);
+  }, [connStatus, load]);
 
-  const isRead = (item: ActivityNotification) => Boolean(item.read || readIds[item.id]);
+  const isRead = (item: ActivityNotification) =>
+    Boolean(item.read || readIds[item.id]);
 
   const filtered = useMemo(
     () => (filter === 'unread' ? items.filter((i) => !isRead(i)) : items),
@@ -52,7 +63,8 @@ export function ActivityPage() {
     [items, filter, readIds]
   );
 
-  const selected = filtered.find((i) => i.id === selectedId) ?? filtered[0] ?? null;
+  const selected =
+    filtered.find((i) => i.id === selectedId) ?? filtered[0] ?? null;
 
   const markAllRead = () => {
     nativeBridge.haptic('light');
@@ -71,7 +83,12 @@ export function ActivityPage() {
       onRefresh={() => void load()}
       onClearError={() => setError(null)}
       actions={
-        <Button size="xs" variant="secondary" icon={<CheckCheck className="w-3.5 h-3.5" />} onClick={markAllRead}>
+        <Button
+          size="xs"
+          variant="secondary"
+          icon={<CheckCheck className="w-3.5 h-3.5" />}
+          onClick={markAllRead}
+        >
           Mark all read
         </Button>
       }
@@ -81,13 +98,17 @@ export function ActivityPage() {
           onChange={setFilter}
           options={[
             { value: 'all', label: 'All', badge: items.length },
-            { value: 'unread', label: 'Unread', badge: items.filter((i) => !isRead(i)).length },
+            {
+              value: 'unread',
+              label: 'Unread',
+              badge: items.filter((i) => !isRead(i)).length,
+            },
           ]}
         />
       }
     >
       <div className="h-full flex flex-col md:flex-row overflow-hidden">
-        <div className="w-full md:w-[340px] border-b md:border-b-0 md:border-r border-border overflow-y-auto orca-scroll p-2 space-y-1 shrink-0">
+        <div className="w-full md:w-[348px] border-b md:border-b-0 md:border-r border-border overflow-y-auto orca-scroll overscroll-contain p-2.5 space-y-1.5 shrink-0">
           {loading && items.length === 0 ? (
             <LoadingState compact label="Loading inbox…" />
           ) : filtered.length === 0 ? (
@@ -111,10 +132,15 @@ export function ActivityPage() {
                     setReadIds((prev) => ({ ...prev, [item.id]: true }));
                   }}
                   className={cn(
-                    'w-full text-left p-2.5 rounded-xl border transition-colors cursor-pointer space-y-1',
-                    active ? 'bg-muted border-border' : 'bg-card/50 border-transparent hover-surface'
+                    'relative w-full text-left p-3 rounded-[12px] border transition-all cursor-pointer space-y-1.5',
+                    active
+                      ? 'orca-card border-foreground/25'
+                      : 'bg-card/45 border-transparent hover-surface'
                   )}
                 >
+                  {active && (
+                    <span className="absolute left-1 top-3 bottom-3 w-[2.5px] rounded-full bg-foreground" />
+                  )}
                   <div className="flex items-center justify-between gap-2">
                     <div className="flex items-center gap-1.5 min-w-0">
                       {unread && <StatusDot kind="unread" size="xs" />}
@@ -122,15 +148,29 @@ export function ActivityPage() {
                         {item.type || 'event'}
                       </Badge>
                     </div>
-                    <span className="text-[10.5px] text-muted-foreground shrink-0">
-                      {item.createdAt ? new Date(item.createdAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : ''}
+                    <span className="text-[10.5px] text-muted-foreground shrink-0 orca-tabular">
+                      {item.createdAt
+                        ? new Date(item.createdAt).toLocaleTimeString([], {
+                            hour: '2-digit',
+                            minute: '2-digit',
+                          })
+                        : ''}
                     </span>
                   </div>
-                  <div className={cn('text-xs truncate', unread ? 'font-semibold text-foreground' : 'text-foreground/85')}>
+                  <div
+                    className={cn(
+                      'text-xs truncate',
+                      unread
+                        ? 'font-semibold text-foreground'
+                        : 'text-foreground/85'
+                    )}
+                  >
                     {item.title}
                   </div>
                   {item.body && (
-                    <div className="text-[11px] text-muted-foreground line-clamp-2">{item.body}</div>
+                    <div className="text-[11px] text-muted-foreground line-clamp-2 leading-relaxed">
+                      {item.body}
+                    </div>
                   )}
                 </button>
               );
@@ -138,24 +178,26 @@ export function ActivityPage() {
           )}
         </div>
 
-        <div className="flex-1 min-w-0 overflow-y-auto orca-scroll p-4 sm:p-6">
+        <div className="flex-1 min-w-0 overflow-y-auto orca-scroll overscroll-contain p-5 sm:p-7">
           {selected ? (
-            <div className="max-w-2xl space-y-4">
-              <div className="flex items-center gap-2">
+            <div className="max-w-2xl orca-card rounded-2xl p-5 sm:p-6 space-y-4">
+              <div className="flex flex-wrap items-center gap-2">
                 <Badge variant="unread">{selected.type || 'notification'}</Badge>
                 {selected.createdAt && (
-                  <span className="text-xs text-muted-foreground">
+                  <span className="text-xs text-muted-foreground orca-tabular">
                     {new Date(selected.createdAt).toLocaleString()}
                   </span>
                 )}
               </div>
-              <h2 className="text-base font-semibold text-foreground">{selected.title}</h2>
+              <h2 className="text-base font-semibold tracking-tight text-foreground">
+                {selected.title}
+              </h2>
               {selected.body && (
                 <p className="text-[13px] text-foreground/90 whitespace-pre-wrap leading-relaxed">
                   {selected.body}
                 </p>
               )}
-              <div className="pt-2 border-t border-border">
+              <div className="pt-3 border-t border-border">
                 <Button
                   size="sm"
                   variant="primary"

@@ -26,12 +26,12 @@ import {
   useWorkspaceStore,
 } from '@/state';
 import type { InspectorTabId } from '@/state';
-import { agentApi, filesApi, gitApi, workspacesApi } from '@/rpc';
+import { agentApi, filesApi, gitApi, tasksApi, workspacesApi } from '@/rpc';
 import type {
   FileEntry,
-  FileSearchMatch,
   GitStatus,
   ListeningPortInfo,
+  SearchMatch,
 } from '@/rpc';
 import { nativeBridge } from '@/native/bridge';
 import {
@@ -45,7 +45,11 @@ import {
 } from '@/components/ui';
 import type { ViewportTier } from './useViewportTier';
 
-const INSPECTOR_TABS: Array<{ id: InspectorTabId; label: string; icon: React.ReactNode }> = [
+const INSPECTOR_TABS: Array<{
+  id: InspectorTabId;
+  label: string;
+  icon: React.ReactNode;
+}> = [
   { id: 'files', label: 'Files', icon: <Folder className="w-3.5 h-3.5" /> },
   { id: 'search', label: 'Search', icon: <Search className="w-3.5 h-3.5" /> },
   { id: 'git', label: 'Git', icon: <GitBranch className="w-3.5 h-3.5" /> },
@@ -56,36 +60,48 @@ const INSPECTOR_TABS: Array<{ id: InspectorTabId; label: string; icon: React.Rea
 
 /* ------------------------------ Files Subtab ------------------------------ */
 
-function FilesTab({ cwd, worktreeId, onOpenFile }: { cwd: string | null; worktreeId: string | null; onOpenFile: (entry: FileEntry) => void }) {
-  const [entriesByPath, setEntriesByPath] = useState<Record<string, FileEntry[]>>({});
+function FilesTab({
+  worktree,
+  cwd,
+  onOpenFile,
+}: {
+  worktree: string | null;
+  cwd: string | null;
+  onOpenFile: (entry: FileEntry) => void;
+}) {
+  const [entriesByRel, setEntriesByRel] = useState<Record<string, FileEntry[]>>({});
   const [expanded, setExpanded] = useState<Record<string, boolean>>({});
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  const loadDir = useCallback(async (dirPath: string) => {
-    setError(null);
-    try {
-      const list = await filesApi.readDir(dirPath);
-      const sorted = [...(Array.isArray(list) ? list : [])].sort((a, b) => {
-        if (a.kind === 'directory' && b.kind !== 'directory') return -1;
-        if (a.kind !== 'directory' && b.kind === 'directory') return 1;
-        return a.name.localeCompare(b.name);
-      });
-      setEntriesByPath((prev) => ({ ...prev, [dirPath]: sorted }));
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to read directory');
-    }
-  }, []);
+  const loadDir = useCallback(
+    async (relativePath: string) => {
+      if (!worktree) return;
+      setError(null);
+      try {
+        const list = await filesApi.readDir(worktree, relativePath);
+        const sorted = [...(Array.isArray(list) ? list : [])].sort((a, b) => {
+          if (a.isDirectory && !b.isDirectory) return -1;
+          if (!a.isDirectory && b.isDirectory) return 1;
+          return a.name.localeCompare(b.name);
+        });
+        setEntriesByRel((prev) => ({ ...prev, [relativePath]: sorted }));
+      } catch (err) {
+        setError(err instanceof Error ? err.message : 'Failed to read directory');
+      }
+    },
+    [worktree]
+  );
 
   useEffect(() => {
-    if (!cwd) return;
-    setEntriesByPath({});
+    if (!worktree) return;
+    setEntriesByRel({});
     setExpanded({});
     setLoading(true);
-    void loadDir(cwd).finally(() => setLoading(false));
-  }, [cwd, loadDir]);
+    void loadDir('').finally(() => setLoading(false));
+  }, [worktree, loadDir]);
 
-  if (!cwd) {
+  if (!worktree) {
     return (
       <EmptyState
         compact
@@ -96,33 +112,34 @@ function FilesTab({ cwd, worktreeId, onOpenFile }: { cwd: string | null; worktre
     );
   }
 
-  const toggleDir = (dirPath: string) => {
-    const next = !expanded[dirPath];
-    setExpanded((prev) => ({ ...prev, [dirPath]: next }));
-    if (next && !entriesByPath[dirPath]) {
-      void loadDir(dirPath);
+  const toggleDir = (relPath: string) => {
+    const next = !expanded[relPath];
+    setExpanded((prev) => ({ ...prev, [relPath]: next }));
+    if (next && !entriesByRel[relPath]) {
+      void loadDir(relPath);
     }
   };
 
-  const renderTree = (dirPath: string, depth: number): React.ReactNode => {
-    const items = entriesByPath[dirPath] ?? [];
+  const renderTree = (relPath: string, depth: number): React.ReactNode => {
+    const items = entriesByRel[relPath] ?? [];
     return items.map((entry) => {
-      const isDir = entry.kind === 'directory';
-      const isOpen = Boolean(expanded[entry.path]);
+      const isDir = entry.isDirectory;
+      const key = entry.relativePath || entry.name;
+      const isOpen = Boolean(expanded[key]);
       return (
-        <React.Fragment key={entry.path}>
+        <React.Fragment key={key}>
           <button
             type="button"
             onClick={() => {
               if (isDir) {
-                toggleDir(entry.path);
+                toggleDir(key);
               } else {
                 nativeBridge.haptic('light');
                 onOpenFile(entry);
               }
             }}
             style={{ paddingLeft: `${8 + depth * 14}px` }}
-            className="w-full flex items-center gap-1.5 pr-2.5 min-h-[32px] py-1 rounded-md text-xs text-foreground/90 hover-surface cursor-pointer text-left"
+            className="w-full flex items-center gap-1.5 pr-2.5 min-h-[34px] py-1 rounded-[8px] text-xs text-foreground/90 hover-surface cursor-pointer text-left transition-colors"
           >
             {isDir ? (
               <>
@@ -147,10 +164,12 @@ function FilesTab({ cwd, worktreeId, onOpenFile }: { cwd: string | null; worktre
               {entry.name}
             </span>
             {entry.gitStatus && (
-              <span className="font-mono text-[10px] text-warning shrink-0">{entry.gitStatus}</span>
+              <span className="font-mono text-[10px] text-warning shrink-0">
+                {entry.gitStatus}
+              </span>
             )}
           </button>
-          {isDir && isOpen && renderTree(entry.path, depth + 1)}
+          {isDir && isOpen && renderTree(key, depth + 1)}
         </React.Fragment>
       );
     });
@@ -158,29 +177,38 @@ function FilesTab({ cwd, worktreeId, onOpenFile }: { cwd: string | null; worktre
 
   return (
     <div className="flex flex-col h-full min-h-0">
-      <div className="flex items-center justify-between px-2.5 py-1.5 border-b border-border/70">
-        <span className="font-mono text-[11px] text-muted-foreground truncate" title={cwd}>
-          {cwd.split('/').pop() || cwd}
+      <div className="flex items-center justify-between px-3 py-1.5 border-b border-border/70">
+        <span
+          className="font-mono text-[11px] text-muted-foreground truncate"
+          title={cwd ?? worktree}
+        >
+          {(cwd ?? worktree).split('/').pop() || worktree}
         </span>
         <IconButton
           label="Refresh files"
           size="xs"
           onClick={() => {
             setLoading(true);
-            void loadDir(cwd).finally(() => setLoading(false));
+            void loadDir('').finally(() => setLoading(false));
           }}
         >
           <RefreshCw className={cn('w-3.5 h-3.5', loading && 'animate-spin')} />
         </IconButton>
       </div>
-      <div className="flex-1 min-h-0 overflow-y-auto orca-scroll p-1.5">
-        {error && <ErrorBanner message={error} onRetry={() => void loadDir(cwd)} className="mb-2" />}
-        {loading && !entriesByPath[cwd] ? (
+      <div className="flex-1 min-h-0 overflow-y-auto orca-scroll overscroll-contain p-1.5">
+        {error && (
+          <ErrorBanner
+            message={error}
+            onRetry={() => void loadDir('')}
+            className="mb-2"
+          />
+        )}
+        {loading && !entriesByRel[''] ? (
           <LoadingState compact label="Reading remote files…" />
-        ) : (entriesByPath[cwd]?.length ?? 0) === 0 ? (
+        ) : (entriesByRel['']?.length ?? 0) === 0 ? (
           <EmptyState compact title="Empty directory" />
         ) : (
-          renderTree(cwd, 0)
+          renderTree('', 0)
         )}
       </div>
     </div>
@@ -189,22 +217,31 @@ function FilesTab({ cwd, worktreeId, onOpenFile }: { cwd: string | null; worktre
 
 /* ----------------------------- Search Subtab ------------------------------ */
 
-function SearchTab({ cwd, onOpenPath }: { cwd: string | null; onOpenPath: (path: string) => void }) {
+function SearchTab({
+  worktree,
+  onOpenRelativePath,
+}: {
+  worktree: string | null;
+  onOpenRelativePath: (relativePath: string) => void;
+}) {
   const [query, setQuery] = useState('');
   const [caseSensitive, setCaseSensitive] = useState(false);
-  const [results, setResults] = useState<FileSearchMatch[]>([]);
+  const [results, setResults] = useState<SearchMatch[]>([]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [searched, setSearched] = useState(false);
 
   const runSearch = async (e?: React.FormEvent) => {
     e?.preventDefault();
-    if (!cwd || !query.trim()) return;
+    if (!worktree || !query.trim()) return;
     setLoading(true);
     setError(null);
     setSearched(true);
     try {
-      const res = await filesApi.search({ cwd, query: query.trim(), caseSensitive, limit: 150 });
+      const res = await filesApi.search(worktree, query.trim(), {
+        caseSensitive,
+        maxResults: 150,
+      });
       setResults(Array.isArray(res) ? res : []);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Search failed');
@@ -213,7 +250,7 @@ function SearchTab({ cwd, onOpenPath }: { cwd: string | null; onOpenPath: (path:
     }
   };
 
-  if (!cwd) {
+  if (!worktree) {
     return (
       <EmptyState
         compact
@@ -226,16 +263,19 @@ function SearchTab({ cwd, onOpenPath }: { cwd: string | null; onOpenPath: (path:
 
   return (
     <div className="flex flex-col h-full min-h-0">
-      <form onSubmit={(e) => void runSearch(e)} className="p-2 border-b border-border space-y-1.5">
+      <form
+        onSubmit={(e) => void runSearch(e)}
+        className="p-2.5 border-b border-border space-y-2"
+      >
         <div className="flex items-center gap-1.5">
           <input
             type="text"
             value={query}
             onChange={(e) => setQuery(e.target.value)}
             placeholder="Search in files (ripgrep)…"
-            className="flex-1 h-8 px-2.5 rounded-lg bg-surface border border-border text-xs text-foreground placeholder:text-muted-foreground focus:outline-none focus:ring-1 focus:ring-ring"
+            className="flex-1 h-9 px-3 rounded-[9px] bg-card border border-border text-xs text-foreground placeholder:text-muted-foreground focus:outline-none focus:ring-2 focus:ring-ring/40"
           />
-          <Button size="xs" variant="secondary" type="submit" loading={loading}>
+          <Button size="sm" variant="secondary" type="submit" loading={loading}>
             Find
           </Button>
         </div>
@@ -250,7 +290,7 @@ function SearchTab({ cwd, onOpenPath }: { cwd: string | null; onOpenPath: (path:
         </label>
       </form>
 
-      <div className="flex-1 min-h-0 overflow-y-auto orca-scroll p-1.5 space-y-1">
+      <div className="flex-1 min-h-0 overflow-y-auto orca-scroll overscroll-contain p-1.5 space-y-1">
         {error && <ErrorBanner message={error} />}
         {loading ? (
           <LoadingState compact label="Searching…" />
@@ -258,26 +298,34 @@ function SearchTab({ cwd, onOpenPath }: { cwd: string | null; onOpenPath: (path:
           <EmptyState
             compact
             title={searched ? 'No matches found' : 'Remote ripgrep search'}
-            description={searched ? `No results for “${query}”.` : 'Search symbols, strings, or code across the active worktree.'}
+            description={
+              searched
+                ? `No results for “${query}”.`
+                : 'Search symbols, strings, or code across the active worktree.'
+            }
           />
         ) : (
           results.map((m, idx) => {
-            const fullPath = m.path.startsWith('/') ? m.path : `${cwd}/${m.path}`;
+            const rel = m.relativePath || m.path || m.filePath;
             return (
               <button
-                key={`${m.path}:${m.line}:${idx}`}
+                key={`${rel}:${m.line}:${idx}`}
                 type="button"
                 onClick={() => {
                   nativeBridge.haptic('light');
-                  onOpenPath(fullPath);
+                  onOpenRelativePath(rel);
                 }}
-                className="w-full text-left px-2 py-1.5 rounded-md hover-surface cursor-pointer space-y-0.5"
+                className="w-full text-left px-2.5 py-2 rounded-[9px] hover-surface cursor-pointer space-y-0.5 transition-colors"
               >
                 <div className="flex items-center justify-between gap-2 text-[11px]">
-                  <span className="font-mono text-foreground truncate">{m.path}</span>
-                  <span className="font-mono text-[10px] text-muted-foreground shrink-0">:{m.line}</span>
+                  <span className="font-mono text-foreground truncate">{rel}</span>
+                  <span className="font-mono text-[10px] text-muted-foreground shrink-0 orca-tabular">
+                    :{m.line}
+                  </span>
                 </div>
-                <div className="font-mono text-[11px] text-muted-foreground truncate">{m.text.trim()}</div>
+                <div className="font-mono text-[11px] text-muted-foreground truncate">
+                  {m.text.trim()}
+                </div>
               </button>
             );
           })
@@ -290,13 +338,11 @@ function SearchTab({ cwd, onOpenPath }: { cwd: string | null; onOpenPath: (path:
 /* ------------------------------- Git Subtab ------------------------------- */
 
 function GitTab({
-  cwd,
-  worktreeId,
+  worktree,
   onOpenDiff,
   onOpenGraph,
 }: {
-  cwd: string | null;
-  worktreeId: string | null;
+  worktree: string | null;
   onOpenDiff: (filePath: string, staged: boolean) => void;
   onOpenGraph: () => void;
 }) {
@@ -307,24 +353,24 @@ function GitTab({
   const [busy, setBusy] = useState(false);
 
   const loadStatus = useCallback(async () => {
-    if (!cwd) return;
+    if (!worktree) return;
     setLoading(true);
     setError(null);
     try {
-      const res = await gitApi.status(cwd);
+      const res = await gitApi.status(worktree);
       setStatus(res);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to load git status');
     } finally {
       setLoading(false);
     }
-  }, [cwd]);
+  }, [worktree]);
 
   useEffect(() => {
     void loadStatus();
   }, [loadStatus]);
 
-  if (!cwd) {
+  if (!worktree) {
     return (
       <EmptyState
         compact
@@ -336,13 +382,19 @@ function GitTab({
   }
 
   const entries = status?.entries ?? [];
-  const staged = entries.filter((e) => e.staged);
-  const unstaged = entries.filter((e) => !e.staged);
+  const staged = entries.filter((e) => e.area === 'staged' || e.staged);
+  const unstaged = entries.filter((e) => !(e.area === 'staged' || e.staged));
 
-  const handleStage = async (path: string) => {
+  const handleStage = async (filePaths: string[]) => {
+    if (filePaths.length === 0) return;
     setBusy(true);
+    setError(null);
     try {
-      await gitApi.stage(cwd, path);
+      if (filePaths.length === 1) {
+        await gitApi.stage(worktree, filePaths[0]);
+      } else {
+        await gitApi.bulkStage(worktree, filePaths);
+      }
       await loadStatus();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Stage failed');
@@ -351,10 +403,16 @@ function GitTab({
     }
   };
 
-  const handleUnstage = async (path: string) => {
+  const handleUnstage = async (filePaths: string[]) => {
+    if (filePaths.length === 0) return;
     setBusy(true);
+    setError(null);
     try {
-      await gitApi.unstage(cwd, path);
+      if (filePaths.length === 1) {
+        await gitApi.unstage(worktree, filePaths[0]);
+      } else {
+        await gitApi.bulkUnstage(worktree, filePaths);
+      }
       await loadStatus();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Unstage failed');
@@ -368,7 +426,7 @@ function GitTab({
     setBusy(true);
     setError(null);
     try {
-      await gitApi.commit({ cwd, message: commitMsg.trim() });
+      await gitApi.commit(worktree, commitMsg.trim());
       setCommitMsg('');
       nativeBridge.haptic('success');
       await loadStatus();
@@ -382,10 +440,12 @@ function GitTab({
   const handleGenerateMsg = async () => {
     setBusy(true);
     try {
-      const res = await gitApi.generateCommitMessage(cwd);
+      const res = await gitApi.generateCommitMessage(worktree);
       if (res?.message) setCommitMsg(res.message);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to generate commit message');
+      setError(
+        err instanceof Error ? err.message : 'Failed to generate commit message'
+      );
     } finally {
       setBusy(false);
     }
@@ -394,12 +454,14 @@ function GitTab({
   return (
     <div className="flex flex-col h-full min-h-0">
       {/* Branch summary */}
-      <div className="flex items-center justify-between px-2.5 py-1.5 border-b border-border/70">
+      <div className="flex items-center justify-between px-3 py-1.5 border-b border-border/70">
         <div className="flex items-center gap-1.5 min-w-0">
           <GitBranch className="w-3.5 h-3.5 text-muted-foreground shrink-0" />
-          <span className="font-mono text-xs font-medium truncate">{status?.branch ?? '—'}</span>
+          <span className="font-mono text-xs font-medium truncate">
+            {status?.branch ?? '—'}
+          </span>
           {((status?.ahead ?? 0) > 0 || (status?.behind ?? 0) > 0) && (
-            <Badge variant="outline" className="font-mono text-[10px]">
+            <Badge variant="outline" className="font-mono text-[10px] orca-tabular">
               ↑{status?.ahead ?? 0} ↓{status?.behind ?? 0}
             </Badge>
           )}
@@ -408,20 +470,24 @@ function GitTab({
           <IconButton label="Open Git Graph" size="xs" onClick={onOpenGraph}>
             <GitCommitHorizontal className="w-3.5 h-3.5" />
           </IconButton>
-          <IconButton label="Refresh Git status" size="xs" onClick={() => void loadStatus()}>
+          <IconButton
+            label="Refresh Git status"
+            size="xs"
+            onClick={() => void loadStatus()}
+          >
             <RefreshCw className={cn('w-3.5 h-3.5', loading && 'animate-spin')} />
           </IconButton>
         </div>
       </div>
 
       {/* Commit box */}
-      <div className="p-2 border-b border-border space-y-1.5">
+      <div className="p-2.5 border-b border-border space-y-2">
         <textarea
           rows={2}
           value={commitMsg}
           onChange={(e) => setCommitMsg(e.target.value)}
           placeholder="Commit message…"
-          className="w-full rounded-lg bg-surface border border-border px-2.5 py-1.5 text-xs text-foreground placeholder:text-muted-foreground focus:outline-none focus:ring-1 focus:ring-ring resize-none"
+          className="w-full rounded-[10px] bg-card border border-border px-2.5 py-2 text-xs text-foreground placeholder:text-muted-foreground focus:outline-none focus:ring-2 focus:ring-ring/40 resize-none"
         />
         <div className="flex items-center gap-1.5">
           <Button
@@ -446,23 +512,39 @@ function GitTab({
       </div>
 
       {/* Changed files */}
-      <div className="flex-1 min-h-0 overflow-y-auto orca-scroll p-1.5 space-y-3">
-        {error && <ErrorBanner message={error} onRetry={() => void loadStatus()} />}
+      <div className="flex-1 min-h-0 overflow-y-auto orca-scroll overscroll-contain p-1.5 space-y-3">
+        {error && (
+          <ErrorBanner message={error} onRetry={() => void loadStatus()} />
+        )}
         {loading && !status ? (
           <LoadingState compact label="Checking git status…" />
         ) : entries.length === 0 ? (
-          <EmptyState compact title="Working tree clean" description="No uncommitted changes." />
+          <EmptyState
+            compact
+            title="Working tree clean"
+            description="No uncommitted changes."
+          />
         ) : (
           <>
             {staged.length > 0 && (
               <div className="space-y-0.5">
-                <div className="px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
-                  Staged ({staged.length})
+                <div className="flex items-center justify-between px-2 py-0.5">
+                  <span className="text-[10px] font-semibold uppercase tracking-wider text-muted-foreground orca-tabular">
+                    Staged ({staged.length})
+                  </span>
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={() => void handleUnstage(staged.map((e) => e.path))}
+                    className="text-[10.5px] text-muted-foreground hover-text-fg cursor-pointer"
+                  >
+                    Unstage all
+                  </button>
                 </div>
                 {staged.map((entry) => (
                   <div
                     key={`staged:${entry.path}`}
-                    className="flex items-center gap-1.5 px-2 min-h-[32px] rounded-md hover-surface"
+                    className="flex items-center gap-1.5 px-2 min-h-[34px] rounded-[8px] hover-surface"
                   >
                     <button
                       type="button"
@@ -472,13 +554,15 @@ function GitTab({
                       <span className="font-mono text-[10.5px] font-semibold text-success w-3.5 shrink-0">
                         {entry.status}
                       </span>
-                      <span className="font-mono text-xs text-foreground truncate">{entry.path}</span>
+                      <span className="font-mono text-xs text-foreground truncate">
+                        {entry.path}
+                      </span>
                     </button>
                     <IconButton
                       label={`Unstage ${entry.path}`}
                       size="xs"
                       disabled={busy}
-                      onClick={() => void handleUnstage(entry.path)}
+                      onClick={() => void handleUnstage([entry.path])}
                     >
                       <Minus className="w-3.5 h-3.5" />
                     </IconButton>
@@ -489,13 +573,23 @@ function GitTab({
 
             {unstaged.length > 0 && (
               <div className="space-y-0.5">
-                <div className="px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
-                  Changes ({unstaged.length})
+                <div className="flex items-center justify-between px-2 py-0.5">
+                  <span className="text-[10px] font-semibold uppercase tracking-wider text-muted-foreground orca-tabular">
+                    Changes ({unstaged.length})
+                  </span>
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={() => void handleStage(unstaged.map((e) => e.path))}
+                    className="text-[10.5px] text-muted-foreground hover-text-fg cursor-pointer"
+                  >
+                    Stage all
+                  </button>
                 </div>
                 {unstaged.map((entry) => (
                   <div
                     key={`unstaged:${entry.path}`}
-                    className="flex items-center gap-1.5 px-2 min-h-[32px] rounded-md hover-surface"
+                    className="flex items-center gap-1.5 px-2 min-h-[34px] rounded-[8px] hover-surface"
                   >
                     <button
                       type="button"
@@ -505,13 +599,15 @@ function GitTab({
                       <span className="font-mono text-[10.5px] font-semibold text-warning w-3.5 shrink-0">
                         {entry.status}
                       </span>
-                      <span className="font-mono text-xs text-foreground truncate">{entry.path}</span>
+                      <span className="font-mono text-xs text-foreground truncate">
+                        {entry.path}
+                      </span>
                     </button>
                     <IconButton
                       label={`Stage ${entry.path}`}
                       size="xs"
                       disabled={busy}
-                      onClick={() => void handleStage(entry.path)}
+                      onClick={() => void handleStage([entry.path])}
                     >
                       <Plus className="w-3.5 h-3.5" />
                     </IconButton>
@@ -528,8 +624,16 @@ function GitTab({
 
 /* ------------------------------ Vault Subtab ------------------------------ */
 
-function VaultTab({ cwd, onOpenSession }: { cwd: string | null; onOpenSession: (sessionId: string, title: string) => void }) {
-  const [sessions, setSessions] = useState<Array<{ id: string; title?: string; agentId?: string; updatedAt?: string }>>([]);
+function VaultTab({
+  cwd,
+  onOpenSession,
+}: {
+  cwd: string | null;
+  onOpenSession: (sessionId: string, title: string) => void;
+}) {
+  const [sessions, setSessions] = useState<
+    Array<{ id: string; title?: string; agentId?: string; updatedAt?: string }>
+  >([]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -537,13 +641,20 @@ function VaultTab({ cwd, onOpenSession }: { cwd: string | null; onOpenSession: (
     setLoading(true);
     setError(null);
     try {
-      const res = await agentApi.listVaultSessions({ cwd: cwd ?? undefined, limit: 40 });
+      const res = await agentApi.listVaultSessions(cwd ? [cwd] : undefined, 40);
       const list = Array.isArray(res)
         ? res
         : Array.isArray((res as { sessions?: unknown[] })?.sessions)
-        ? (res as { sessions: unknown[] }).sessions
-        : [];
-      setSessions(list as Array<{ id: string; title?: string; agentId?: string; updatedAt?: string }>);
+          ? (res as { sessions: unknown[] }).sessions
+          : [];
+      setSessions(
+        list as Array<{
+          id: string;
+          title?: string;
+          agentId?: string;
+          updatedAt?: string;
+        }>
+      );
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to load AI Vault');
     } finally {
@@ -557,32 +668,46 @@ function VaultTab({ cwd, onOpenSession }: { cwd: string | null; onOpenSession: (
 
   return (
     <div className="flex flex-col h-full min-h-0">
-      <div className="flex items-center justify-between px-2.5 py-1.5 border-b border-border/70">
-        <span className="text-[11px] font-medium text-muted-foreground">AI Session History</span>
+      <div className="flex items-center justify-between px-3 py-1.5 border-b border-border/70">
+        <span className="text-[11px] font-medium text-muted-foreground">
+          AI Session History
+        </span>
         <IconButton label="Refresh vault" size="xs" onClick={() => void loadVault()}>
           <RefreshCw className={cn('w-3.5 h-3.5', loading && 'animate-spin')} />
         </IconButton>
       </div>
-      <div className="flex-1 min-h-0 overflow-y-auto orca-scroll p-1.5 space-y-1">
-        {error && <ErrorBanner message={error} onRetry={() => void loadVault()} />}
+      <div className="flex-1 min-h-0 overflow-y-auto orca-scroll overscroll-contain p-1.5 space-y-1.5">
+        {error && (
+          <ErrorBanner message={error} onRetry={() => void loadVault()} />
+        )}
         {loading && sessions.length === 0 ? (
           <LoadingState compact label="Loading AI Vault…" />
         ) : sessions.length === 0 ? (
-          <EmptyState compact icon={<History className="w-4 h-4" />} title="No saved AI sessions" />
+          <EmptyState
+            compact
+            icon={<History className="w-4 h-4" />}
+            title="No saved AI sessions"
+          />
         ) : (
           sessions.map((s) => (
             <button
               key={s.id}
               type="button"
-              onClick={() => onOpenSession(s.id, s.title || s.agentId || 'AI Session')}
-              className="w-full text-left px-2.5 py-2 rounded-lg hover-surface cursor-pointer space-y-1"
+              onClick={() =>
+                onOpenSession(s.id, s.title || s.agentId || 'AI Session')
+              }
+              className="w-full text-left px-3 py-2.5 rounded-[10px] orca-card orca-interactive-card cursor-pointer space-y-1"
             >
               <div className="text-xs font-medium text-foreground truncate">
                 {s.title || `Session ${s.id.slice(0, 8)}`}
               </div>
               <div className="flex items-center gap-1.5 text-[10.5px] text-muted-foreground">
                 {s.agentId && <Badge variant="ai">{s.agentId}</Badge>}
-                {s.updatedAt && <span className="truncate">{new Date(s.updatedAt).toLocaleDateString()}</span>}
+                {s.updatedAt && (
+                  <span className="truncate orca-tabular">
+                    {new Date(s.updatedAt).toLocaleDateString()}
+                  </span>
+                )}
               </div>
             </button>
           ))
@@ -594,60 +719,91 @@ function VaultTab({ cwd, onOpenSession }: { cwd: string | null; onOpenSession: (
 
 /* ------------------------------ Ports Subtab ------------------------------ */
 
-function PortsTab({ cwd }: { cwd: string | null }) {
+function PortsTab({
+  repoId,
+  worktree,
+}: {
+  repoId: string | null;
+  worktree: string | null;
+}) {
   const [ports, setPorts] = useState<ListeningPortInfo[]>([]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   const loadPorts = useCallback(async () => {
-    if (!cwd) return;
+    if (!repoId && !worktree) return;
     setLoading(true);
     setError(null);
     try {
-      const res = await workspacesApi.scanPorts(cwd);
+      const res = await workspacesApi.ports({
+        ...(repoId ? { repoId } : {}),
+        ...(worktree ? { worktree } : {}),
+      });
       setPorts(Array.isArray(res) ? res : []);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to scan ports');
     } finally {
       setLoading(false);
     }
-  }, [cwd]);
+  }, [repoId, worktree]);
 
   useEffect(() => {
     void loadPorts();
   }, [loadPorts]);
 
-  if (!cwd) {
-    return <EmptyState compact icon={<Radio className="w-4 h-4" />} title="No worktree selected" />;
+  if (!repoId && !worktree) {
+    return (
+      <EmptyState
+        compact
+        icon={<Radio className="w-4 h-4" />}
+        title="No worktree selected"
+      />
+    );
   }
 
   return (
     <div className="flex flex-col h-full min-h-0">
-      <div className="flex items-center justify-between px-2.5 py-1.5 border-b border-border/70">
-        <span className="text-[11px] font-medium text-muted-foreground">Listening Ports</span>
+      <div className="flex items-center justify-between px-3 py-1.5 border-b border-border/70">
+        <span className="text-[11px] font-medium text-muted-foreground">
+          Listening Ports
+        </span>
         <IconButton label="Scan ports" size="xs" onClick={() => void loadPorts()}>
           <RefreshCw className={cn('w-3.5 h-3.5', loading && 'animate-spin')} />
         </IconButton>
       </div>
-      <div className="flex-1 min-h-0 overflow-y-auto orca-scroll p-1.5 space-y-1">
-        {error && <ErrorBanner message={error} onRetry={() => void loadPorts()} />}
+      <div className="flex-1 min-h-0 overflow-y-auto orca-scroll overscroll-contain p-2 space-y-1.5">
+        {error && (
+          <ErrorBanner message={error} onRetry={() => void loadPorts()} />
+        )}
         {loading && ports.length === 0 ? (
           <LoadingState compact label="Scanning host ports…" />
         ) : ports.length === 0 ? (
-          <EmptyState compact title="No listening ports" description="Dev servers running in this worktree will appear here." />
+          <EmptyState
+            compact
+            title="No listening ports"
+            description="Dev servers running in this workspace will appear here."
+          />
         ) : (
           ports.map((p) => (
             <div
               key={`${p.port}-${p.pid ?? ''}`}
-              className="flex items-center justify-between gap-2 px-2.5 py-2 rounded-lg bg-card border border-border"
+              className="flex items-center justify-between gap-2 px-3 py-2.5 rounded-[10px] orca-card"
             >
               <div className="min-w-0">
                 <div className="flex items-center gap-1.5">
-                  <span className="font-mono text-xs font-semibold text-foreground">:{p.port}</span>
-                  {p.process && <span className="text-xs text-muted-foreground truncate">{p.process}</span>}
+                  <span className="font-mono text-xs font-semibold text-foreground orca-tabular">
+                    :{p.port}
+                  </span>
+                  {p.process && (
+                    <span className="text-xs text-muted-foreground truncate">
+                      {p.process}
+                    </span>
+                  )}
                 </div>
                 {p.pid !== undefined && (
-                  <div className="font-mono text-[10px] text-muted-foreground">PID {p.pid}</div>
+                  <div className="font-mono text-[10px] text-muted-foreground orca-tabular">
+                    PID {p.pid}
+                  </div>
                 )}
               </div>
               {p.pid !== undefined && (
@@ -655,7 +811,9 @@ function PortsTab({ cwd }: { cwd: string | null }) {
                   label={`Kill PID ${p.pid}`}
                   size="xs"
                   onClick={() => {
-                    void workspacesApi.killPort(p.pid!).then(() => loadPorts());
+                    void workspacesApi
+                      .killPort(p.pid!, p.port)
+                      .then(() => loadPorts());
                   }}
                 >
                   <Square className="w-3 h-3 text-destructive" />
@@ -671,61 +829,120 @@ function PortsTab({ cwd }: { cwd: string | null }) {
 
 /* ------------------------------ Checks Subtab ----------------------------- */
 
-function ChecksTab({ cwd }: { cwd: string | null }) {
-  const [checks, setChecks] = useState<Array<{ name?: string; status?: string; conclusion?: string }>>([]);
+function ChecksTab({
+  repoId,
+  branch,
+}: {
+  repoId: string | null;
+  branch: string | null;
+}) {
+  const [prTitle, setPrTitle] = useState<string | null>(null);
+  const [prNum, setPrNum] = useState<number | null>(null);
+  const [checks, setChecks] = useState<
+    Array<{ name?: string; status?: string; conclusion?: string }>
+  >([]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   const loadChecks = useCallback(async () => {
-    if (!cwd) return;
+    if (!repoId || !branch) return;
     setLoading(true);
     setError(null);
     try {
-      const res = await gitApi.prChecks(cwd);
+      const prRes = (await tasksApi.prForBranch(repoId, branch)) as Record<
+        string,
+        unknown
+      > | null;
+      const num =
+        typeof prRes?.number === 'number'
+          ? prRes.number
+          : typeof prRes?.prNumber === 'number'
+            ? prRes.prNumber
+            : null;
+      setPrNum(num);
+      setPrTitle(typeof prRes?.title === 'string' ? prRes.title : null);
+      if (!num) {
+        setChecks([]);
+        return;
+      }
+      const res = await tasksApi.prChecks(repoId, num);
       const list = Array.isArray(res)
         ? res
         : Array.isArray((res as { checks?: unknown[] })?.checks)
-        ? (res as { checks: unknown[] }).checks
-        : [];
-      setChecks(list as Array<{ name?: string; status?: string; conclusion?: string }>);
+          ? (res as { checks: unknown[] }).checks
+          : Array.isArray((res as { statusCheckRollup?: unknown[] })?.statusCheckRollup)
+            ? (res as { statusCheckRollup: unknown[] }).statusCheckRollup
+            : [];
+      setChecks(
+        list as Array<{ name?: string; status?: string; conclusion?: string }>
+      );
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to load PR checks');
+      setError(
+        err instanceof Error ? err.message : 'Failed to load PR checks'
+      );
     } finally {
       setLoading(false);
     }
-  }, [cwd]);
+  }, [repoId, branch]);
 
   useEffect(() => {
     void loadChecks();
   }, [loadChecks]);
 
-  if (!cwd) {
-    return <EmptyState compact icon={<CheckCircle2 className="w-4 h-4" />} title="No worktree selected" />;
+  if (!repoId || !branch) {
+    return (
+      <EmptyState
+        compact
+        icon={<CheckCircle2 className="w-4 h-4" />}
+        title="No branch selected"
+        description="Select a worktree to inspect pull request CI checks."
+      />
+    );
   }
 
   return (
     <div className="flex flex-col h-full min-h-0">
-      <div className="flex items-center justify-between px-2.5 py-1.5 border-b border-border/70">
-        <span className="text-[11px] font-medium text-muted-foreground">PR &amp; CI Checks</span>
+      <div className="flex items-center justify-between px-3 py-1.5 border-b border-border/70">
+        <div className="flex items-center gap-1.5 min-w-0">
+          <span className="text-[11px] font-medium text-muted-foreground truncate">
+            {prNum ? `PR #${prNum}` : 'PR & CI Checks'}
+          </span>
+          {prTitle && (
+            <span className="text-[11px] text-foreground truncate">
+              {prTitle}
+            </span>
+          )}
+        </div>
         <IconButton label="Refresh checks" size="xs" onClick={() => void loadChecks()}>
           <RefreshCw className={cn('w-3.5 h-3.5', loading && 'animate-spin')} />
         </IconButton>
       </div>
-      <div className="flex-1 min-h-0 overflow-y-auto orca-scroll p-1.5 space-y-1">
-        {error && <ErrorBanner message={error} onRetry={() => void loadChecks()} />}
+      <div className="flex-1 min-h-0 overflow-y-auto orca-scroll overscroll-contain p-2 space-y-1.5">
+        {error && (
+          <ErrorBanner message={error} onRetry={() => void loadChecks()} />
+        )}
         {loading && checks.length === 0 ? (
-          <LoadingState compact label="Fetching checks…" />
+          <LoadingState compact label="Fetching PR checks…" />
         ) : checks.length === 0 ? (
-          <EmptyState compact title="No PR checks" description="Checks for the active branch pull request will appear here." />
+          <EmptyState
+            compact
+            title={prNum ? 'No checks reported' : 'No open pull request'}
+            description={
+              prNum
+                ? `No CI check runs found on PR #${prNum}.`
+                : `No pull request found for branch "${branch}".`
+            }
+          />
         ) : (
           checks.map((c, idx) => {
             const state = (c.conclusion || c.status || '').toLowerCase();
             const isPass = state === 'success' || state === 'passed';
-            const isFail = state === 'failure' || state === 'failed' || state === 'error';
+            const isFail =
+              state === 'failure' || state === 'failed' || state === 'error';
             return (
               <div
                 key={`${c.name ?? idx}`}
-                className="flex items-center gap-2 px-2.5 py-2 rounded-lg bg-card border border-border text-xs"
+                className="flex items-center gap-2 px-3 py-2.5 rounded-[10px] orca-card text-xs"
               >
                 {isPass ? (
                   <CheckCircle2 className="w-3.5 h-3.5 text-success shrink-0" />
@@ -734,8 +951,12 @@ function ChecksTab({ cwd }: { cwd: string | null }) {
                 ) : (
                   <Clock className="w-3.5 h-3.5 text-warning shrink-0" />
                 )}
-                <span className="flex-1 truncate text-foreground">{c.name || 'Check'}</span>
-                <Badge variant={isPass ? 'success' : isFail ? 'danger' : 'warning'}>
+                <span className="flex-1 truncate text-foreground">
+                  {c.name || 'Check'}
+                </span>
+                <Badge
+                  variant={isPass ? 'success' : isFail ? 'danger' : 'warning'}
+                >
                   {c.conclusion || c.status || 'pending'}
                 </Badge>
               </div>
@@ -760,8 +981,13 @@ export function RightInspector({ tier }: RightInspectorProps) {
   const setTab = useUiStore((s) => s.setInspectorTab);
   const setActiveView = useUiStore((s) => s.setActiveView);
 
+  const worktrees = useWorkspaceStore((s) => s.worktrees);
   const activeWorktreeId = useWorkspaceStore((s) => s.activeWorktreeId);
   const activeWorktreePath = useWorkspaceStore((s) => s.activeWorktreePath);
+  const activeWorktree = worktrees.find((w) => w.id === activeWorktreeId);
+  const worktreeTarget =
+    activeWorktreePath || (activeWorktreeId ? `id:${activeWorktreeId}` : null);
+
   const openTab = useWorkbenchStore((s) => s.openTab);
 
   if (!open) return null;
@@ -777,22 +1003,24 @@ export function RightInspector({ tier }: RightInspectorProps) {
     openTab({
       kind: 'editor',
       title: entry.name,
-      filePath: entry.path,
+      filePath: entry.relativePath || entry.path,
       worktreeId: activeWorktreeId ?? undefined,
       cwd: activeWorktreePath ?? undefined,
+      metadata: { relativePath: entry.relativePath },
     });
     closeIfOverlay();
   };
 
-  const handleOpenPath = (fullPath: string) => {
-    const name = fullPath.split('/').pop() || fullPath;
+  const handleOpenRelativePath = (relativePath: string) => {
+    const name = relativePath.split('/').pop() || relativePath;
     setActiveView('workbench');
     openTab({
       kind: 'editor',
       title: name,
-      filePath: fullPath,
+      filePath: relativePath,
       worktreeId: activeWorktreeId ?? undefined,
       cwd: activeWorktreePath ?? undefined,
+      metadata: { relativePath },
     });
     closeIfOverlay();
   };
@@ -838,13 +1066,13 @@ export function RightInspector({ tier }: RightInspectorProps) {
     <aside
       aria-label="Right Inspector"
       className={cn(
-        'h-full bg-sidebar border-l border-border flex flex-col select-none pr-safe',
-        isOverlay ? 'w-[340px] max-w-[90vw] shadow-2xl' : 'w-[340px] shrink-0'
+        'h-full orca-glass border-l border-border flex flex-col select-none pr-safe',
+        isOverlay ? 'w-[356px] max-w-[90vw] shadow-2xl' : 'w-[348px] shrink-0'
       )}
     >
       {/* Inspector Tab Bar */}
-      <div className="flex items-center justify-between gap-1 px-1.5 h-10 border-b border-border shrink-0">
-        <div className="flex items-center gap-0.5 overflow-x-auto orca-scroll flex-1">
+      <div className="flex items-center justify-between gap-1 px-2 h-10 border-b border-border shrink-0">
+        <div className="flex items-center gap-0.5 overflow-x-auto orca-scroll flex-1 py-1">
           {INSPECTOR_TABS.map((t) => {
             const active = t.id === tab;
             return (
@@ -857,19 +1085,25 @@ export function RightInspector({ tier }: RightInspectorProps) {
                   setTab(t.id);
                 }}
                 className={cn(
-                  'flex items-center gap-1 px-2 h-7 rounded-md text-[11.5px] font-medium cursor-pointer transition-colors shrink-0',
+                  'flex items-center gap-1 px-2.5 h-7 rounded-[8px] text-[11.5px] font-medium cursor-pointer transition-all shrink-0',
                   active
-                    ? 'bg-muted text-foreground'
-                    : 'text-muted-foreground hover-surface hover-text-fg'
+                    ? 'bg-card text-foreground border border-border [box-shadow:var(--shadow-card),var(--highlight-rim)]'
+                    : 'text-muted-foreground border border-transparent hover-surface hover-text-fg'
                 )}
               >
                 {t.icon}
-                <span className={active ? 'inline' : 'hidden xl:inline'}>{t.label}</span>
+                <span className={active ? 'inline' : 'hidden xl:inline'}>
+                  {t.label}
+                </span>
               </button>
             );
           })}
         </div>
-        <IconButton label="Close Inspector" size="xs" onClick={() => setOpen(false)}>
+        <IconButton
+          label="Close Inspector"
+          size="xs"
+          onClick={() => setOpen(false)}
+        >
           <X className="w-3.5 h-3.5" />
         </IconButton>
       </div>
@@ -878,27 +1112,42 @@ export function RightInspector({ tier }: RightInspectorProps) {
       <div className="flex-1 min-h-0 overflow-hidden pb-safe">
         {tab === 'files' && (
           <FilesTab
+            worktree={worktreeTarget}
             cwd={activeWorktreePath}
-            worktreeId={activeWorktreeId}
             onOpenFile={handleOpenFile}
           />
         )}
         {tab === 'search' && (
-          <SearchTab cwd={activeWorktreePath} onOpenPath={handleOpenPath} />
+          <SearchTab
+            worktree={worktreeTarget}
+            onOpenRelativePath={handleOpenRelativePath}
+          />
         )}
         {tab === 'git' && (
           <GitTab
-            cwd={activeWorktreePath}
-            worktreeId={activeWorktreeId}
+            worktree={worktreeTarget}
             onOpenDiff={handleOpenDiff}
             onOpenGraph={handleOpenGraph}
           />
         )}
         {tab === 'vault' && (
-          <VaultTab cwd={activeWorktreePath} onOpenSession={handleOpenSession} />
+          <VaultTab
+            cwd={activeWorktreePath}
+            onOpenSession={handleOpenSession}
+          />
         )}
-        {tab === 'ports' && <PortsTab cwd={activeWorktreePath} />}
-        {tab === 'checks' && <ChecksTab cwd={activeWorktreePath} />}
+        {tab === 'ports' && (
+          <PortsTab
+            repoId={activeWorktree?.repoId ?? null}
+            worktree={worktreeTarget}
+          />
+        )}
+        {tab === 'checks' && (
+          <ChecksTab
+            repoId={activeWorktree?.repoId ?? null}
+            branch={activeWorktree?.branch ?? null}
+          />
+        )}
       </div>
     </aside>
   );
@@ -906,8 +1155,8 @@ export function RightInspector({ tier }: RightInspectorProps) {
   if (isOverlay) {
     return (
       <div
-        className="fixed inset-0 z-40 flex justify-end bg-black/40 backdrop-blur-[1px]"
-        onMouseDown={(e) => {
+        className="fixed inset-0 z-40 flex justify-end bg-black/50 backdrop-blur-[4px] animate-orca-fade"
+        onPointerDown={(e) => {
           if (e.target === e.currentTarget) setOpen(false);
         }}
       >

@@ -16,7 +16,10 @@ import {
 function extractPatch(res: GitDiffFile | GitDiffFile[] | string): string {
   if (typeof res === 'string') return res;
   if (Array.isArray(res)) {
-    return res.map((f) => f.patch || '').filter(Boolean).join('\n');
+    return res
+      .map((f) => f.patch || '')
+      .filter(Boolean)
+      .join('\n');
   }
   return res?.patch ?? '';
 }
@@ -27,7 +30,7 @@ export interface DiffPaneProps {
 }
 
 export function DiffPane({ tab }: DiffPaneProps) {
-  const cwd = tab.cwd;
+  const worktree = tab.cwd || (tab.worktreeId ? `id:${tab.worktreeId}` : undefined);
   const filePath = tab.filePath;
 
   const [stagedView, setStagedView] = useState<'unstaged' | 'staged'>(
@@ -40,37 +43,39 @@ export function DiffPane({ tab }: DiffPaneProps) {
   const [commitMsg, setCommitMsg] = useState('');
   const [confirmDiscard, setConfirmDiscard] = useState(false);
 
-  const loadDiff = useCallback(async () => {
-    if (!cwd) return;
-    setLoading(true);
-    setError(null);
-    try {
-      const res = await gitApi.diff({
-        cwd,
-        path: filePath,
-        staged: stagedView === 'staged',
-      });
-      setDiffText(extractPatch(res));
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to load diff');
-    } finally {
-      setLoading(false);
-    }
-  }, [cwd, filePath, stagedView]);
+  const loadDiff = useCallback(
+    async (overrideView?: 'unstaged' | 'staged') => {
+      if (!worktree) return;
+      const viewMode = overrideView ?? stagedView;
+      setLoading(true);
+      setError(null);
+      try {
+        const res = filePath
+          ? await gitApi.diff(worktree, filePath, viewMode === 'staged')
+          : await gitApi.branchDiff(worktree);
+        setDiffText(extractPatch(res));
+      } catch (err) {
+        setError(err instanceof Error ? err.message : 'Failed to load diff');
+      } finally {
+        setLoading(false);
+      }
+    },
+    [worktree, filePath, stagedView]
+  );
 
   useEffect(() => {
     void loadDiff();
   }, [loadDiff]);
 
   const handleStage = async () => {
-    if (!cwd || !filePath) return;
+    if (!worktree || !filePath) return;
     setBusy(true);
     setError(null);
     try {
-      await gitApi.stage(cwd, filePath);
+      await gitApi.stage(worktree, filePath);
       nativeBridge.haptic('light');
       setStagedView('staged');
-      await loadDiff();
+      await loadDiff('staged');
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Stage failed');
     } finally {
@@ -79,14 +84,14 @@ export function DiffPane({ tab }: DiffPaneProps) {
   };
 
   const handleUnstage = async () => {
-    if (!cwd || !filePath) return;
+    if (!worktree || !filePath) return;
     setBusy(true);
     setError(null);
     try {
-      await gitApi.unstage(cwd, filePath);
+      await gitApi.unstage(worktree, filePath);
       nativeBridge.haptic('light');
       setStagedView('unstaged');
-      await loadDiff();
+      await loadDiff('unstaged');
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Unstage failed');
     } finally {
@@ -95,14 +100,14 @@ export function DiffPane({ tab }: DiffPaneProps) {
   };
 
   const handleDiscard = async () => {
-    if (!cwd || !filePath) return;
+    if (!worktree || !filePath) return;
     setBusy(true);
     setError(null);
     try {
-      await gitApi.discard(cwd, filePath);
+      await gitApi.discard(worktree, filePath);
       setConfirmDiscard(false);
       nativeBridge.haptic('warning');
-      await loadDiff();
+      await loadDiff('unstaged');
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Discard failed');
     } finally {
@@ -112,14 +117,14 @@ export function DiffPane({ tab }: DiffPaneProps) {
 
   const handleCommit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!cwd || !commitMsg.trim()) return;
+    if (!worktree || !commitMsg.trim()) return;
     setBusy(true);
     setError(null);
     try {
-      await gitApi.commit({ cwd, message: commitMsg.trim() });
+      await gitApi.commit(worktree, commitMsg.trim());
       setCommitMsg('');
       nativeBridge.haptic('success');
-      await loadDiff();
+      await loadDiff(stagedView);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Commit failed');
     } finally {
@@ -127,7 +132,7 @@ export function DiffPane({ tab }: DiffPaneProps) {
     }
   };
 
-  if (!cwd) {
+  if (!worktree) {
     return (
       <div className="h-full flex items-center justify-center bg-editor-surface">
         <EmptyState
@@ -141,7 +146,7 @@ export function DiffPane({ tab }: DiffPaneProps) {
   return (
     <div className="flex flex-col h-full w-full min-h-0 bg-editor-surface overflow-hidden">
       {/* Sub-toolbar: Unstaged/Staged switch + Discard + Refresh */}
-      <div className="flex items-center justify-between gap-2 px-2.5 h-9 border-b border-border/70 bg-sidebar/60 shrink-0">
+      <div className="flex items-center justify-between gap-2 px-3 h-10 border-b border-border/80 bg-sidebar/80 shrink-0">
         <SegmentedControl
           value={stagedView}
           onChange={setStagedView}
@@ -153,13 +158,23 @@ export function DiffPane({ tab }: DiffPaneProps) {
         />
 
         <div className="flex items-center gap-1.5">
-          {filePath && stagedView === 'unstaged' && (
-            confirmDiscard ? (
+          {filePath &&
+            stagedView === 'unstaged' &&
+            (confirmDiscard ? (
               <div className="flex items-center gap-1">
-                <Button size="xs" variant="danger" loading={busy} onClick={() => void handleDiscard()}>
+                <Button
+                  size="xs"
+                  variant="danger"
+                  loading={busy}
+                  onClick={() => void handleDiscard()}
+                >
                   Confirm Discard
                 </Button>
-                <Button size="xs" variant="ghost" onClick={() => setConfirmDiscard(false)}>
+                <Button
+                  size="xs"
+                  variant="ghost"
+                  onClick={() => setConfirmDiscard(false)}
+                >
                   Cancel
                 </Button>
               </div>
@@ -172,17 +187,26 @@ export function DiffPane({ tab }: DiffPaneProps) {
               >
                 Discard
               </Button>
-            )
-          )}
-          <IconButton label="Refresh diff" size="xs" onClick={() => void loadDiff()}>
-            <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
+            ))}
+          <IconButton
+            label="Refresh diff"
+            size="xs"
+            onClick={() => void loadDiff()}
+          >
+            <RefreshCw
+              className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`}
+            />
           </IconButton>
         </div>
       </div>
 
       {error && (
-        <div className="p-2 shrink-0">
-          <ErrorBanner message={error} onRetry={() => void loadDiff()} onDismiss={() => setError(null)} />
+        <div className="p-2.5 shrink-0">
+          <ErrorBanner
+            message={error}
+            onRetry={() => void loadDiff()}
+            onDismiss={() => setError(null)}
+          />
         </div>
       )}
 
@@ -193,7 +217,7 @@ export function DiffPane({ tab }: DiffPaneProps) {
         ) : (
           <DiffViewer
             diff={diffText}
-            filePath={filePath || cwd.split('/').pop()}
+            filePath={filePath || tab.cwd?.split('/').pop()}
             staged={filePath ? stagedView === 'staged' : undefined}
             onStage={filePath ? () => void handleStage() : undefined}
             onUnstage={filePath ? () => void handleUnstage() : undefined}
@@ -205,17 +229,17 @@ export function DiffPane({ tab }: DiffPaneProps) {
       {/* Inline Quick Commit Bar */}
       <form
         onSubmit={(e) => void handleCommit(e)}
-        className="flex items-center gap-2 px-2.5 py-2 border-t border-border bg-sidebar shrink-0"
+        className="flex items-center gap-2 px-3 py-2 border-t border-border orca-glass shrink-0"
       >
         <input
           type="text"
           value={commitMsg}
           onChange={(e) => setCommitMsg(e.target.value)}
           placeholder="Quick commit staged changes…"
-          className="flex-1 h-8 px-2.5 rounded-lg bg-card border border-border text-xs text-foreground placeholder:text-muted-foreground focus:outline-none focus:ring-1 focus:ring-ring"
+          className="flex-1 h-9 px-3 rounded-[10px] bg-card border border-border text-xs text-foreground placeholder:text-muted-foreground focus:outline-none focus:ring-2 focus:ring-ring/40"
         />
         <Button
-          size="xs"
+          size="sm"
           variant="primary"
           type="submit"
           loading={busy}

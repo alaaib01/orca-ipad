@@ -60,12 +60,12 @@ struct OrcaIPadApp: App {
                 }
                 .keyboardShortcut("1", modifiers: [.command])
 
-                Button("Tasks") {
+                Button("Activity") {
                     coordinator.bridge.dispatchShortcut(key: "2", meta: true, command: "view2")
                 }
                 .keyboardShortcut("2", modifiers: [.command])
 
-                Button("Activity") {
+                Button("Tasks") {
                     coordinator.bridge.dispatchShortcut(key: "3", meta: true, command: "view3")
                 }
                 .keyboardShortcut("3", modifiers: [.command])
@@ -75,7 +75,7 @@ struct OrcaIPadApp: App {
                 }
                 .keyboardShortcut("4", modifiers: [.command])
 
-                Button("Settings") {
+                Button("Artifacts") {
                     coordinator.bridge.dispatchShortcut(key: "5", meta: true, command: "view5")
                 }
                 .keyboardShortcut("5", modifiers: [.command])

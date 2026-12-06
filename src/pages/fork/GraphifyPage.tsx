@@ -1,216 +1,210 @@
-import React, { useCallback, useEffect, useState } from 'react';
-import { Network, Play, RefreshCw, Sparkles } from 'lucide-react';
-import { forkApi } from '@/rpc';
-import { nativeBridge } from '@/native/bridge';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
-  Badge,
-  Button,
-  EmptyState,
-  LoadingState,
-  SegmentedControl,
-  cn,
-} from '@/components/ui';
-import { PageFrame, extractList } from '../PageShell';
+  Network,
+  Play,
+  RefreshCw,
+  Sparkles,
+  Square,
+  Terminal,
+  Wrench,
+} from 'lucide-react';
+import { forkApi } from '@/rpc';
+import { useConnectionStore, useWorkspaceStore } from '@/state';
+import { Badge, Button, EmptyState, LoadingState, cn } from '@/components/ui';
+import { PageFrame } from '../PageShell';
 
-interface GraphProject {
-  id: string;
-  name?: string;
-  path?: string;
-  freshness?: string;
-  nodes?: number;
-  edges?: number;
-  communities?: number;
-  files?: number;
-  logs?: string[];
-  semanticStatus?: string;
-  [key: string]: unknown;
+interface GraphifyWorkspaceStatus {
+  worktreeId: string;
+  name: string;
+  branch: string;
+  status: {
+    graph?: { exists?: boolean; state?: string };
+    stats?: { nodes?: number; edges?: number; communities?: number; files?: number };
+    progress?: { running?: boolean; log?: string[] | string };
+    enrichment?: { running?: boolean; status?: string };
+  } | null;
 }
 
 export function GraphifyPage() {
-  const [projects, setProjects] = useState<GraphProject[]>([]);
+  const connStatus = useConnectionStore((s) => s.status);
+  const worktrees = useWorkspaceStore((s) => s.worktrees);
+
+  const [items, setItems] = useState<GraphifyWorkspaceStatus[]>([]);
   const [selectedId, setSelectedId] = useState<string | null>(null);
-  const [subTab, setSubTab] = useState<'graph' | 'semantic'>('graph');
   const [loading, setLoading] = useState(false);
-  const [busyOp, setBusyOp] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
+  const selectedIdRef = useRef(selectedId);
+  selectedIdRef.current = selectedId;
+
   const load = useCallback(async () => {
+    if (connStatus !== 'connected') return;
     setLoading(true);
     setError(null);
     try {
-      const res = await forkApi.graphify.call({ op: 'list' });
-      const list = extractList<GraphProject>(res, ['projects', 'items']);
-      setProjects(list);
-      if (list.length > 0 && !selectedId) setSelectedId(list[0].id || list[0].path || '');
+      const results = await Promise.all(
+        worktrees.map(async (wt) => {
+          try {
+            const res = (await forkApi.graphify.call<{ status?: GraphifyWorkspaceStatus['status'] }>(
+              'status',
+              { kind: 'worktree', id: wt.id },
+            )) as { status?: GraphifyWorkspaceStatus['status'] } | GraphifyWorkspaceStatus['status'];
+            const statusObj =
+              res && typeof res === 'object' && 'status' in res ? (res.status ?? null) : (res as GraphifyWorkspaceStatus['status']);
+            return { worktreeId: wt.id, name: wt.name, branch: wt.branch, status: statusObj };
+          } catch {
+            return { worktreeId: wt.id, name: wt.name, branch: wt.branch, status: null };
+          }
+        }),
+      );
+      setItems(results);
+      const cur = selectedIdRef.current;
+      const next = cur && results.some((i) => i.worktreeId === cur) ? cur : (results[0]?.worktreeId ?? null);
+      setSelectedId(next);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to load Graphify projects');
+      setError(err instanceof Error ? err.message : 'Failed to load Graphify status');
     } finally {
       setLoading(false);
     }
-  }, [selectedId]);
+  }, [connStatus, worktrees]);
 
   useEffect(() => {
     void load();
   }, [load]);
 
-  const selected = projects.find((p) => (p.id || p.path) === selectedId) ?? projects[0] ?? null;
+  const selected = items.find((i) => i.worktreeId === selectedId) ?? null;
 
-  const runOp = async (op: 'init' | 'update' | 'rebuild') => {
+  const runOp = async (
+    op: 'initialize' | 'update' | 'rebuild' | 'enrich' | 'enrichStop' | 'enrichAgy',
+  ) => {
     if (!selected) return;
-    setBusyOp(op);
+    setBusy(true);
     setError(null);
-    nativeBridge.haptic('medium');
     try {
-      await forkApi.graphify.call({ op, projectId: selected.id, path: selected.path });
+      await forkApi.graphify.call(op, { kind: 'worktree', id: selected.worktreeId });
       await load();
     } catch (err) {
       setError(err instanceof Error ? err.message : `Graphify ${op} failed`);
     } finally {
-      setBusyOp(null);
+      setBusy(false);
     }
   };
+
+  const stats = selected?.status?.stats;
+  const rawLog = selected?.status?.progress?.log;
+  const logText = Array.isArray(rawLog) ? rawLog.join('\n') : typeof rawLog === 'string' ? rawLog : '';
 
   return (
     <PageFrame
       title="Graphify"
-      subtitle="Codebase architecture, call graphs & semantic enrichment"
+      subtitle="Knowledge graphs, community clusters, and semantic enrichment per worktree"
       icon={<Network className="w-4 h-4" />}
       loading={loading}
       error={error}
       onRefresh={() => void load()}
       onClearError={() => setError(null)}
     >
-      <div className="h-full flex flex-col md:flex-row overflow-hidden">
-        <div className="w-full md:w-[300px] border-b md:border-b-0 md:border-r border-border overflow-y-auto orca-scroll p-2 space-y-1 shrink-0">
-          {loading && projects.length === 0 ? (
-            <LoadingState compact label="Loading projects…" />
-          ) : projects.length === 0 ? (
-            <EmptyState compact icon={<Network className="w-4 h-4" />} title="No Graphify indexes" />
-          ) : (
-            projects.map((p, idx) => {
-              const key = p.id || p.path || String(idx);
-              const fresh = p.freshness === 'fresh' || p.freshness === 'up-to-date';
-              return (
-                <button
-                  key={key}
-                  type="button"
-                  onClick={() => setSelectedId(key)}
-                  className={cn(
-                    'w-full text-left p-2.5 rounded-xl border transition-colors cursor-pointer space-y-1',
-                    selected && (selected.id || selected.path) === key
-                      ? 'bg-muted border-border'
-                      : 'bg-card/50 border-transparent hover-surface'
-                  )}
-                >
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="text-xs font-medium text-foreground truncate">{p.name || p.path || key}</span>
-                    {p.freshness && (
-                      <Badge variant={fresh ? 'success' : 'warning'}>{p.freshness}</Badge>
+      {worktrees.length === 0 ? (
+        <EmptyState
+          icon={<Network className="w-7 h-7" />}
+          title="No worktrees registered"
+          description="Add a repository or worktree on your Orca host to build Graphify knowledge graphs."
+        />
+      ) : (
+        <div className="flex-1 min-h-0 grid grid-cols-1 lg:grid-cols-[300px_1fr] divide-y lg:divide-y-0 lg:divide-x divide-border overflow-hidden">
+          <div className="overflow-y-auto orca-scroll p-3 space-y-2 bg-sidebar/20">
+            {loading && items.length === 0 ? (
+              <LoadingState compact label="Checking graphs…" />
+            ) : (
+              items.map((item) => {
+                const active = item.worktreeId === selectedId;
+                const nodes = item.status?.stats?.nodes ?? 0;
+                return (
+                  <button
+                    key={item.worktreeId}
+                    type="button"
+                    onClick={() => setSelectedId(item.worktreeId)}
+                    className={cn(
+                      'w-full text-left rounded-xl border p-3.5 transition-colors space-y-1',
+                      active ? 'bg-card border-ring/50 shadow-sm' : 'bg-card/50 border-border hover:bg-card',
                     )}
-                  </div>
-                  {p.path && <div className="font-mono text-[10.5px] text-muted-foreground truncate">{p.path}</div>}
-                </button>
-              );
-            })
-          )}
-        </div>
-
-        <div className="flex-1 min-w-0 overflow-y-auto orca-scroll p-4 sm:p-6 space-y-4">
-          {selected ? (
-            <>
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div>
-                  <h2 className="text-sm font-semibold text-foreground">{selected.name || selected.path}</h2>
-                  {selected.path && <p className="font-mono text-[11px] text-muted-foreground">{selected.path}</p>}
-                </div>
-                <SegmentedControl
-                  value={subTab}
-                  onChange={setSubTab}
-                  options={[
-                    { value: 'graph', label: 'Graph' },
-                    { value: 'semantic', label: 'Semantic enrichment' },
-                  ]}
-                />
-              </div>
-
-              {subTab === 'graph' ? (
-                <div className="space-y-4 max-w-3xl">
-                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
-                    {[
-                      { label: 'Nodes', val: selected.nodes ?? 0 },
-                      { label: 'Edges', val: selected.edges ?? 0 },
-                      { label: 'Communities', val: selected.communities ?? 0 },
-                      { label: 'Files', val: selected.files ?? 0 },
-                    ].map((stat) => (
-                      <div key={stat.label} className="rounded-xl border border-border bg-card p-3">
-                        <div className="text-[11px] text-muted-foreground">{stat.label}</div>
-                        <div className="text-lg font-semibold font-mono text-foreground mt-0.5">
-                          {stat.val}
-                        </div>
-                      </div>
-                    ))}
-                  </div>
-
-                  <div className="flex flex-wrap items-center gap-2">
-                    <Button
-                      size="xs"
-                      variant="primary"
-                      loading={busyOp === 'update'}
-                      icon={<RefreshCw className="w-3.5 h-3.5" />}
-                      onClick={() => void runOp('update')}
-                    >
-                      Update Graph
-                    </Button>
-                    <Button
-                      size="xs"
-                      variant="secondary"
-                      loading={busyOp === 'init'}
-                      icon={<Play className="w-3.5 h-3.5" />}
-                      onClick={() => void runOp('init')}
-                    >
-                      Init
-                    </Button>
-                    <Button
-                      size="xs"
-                      variant="outline"
-                      loading={busyOp === 'rebuild'}
-                      onClick={() => void runOp('rebuild')}
-                    >
-                      Full Rebuild
-                    </Button>
-                  </div>
-
-                  <div className="space-y-1.5">
-                    <div className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
-                      Build Log
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-xs font-semibold text-foreground truncate">{item.name}</span>
+                      <Badge variant={nodes > 0 ? 'success' : 'neutral'} className="tabular-nums">
+                        {nodes > 0 ? `${nodes} nodes` : 'Unbuilt'}
+                      </Badge>
                     </div>
-                    <pre className="p-3 rounded-xl border border-border bg-card font-mono text-[11px] text-muted-foreground max-h-64 overflow-auto orca-scroll whitespace-pre-wrap">
-                      {Array.isArray(selected.logs) && selected.logs.length > 0
-                        ? selected.logs.join('\n')
-                        : 'No build logs recorded yet.'}
-                    </pre>
-                  </div>
+                    <div className="text-[11px] font-mono text-muted-foreground truncate">{item.branch}</div>
+                  </button>
+                );
+              })
+            )}
+          </div>
+
+          <div className="flex-1 min-h-0 overflow-y-auto orca-scroll p-5 space-y-5">
+            {!selected ? (
+              <EmptyState icon={<Network className="w-6 h-6" />} title="Select a worktree" />
+            ) : (
+              <>
+                <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+                  {[
+                    { label: 'Nodes', value: stats?.nodes ?? 0 },
+                    { label: 'Edges', value: stats?.edges ?? 0 },
+                    { label: 'Communities', value: stats?.communities ?? 0 },
+                    { label: 'Files', value: stats?.files ?? 0 },
+                  ].map((m) => (
+                    <div key={m.label} className="bg-card border border-border rounded-xl p-4">
+                      <div className="text-[11px] text-muted-foreground">{m.label}</div>
+                      <div className="text-2xl font-semibold text-foreground tabular-nums mt-1">
+                        {m.value.toLocaleString()}
+                      </div>
+                    </div>
+                  ))}
                 </div>
-              ) : (
-                <div className="max-w-2xl rounded-xl border border-border bg-card p-4 space-y-3 text-xs">
-                  <div className="flex items-center justify-between">
-                    <span className="flex items-center gap-2 font-semibold text-foreground">
-                      <Sparkles className="w-4 h-4 text-ai-action" />
-                      <span>Semantic Enrichment Backend</span>
-                    </span>
-                    <Badge variant="outline">{selected.semanticStatus || 'Structural Only'}</Badge>
-                  </div>
-                  <p className="text-muted-foreground leading-relaxed">
-                    Connects to optional Colab Qwen or agy enrichment workers configured on your remote Orca host. Structural call graphs remain fast and local by default.
-                  </p>
+
+                <div className="bg-card border border-border rounded-xl p-4 flex flex-wrap items-center gap-2">
+                  <Button size="sm" variant="primary" disabled={busy} onClick={() => void runOp('initialize')}>
+                    <Play className="w-3.5 h-3.5" />
+                    Initialize
+                  </Button>
+                  <Button size="sm" variant="secondary" disabled={busy} onClick={() => void runOp('update')}>
+                    <RefreshCw className="w-3.5 h-3.5" />
+                    Update
+                  </Button>
+                  <Button size="sm" variant="outline" disabled={busy} onClick={() => void runOp('rebuild')}>
+                    <Wrench className="w-3.5 h-3.5" />
+                    Rebuild
+                  </Button>
+                  <div className="h-5 w-px bg-border mx-1 hidden sm:block" />
+                  <Button size="sm" variant="secondary" disabled={busy} onClick={() => void runOp('enrich')}>
+                    <Sparkles className="w-3.5 h-3.5" />
+                    Enrich
+                  </Button>
+                  <Button size="sm" variant="outline" disabled={busy} onClick={() => void runOp('enrichAgy')}>
+                    Enrich (Agy)
+                  </Button>
+                  <Button size="sm" variant="danger" disabled={busy} onClick={() => void runOp('enrichStop')}>
+                    <Square className="w-3 h-3" />
+                    Stop
+                  </Button>
                 </div>
-              )}
-            </>
-          ) : (
-            <EmptyState icon={<Network className="w-5 h-5" />} title="Select a project" />
-          )}
+
+                <div className="bg-card border border-border rounded-xl p-4 space-y-2">
+                  <div className="flex items-center gap-2 text-xs font-semibold text-foreground">
+                    <Terminal className="w-3.5 h-3.5 text-muted-foreground" />
+                    <span>Graph Build & Enrichment Log</span>
+                  </div>
+                  <pre className="text-[11px] font-mono text-muted-foreground bg-background/70 rounded-lg p-3.5 border border-border overflow-x-auto min-h-[160px] max-h-[45vh] whitespace-pre-wrap">
+                    {logText || 'No build output yet. Run Initialize or Update to index this worktree.'}
+                  </pre>
+                </div>
+              </>
+            )}
+          </div>
         </div>
-      </div>
+      )}
     </PageFrame>
   );
 }

@@ -1,146 +1,259 @@
-import React, { useCallback, useEffect, useState } from 'react';
-import { Download, ListChecks, Play, Plus, Share } from 'lucide-react';
-import { useUiStore, useWorkbenchStore, useWorkspaceStore } from '@/state';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  CheckCircle2,
+  Circle,
+  Clock,
+  Copy,
+  ListTodo,
+  OctagonAlert,
+  Play,
+  Plus,
+} from 'lucide-react';
 import { forkApi } from '@/rpc';
-import { nativeBridge } from '@/native/bridge';
+import { useConnectionStore, useUiStore, useWorkbenchStore, useWorkspaceStore } from '@/state';
 import {
   Badge,
   Button,
   EmptyState,
   LoadingState,
-  Modal,
   SegmentedControl,
   cn,
 } from '@/components/ui';
-import { PageFrame, extractList } from '../PageShell';
+import { PageFrame } from '../PageShell';
 
-interface PlanSummary {
-  id: string;
-  title?: string;
-  name?: string;
-  status?: string;
-  items?: PlanItem[];
-  [key: string]: unknown;
-}
+type PlanViewMode = 'list' | 'board' | 'focus';
+type TaskStatus = 'open' | 'in-progress' | 'blocked' | 'done';
 
-interface PlanItem {
+interface ForkPlanTask {
   id: string;
   title: string;
-  status: string;
-  notes?: string;
+  status: TaskStatus;
+  version: number;
+  phase?: string;
+  description?: string;
+  priority?: number;
 }
 
-export function PlansPage() {
-  const setActiveView = useUiStore((s) => s.setActiveView);
-  const openTab = useWorkbenchStore((s) => s.openTab);
-  const activeWorktreeId = useWorkspaceStore((s) => s.activeWorktreeId);
-  const activeWorktreePath = useWorkspaceStore((s) => s.activeWorktreePath);
+interface ForkPlanSummary {
+  id: string;
+  title: string;
+  summary?: string;
+  status?: string;
+  version?: number;
+  taskCount?: number;
+  doneCount?: number;
+  workItems?: ForkPlanTask[];
+}
 
-  const [plans, setPlans] = useState<PlanSummary[]>([]);
+const NEXT_STATUS: Record<TaskStatus, TaskStatus> = {
+  open: 'in-progress',
+  'in-progress': 'done',
+  done: 'blocked',
+  blocked: 'open',
+};
+
+const COLUMNS: Array<{ key: TaskStatus; label: string; badge: 'neutral' | 'warning' | 'danger' | 'success' }> = [
+  { key: 'open', label: 'Open', badge: 'neutral' },
+  { key: 'in-progress', label: 'In Progress', badge: 'warning' },
+  { key: 'blocked', label: 'Blocked', badge: 'danger' },
+  { key: 'done', label: 'Done', badge: 'success' },
+];
+
+export function PlansPage() {
+  const connStatus = useConnectionStore((s) => s.status);
+  const cwd = useWorkspaceStore((s) => s.activeWorktreePath);
+  const activeWorktreeId = useWorkspaceStore((s) => s.activeWorktreeId);
+  const openTab = useWorkbenchStore((s) => s.openTab);
+  const setActiveView = useUiStore((s) => s.setActiveView);
+
+  const [viewMode, setViewMode] = useState<PlanViewMode>('list');
+  const [plans, setPlans] = useState<ForkPlanSummary[]>([]);
   const [selectedId, setSelectedId] = useState<string | null>(null);
-  const [viewMode, setViewMode] = useState<'list' | 'board' | 'focus'>('list');
+  const [detail, setDetail] = useState<ForkPlanSummary | null>(null);
+  const [newTaskTitle, setNewTaskTitle] = useState('');
   const [loading, setLoading] = useState(false);
+  const [loadingDetail, setLoadingDetail] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [copied, setCopied] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  const [addOpen, setAddOpen] = useState(false);
-  const [newTaskTitle, setNewTaskTitle] = useState('');
+  const selectedIdRef = useRef(selectedId);
+  selectedIdRef.current = selectedId;
+
+  const loadDetail = useCallback(
+    async (planId: string) => {
+      if (!cwd) return;
+      setLoadingDetail(true);
+      try {
+        const res = (await forkApi.plans.show(cwd, planId)) as
+          | ForkPlanSummary
+          | { plan?: ForkPlanSummary; workItems?: ForkPlanTask[] };
+        const planObj = (res && 'plan' in res && res.plan ? res.plan : res) as ForkPlanSummary;
+        const items = Array.isArray(planObj?.workItems)
+          ? planObj.workItems
+          : Array.isArray((res as { workItems?: ForkPlanTask[] })?.workItems)
+            ? (res as { workItems: ForkPlanTask[] }).workItems
+            : [];
+        setDetail({ ...planObj, workItems: items });
+      } catch (err) {
+        setError(err instanceof Error ? err.message : 'Failed to load plan details');
+      } finally {
+        setLoadingDetail(false);
+      }
+    },
+    [cwd],
+  );
 
   const load = useCallback(async () => {
+    if (connStatus !== 'connected' || !cwd) return;
     setLoading(true);
     setError(null);
     try {
-      const res = await forkApi.plans.call({ op: 'list' });
-      const list = extractList<PlanSummary>(res, ['plans', 'items']);
+      const res = (await forkApi.plans.list(cwd)) as
+        | ForkPlanSummary[]
+        | { plans?: ForkPlanSummary[]; items?: ForkPlanSummary[] };
+      const list = Array.isArray(res)
+        ? res
+        : Array.isArray(res?.plans)
+          ? res.plans
+          : Array.isArray(res?.items)
+            ? res.items
+            : [];
       setPlans(list);
-      if (list.length > 0 && !selectedId) setSelectedId(list[0].id);
+      const current = selectedIdRef.current;
+      const nextId =
+        current && list.some((p) => p.id === current) ? current : (list[0]?.id ?? null);
+      setSelectedId(nextId);
+      if (nextId) {
+        void loadDetail(nextId);
+      } else {
+        setDetail(null);
+      }
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to load plans');
     } finally {
       setLoading(false);
     }
-  }, [selectedId]);
+  }, [connStatus, cwd, loadDetail]);
 
   useEffect(() => {
     void load();
   }, [load]);
 
-  const selected = plans.find((p) => p.id === selectedId) ?? plans[0] ?? null;
-  const items: PlanItem[] = Array.isArray(selected?.items) ? selected.items : [];
+  const handleSelectPlan = (id: string) => {
+    setSelectedId(id);
+    void loadDetail(id);
+  };
 
-  const handleAddItem = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!selected || !newTaskTitle.trim()) return;
+  const handleAddTask = async () => {
+    if (!cwd || !selectedId || !newTaskTitle.trim()) return;
+    setBusy(true);
+    setError(null);
     try {
-      await forkApi.plans.call({
-        op: 'item.add',
-        planId: selected.id,
-        title: newTaskTitle.trim(),
-      });
+      await forkApi.plans.addTask(cwd, selectedId, newTaskTitle.trim());
       setNewTaskTitle('');
-      setAddOpen(false);
-      await load();
+      await loadDetail(selectedId);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to add task');
+    } finally {
+      setBusy(false);
     }
   };
 
-  const handleCycleStatus = async (item: PlanItem) => {
-    if (!selected) return;
-    const nextStatus =
-      item.status === 'todo' || item.status === 'pending'
-        ? 'in_progress'
-        : item.status === 'in_progress'
-        ? 'done'
-        : 'todo';
-    nativeBridge.haptic('light');
+  const handleCycleTask = async (task: ForkPlanTask) => {
+    if (!cwd || !selectedId) return;
+    setBusy(true);
+    setError(null);
     try {
-      await forkApi.plans.call({
-        op: 'item.update',
-        planId: selected.id,
-        itemId: item.id,
-        status: nextStatus,
+      await forkApi.plans.updateTask({
+        cwd,
+        planId: selectedId,
+        taskId: task.id,
+        expectVersion: task.version ?? 1,
+        status: NEXT_STATUS[task.status] ?? 'in-progress',
       });
-      await load();
+      await loadDetail(selectedId);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to update task');
+    } finally {
+      setBusy(false);
     }
   };
 
-  const exportMarkdown = () => {
-    if (!selected) return;
-    const md = [
-      `# ${selected.title || selected.name || selected.id}`,
-      '',
-      ...items.map((i) => `- [${i.status === 'done' ? 'x' : ' '}] ${i.title} (${i.status})`),
-    ].join('\n');
-    void nativeBridge.shareText(md, `${selected.title || 'plan'}.md`);
+  const tasks = detail?.workItems ?? [];
+  const doneCount = useMemo(() => tasks.filter((t) => t.status === 'done').length, [tasks]);
+  const pct = tasks.length > 0 ? Math.round((doneCount / tasks.length) * 100) : 0;
+
+  const buildPlanMarkdown = () => {
+    if (!detail) return '';
+    const lines = [
+      `# ${detail.title}`,
+      detail.summary ? `\n${detail.summary}\n` : '',
+      '## Work Items',
+      ...tasks.map((t) => `- [${t.status === 'done' ? 'x' : ' '}] (${t.status}) ${t.title}`),
+    ];
+    return lines.join('\n').trim();
   };
 
-  const statuses = ['todo', 'in_progress', 'done'];
+  const handleCopyMarkdown = async () => {
+    const md = buildPlanMarkdown();
+    if (!md) return;
+    try {
+      await navigator.clipboard.writeText(md);
+      setCopied(true);
+      setTimeout(() => setCopied(false), 1800);
+    } catch {
+      // ignore
+    }
+  };
+
+  const handleRunInAgent = () => {
+    if (!detail) return;
+    const prompt = `Execute the following Orca plan and update work-item statuses as you complete each step:\n\n${buildPlanMarkdown()}`;
+    openTab({
+      kind: 'agent-session',
+      title: `Plan: ${detail.title}`,
+      worktreeId: activeWorktreeId ?? undefined,
+      cwd: cwd ?? undefined,
+      agentId: 'claude',
+      metadata: { initialPrompt: prompt },
+    });
+    setActiveView('workbench');
+  };
+
+  const statusIcon = (s: TaskStatus) => {
+    if (s === 'done') return <CheckCircle2 className="w-4 h-4 text-success shrink-0" />;
+    if (s === 'in-progress') return <Clock className="w-4 h-4 text-warning shrink-0" />;
+    if (s === 'blocked') return <OctagonAlert className="w-4 h-4 text-danger shrink-0" />;
+    return <Circle className="w-4 h-4 text-muted-foreground shrink-0" />;
+  };
 
   return (
     <PageFrame
       title="Plans"
-      subtitle="Implementation plans, work items & agent execution"
-      icon={<ListChecks className="w-4 h-4" />}
-      loading={loading}
+      subtitle={cwd || 'Select a workspace to browse plans'}
+      icon={<ListTodo className="w-4 h-4" />}
+      loading={loading || loadingDetail}
       error={error}
       onRefresh={() => void load()}
       onClearError={() => setError(null)}
       actions={
-        selected && (
+        detail ? (
           <div className="flex items-center gap-1.5">
-            <Button size="xs" variant="secondary" icon={<Download className="w-3.5 h-3.5" />} onClick={exportMarkdown}>
-              Export MD
+            <Button size="xs" variant="outline" onClick={() => void handleCopyMarkdown()}>
+              <Copy className="w-3.5 h-3.5" />
+              {copied ? 'Copied' : 'Copy Markdown'}
             </Button>
-            <Button size="xs" variant="primary" icon={<Plus className="w-3.5 h-3.5" />} onClick={() => setAddOpen(true)}>
-              Add Task
+            <Button size="xs" variant="primary" onClick={handleRunInAgent}>
+              <Play className="w-3.5 h-3.5" />
+              Run in AI Agent
             </Button>
           </div>
-        )
+        ) : undefined
       }
       toolbar={
-        <SegmentedControl
+        <SegmentedControl<PlanViewMode>
+          size="sm"
           value={viewMode}
           onChange={setViewMode}
           options={[
@@ -151,171 +264,187 @@ export function PlansPage() {
         />
       }
     >
-      <div className="h-full flex flex-col md:flex-row overflow-hidden">
-        <div className="w-full md:w-[300px] border-b md:border-b-0 md:border-r border-border overflow-y-auto orca-scroll p-2 space-y-1 shrink-0">
-          {loading && plans.length === 0 ? (
-            <LoadingState compact label="Loading plans…" />
-          ) : plans.length === 0 ? (
-            <EmptyState compact icon={<ListChecks className="w-4 h-4" />} title="No plans found" />
-          ) : (
-            plans.map((p) => (
-              <button
-                key={p.id}
-                type="button"
-                onClick={() => setSelectedId(p.id)}
-                className={cn(
-                  'w-full text-left p-2.5 rounded-xl border transition-colors cursor-pointer space-y-1',
-                  selected?.id === p.id ? 'bg-muted border-border' : 'bg-card/50 border-transparent hover-surface'
-                )}
-              >
-                <div className="flex items-center justify-between gap-2">
-                  <span className="text-xs font-medium text-foreground truncate">
-                    {p.title || p.name || p.id}
-                  </span>
-                  {p.status && <Badge variant="outline">{p.status}</Badge>}
-                </div>
-                <div className="text-[10.5px] text-muted-foreground">
-                  {Array.isArray(p.items) ? `${p.items.length} tasks` : p.id}
-                </div>
-              </button>
-            ))
-          )}
-        </div>
-
-        <div className="flex-1 min-w-0 overflow-y-auto orca-scroll p-4">
-          {!selected ? (
-            <EmptyState icon={<ListChecks className="w-5 h-5" />} title="Select a plan" />
-          ) : viewMode === 'board' ? (
-            <div className="grid grid-cols-1 lg:grid-cols-3 gap-3">
-              {statuses.map((st) => {
-                const col = items.filter((i) => (st === 'todo' ? i.status !== 'in_progress' && i.status !== 'done' : i.status === st));
+      {!cwd ? (
+        <EmptyState
+          icon={<ListTodo className="w-7 h-7" />}
+          title="No active worktree selected"
+          description="Select a workspace from the sidebar to view and execute project plans."
+        />
+      ) : (
+        <div className="flex-1 min-h-0 grid grid-cols-1 lg:grid-cols-[300px_1fr] divide-y lg:divide-y-0 lg:divide-x divide-border overflow-hidden">
+          {/* Left: Plan List */}
+          <div className="overflow-y-auto orca-scroll p-3 space-y-2 bg-sidebar/20">
+            {loading && plans.length === 0 ? (
+              <LoadingState compact label="Loading plans…" />
+            ) : plans.length === 0 ? (
+              <EmptyState
+                compact
+                icon={<ListTodo className="w-5 h-5" />}
+                title="No plans yet"
+                description="Create plans via orca-util or your AI agent to track work items here."
+              />
+            ) : (
+              plans.map((p) => {
+                const active = p.id === selectedId;
                 return (
-                  <div key={st} className="rounded-xl border border-border bg-surface/50 p-2.5 space-y-2">
-                    <div className="flex items-center justify-between px-1">
-                      <span className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
-                        {st.replace('_', ' ')}
+                  <button
+                    key={p.id}
+                    type="button"
+                    onClick={() => handleSelectPlan(p.id)}
+                    className={cn(
+                      'w-full text-left rounded-xl border p-3.5 transition-colors space-y-1.5',
+                      active
+                        ? 'bg-card border-ring/50 shadow-sm'
+                        : 'bg-card/50 border-border hover:bg-card',
+                    )}
+                  >
+                    <div className="flex items-start justify-between gap-2">
+                      <span className="text-xs font-semibold text-foreground line-clamp-2">
+                        {p.title}
                       </span>
-                      <Badge variant="outline">{col.length}</Badge>
+                      {p.status && <Badge variant="neutral">{p.status}</Badge>}
                     </div>
-                    <div className="space-y-1.5">
-                      {col.map((item) => (
-                        <div key={item.id} className="rounded-lg border border-border bg-card p-2.5 space-y-2 text-xs">
-                          <div className="font-medium text-foreground">{item.title}</div>
-                          <div className="flex items-center justify-between gap-1">
-                            <Button size="xs" variant="ghost" onClick={() => void handleCycleStatus(item)}>
-                              Advance
-                            </Button>
-                            <Button
-                              size="xs"
-                              variant="secondary"
-                              icon={<Play className="w-3 h-3" />}
-                              onClick={() => {
-                                setActiveView('workbench');
-                                openTab({
-                                  kind: 'agent-session',
-                                  title: item.title.slice(0, 20),
-                                  worktreeId: activeWorktreeId ?? undefined,
-                                  cwd: activeWorktreePath ?? undefined,
-                                });
-                              }}
-                            >
-                              Run
-                            </Button>
+                    {p.summary && (
+                      <p className="text-[11px] text-muted-foreground line-clamp-2">{p.summary}</p>
+                    )}
+                  </button>
+                );
+              })
+            )}
+          </div>
+
+          {/* Right: Plan Detail & Work Items */}
+          <div className="flex-1 min-h-0 overflow-y-auto orca-scroll p-5 space-y-5">
+            {!detail ? (
+              <EmptyState
+                icon={<ListTodo className="w-6 h-6" />}
+                title="Select a plan"
+                description="Choose a plan on the left to inspect its tasks and progress."
+              />
+            ) : (
+              <>
+                <div className="bg-card border border-border rounded-xl p-5 space-y-3">
+                  <div className="flex items-start justify-between gap-3">
+                    <div>
+                      <h2 className="text-base font-semibold text-foreground">{detail.title}</h2>
+                      {detail.summary && (
+                        <p className="text-xs text-muted-foreground mt-1">{detail.summary}</p>
+                      )}
+                    </div>
+                    <Badge variant={pct === 100 ? 'success' : 'neutral'} className="tabular-nums">
+                      {doneCount}/{tasks.length} · {pct}%
+                    </Badge>
+                  </div>
+                  <div className="h-2 rounded-full bg-muted overflow-hidden">
+                    <div
+                      className="h-full bg-success transition-all duration-300"
+                      style={{ width: `${pct}%` }}
+                    />
+                  </div>
+                </div>
+
+                {/* Add work item */}
+                <div className="flex items-center gap-2 bg-card border border-border rounded-xl p-2.5">
+                  <input
+                    value={newTaskTitle}
+                    onChange={(e) => setNewTaskTitle(e.target.value)}
+                    onKeyDown={(e) => e.key === 'Enter' && void handleAddTask()}
+                    placeholder="Add a work item…"
+                    className="flex-1 bg-transparent text-xs text-foreground placeholder:text-muted-foreground px-2 focus:outline-none"
+                  />
+                  <Button size="sm" variant="primary" disabled={busy || !newTaskTitle.trim()} onClick={() => void handleAddTask()}>
+                    <Plus className="w-3.5 h-3.5" />
+                    Add
+                  </Button>
+                </div>
+
+                {viewMode === 'board' ? (
+                  <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-3">
+                    {COLUMNS.map((col) => {
+                      const colTasks = tasks.filter((t) => t.status === col.key);
+                      return (
+                        <div key={col.key} className="bg-card/60 border border-border rounded-xl p-3 space-y-2.5">
+                          <div className="flex items-center justify-between">
+                            <span className="text-xs font-semibold text-foreground">{col.label}</span>
+                            <Badge variant={col.badge} className="tabular-nums">{colTasks.length}</Badge>
+                          </div>
+                          <div className="space-y-2">
+                            {colTasks.map((t) => (
+                              <button
+                                key={t.id}
+                                type="button"
+                                disabled={busy}
+                                onClick={() => void handleCycleTask(t)}
+                                className="w-full text-left bg-card border border-border rounded-lg p-3 hover:border-ring/50 transition-colors space-y-1"
+                              >
+                                <div className="text-xs font-medium text-foreground">{t.title}</div>
+                                {t.phase && (
+                                  <div className="text-[10px] text-muted-foreground">{t.phase}</div>
+                                )}
+                              </button>
+                            ))}
                           </div>
                         </div>
-                      ))}
-                    </div>
+                      );
+                    })}
                   </div>
-                );
-              })}
-            </div>
-          ) : (
-            <div className="max-w-3xl space-y-2">
-              <div className="flex items-center justify-between gap-2 pb-2 border-b border-border">
-                <h2 className="text-sm font-semibold text-foreground">
-                  {selected.title || selected.name || selected.id}
-                </h2>
-                <Button
-                  size="xs"
-                  variant="ghost"
-                  icon={<Share className="w-3.5 h-3.5" />}
-                  onClick={() => void forkApi.plans.call({ op: 'export.linear', planId: selected.id }).catch(() => {})}
-                >
-                  Linear Export
-                </Button>
-              </div>
-              {items.length === 0 ? (
-                <EmptyState compact title="No tasks in this plan" />
-              ) : (
-                (viewMode === 'focus' ? items.filter((i) => i.status !== 'done').slice(0, 5) : items).map((item) => (
-                  <div
-                    key={item.id}
-                    className="flex items-center justify-between gap-2 px-3 py-2.5 rounded-xl border border-border bg-card text-xs"
-                  >
-                    <button
-                      type="button"
-                      onClick={() => void handleCycleStatus(item)}
-                      className="flex items-center gap-2.5 text-left min-w-0 flex-1 cursor-pointer"
-                    >
-                      <Badge
-                        variant={
-                          item.status === 'done'
-                            ? 'success'
-                            : item.status === 'in_progress'
-                            ? 'warning'
-                            : 'neutral'
-                        }
+                ) : (
+                  <div className="space-y-2">
+                    {(viewMode === 'focus'
+                      ? tasks.filter((t) => t.status !== 'done')
+                      : tasks
+                    ).map((task) => (
+                      <div
+                        key={task.id}
+                        className="bg-card border border-border rounded-xl px-4 py-3 flex items-center justify-between gap-3"
                       >
-                        {item.status}
-                      </Badge>
-                      <span className={cn('truncate', item.status === 'done' && 'line-through text-muted-foreground')}>
-                        {item.title}
-                      </span>
-                    </button>
-                    <Button
-                      size="xs"
-                      variant="secondary"
-                      icon={<Play className="w-3 h-3" />}
-                      onClick={() => {
-                        setActiveView('workbench');
-                        openTab({
-                          kind: 'agent-session',
-                          title: item.title.slice(0, 20),
-                          worktreeId: activeWorktreeId ?? undefined,
-                          cwd: activeWorktreePath ?? undefined,
-                        });
-                      }}
-                    >
-                      Run
-                    </Button>
+                        <button
+                          type="button"
+                          disabled={busy}
+                          onClick={() => void handleCycleTask(task)}
+                          className="flex items-center gap-3 min-w-0 text-left flex-1"
+                        >
+                          {statusIcon(task.status)}
+                          <div className="min-w-0">
+                            <div
+                              className={cn(
+                                'text-xs font-medium',
+                                task.status === 'done'
+                                  ? 'line-through text-muted-foreground'
+                                  : 'text-foreground',
+                              )}
+                            >
+                              {task.title}
+                            </div>
+                            {task.description && (
+                              <div className="text-[11px] text-muted-foreground truncate mt-0.5">
+                                {task.description}
+                              </div>
+                            )}
+                          </div>
+                        </button>
+                        <Badge
+                          variant={
+                            task.status === 'done'
+                              ? 'success'
+                              : task.status === 'in-progress'
+                                ? 'warning'
+                                : task.status === 'blocked'
+                                  ? 'danger'
+                                  : 'neutral'
+                          }
+                        >
+                          {task.status}
+                        </Badge>
+                      </div>
+                    ))}
                   </div>
-                ))
-              )}
-            </div>
-          )}
+                )}
+              </>
+            )}
+          </div>
         </div>
-      </div>
-
-      <Modal
-        open={addOpen}
-        onClose={() => setAddOpen(false)}
-        title="Add Plan Task"
-        footer={
-          <>
-            <Button variant="ghost" onClick={() => setAddOpen(false)}>Cancel</Button>
-            <Button variant="primary" onClick={(e) => void handleAddItem(e)}>Add</Button>
-          </>
-        }
-      >
-        <form onSubmit={(e) => void handleAddItem(e)}>
-          <input
-            value={newTaskTitle}
-            onChange={(e) => setNewTaskTitle(e.target.value)}
-            placeholder="Describe the work item…"
-            className="w-full h-9 px-3 rounded-lg bg-surface border border-border text-xs text-foreground"
-          />
-        </form>
-      </Modal>
+      )}
     </PageFrame>
   );
 }

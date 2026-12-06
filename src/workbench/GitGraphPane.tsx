@@ -1,7 +1,7 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { GitBranch, GitCommitHorizontal, RefreshCw, X } from 'lucide-react';
 import type { PaneTab } from '@/state';
-import { gitApi, type GitCommitSummary, type GitDiffFile } from '@/rpc';
+import { gitApi, type GitCommitEntry, type GitDiffFile } from '@/rpc';
 import { nativeBridge } from '@/native/bridge';
 import { DiffViewer } from '@/components/DiffViewer';
 import {
@@ -13,17 +13,50 @@ import {
   cn,
 } from '@/components/ui';
 
-const LANE_COLORS = ['#ffb000', '#dc267f', '#ce9178', '#40b0a6', '#b66dff'];
+const LANE_COLORS = ['#60a5fa', '#4ade80', '#fbbf24', '#c084fc', '#f472b6', '#22d3ee'];
 
 interface CommitRowLayout {
-  commit: GitCommitSummary;
+  commit: GitCommitEntry;
   lane: number;
   color: string;
   activeLanes: number;
   parentLanes: number[];
 }
 
-function computeGraphLayout(commits: GitCommitSummary[]): CommitRowLayout[] {
+interface ChangedFileEntry {
+  path: string;
+  status?: string;
+}
+
+function extractCommitFiles(res: unknown): ChangedFileEntry[] {
+  const list = Array.isArray(res)
+    ? res
+    : Array.isArray((res as { files?: unknown[] })?.files)
+      ? (res as { files: unknown[] }).files
+      : Array.isArray((res as { entries?: unknown[] })?.entries)
+        ? (res as { entries: unknown[] }).entries
+        : Array.isArray((res as { changedFiles?: unknown[] })?.changedFiles)
+          ? (res as { changedFiles: unknown[] }).changedFiles
+          : [];
+
+  return list
+    .map((item) => {
+      if (typeof item === 'string') return { path: item };
+      if (item && typeof item === 'object') {
+        const obj = item as Record<string, unknown>;
+        const path = String(obj.path ?? obj.filePath ?? obj.newPath ?? '');
+        if (!path) return null;
+        return {
+          path,
+          status: typeof obj.status === 'string' ? obj.status : undefined,
+        };
+      }
+      return null;
+    })
+    .filter((f): f is ChangedFileEntry => Boolean(f));
+}
+
+function computeGraphLayout(commits: GitCommitEntry[]): CommitRowLayout[] {
   const activeHashes: Array<string | null> = [];
   const rows: CommitRowLayout[] = [];
 
@@ -63,7 +96,6 @@ function computeGraphLayout(commits: GitCommitSummary[]): CommitRowLayout[] {
       }
     }
 
-    // Trim trailing nulls
     while (activeHashes.length > 0 && activeHashes[activeHashes.length - 1] === null) {
       activeHashes.pop();
     }
@@ -100,53 +132,91 @@ export interface GitGraphPaneProps {
 }
 
 export function GitGraphPane({ tab }: GitGraphPaneProps) {
-  const cwd = tab.cwd;
-  const [commits, setCommits] = useState<GitCommitSummary[]>([]);
+  const worktree = tab.cwd || (tab.worktreeId ? `id:${tab.worktreeId}` : undefined);
+  const [commits, setCommits] = useState<GitCommitEntry[]>([]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  const [selected, setSelected] = useState<GitCommitSummary | null>(null);
-  const [commitDiffs, setCommitDiffs] = useState<GitDiffFile[]>([]);
+  const [selected, setSelected] = useState<GitCommitEntry | null>(null);
+  const [changedFiles, setChangedFiles] = useState<ChangedFileEntry[]>([]);
+  const [activeFilePath, setActiveFilePath] = useState<string | null>(null);
+  const [activeDiff, setActiveDiff] = useState<GitDiffFile | null>(null);
+  const [compareLoading, setCompareLoading] = useState(false);
   const [diffLoading, setDiffLoading] = useState(false);
-  const [activeDiffIdx, setActiveDiffIdx] = useState(0);
+  const diffCacheRef = useRef<Map<string, GitDiffFile>>(new Map());
 
   const loadHistory = useCallback(async () => {
-    if (!cwd) return;
+    if (!worktree) return;
     setLoading(true);
     setError(null);
     try {
-      const res = await gitApi.history({ cwd, limit: 80 });
+      const res = await gitApi.history(worktree, 80, 0);
       setCommits(Array.isArray(res) ? res : []);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to load git history');
     } finally {
       setLoading(false);
     }
-  }, [cwd]);
+  }, [worktree]);
 
   useEffect(() => {
     void loadHistory();
   }, [loadHistory]);
 
-  const handleSelectCommit = async (commit: GitCommitSummary) => {
-    if (!cwd) return;
+  const loadFileDiff = useCallback(
+    async (commit: GitCommitEntry, filePath: string) => {
+      if (!worktree) return;
+      const cacheKey = `${commit.hash}:${filePath}`;
+      const cached = diffCacheRef.current.get(cacheKey);
+      if (cached) {
+        setActiveDiff(cached);
+        return;
+      }
+      setDiffLoading(true);
+      try {
+        const diff = await gitApi.commitDiff(
+          worktree,
+          filePath,
+          commit.hash,
+          commit.parents[0]
+        );
+        diffCacheRef.current.set(cacheKey, diff);
+        setActiveDiff(diff);
+      } catch {
+        setActiveDiff({ path: filePath, patch: '' });
+      } finally {
+        setDiffLoading(false);
+      }
+    },
+    [worktree]
+  );
+
+  const handleSelectCommit = async (commit: GitCommitEntry) => {
+    if (!worktree) return;
     nativeBridge.haptic('light');
     setSelected(commit);
-    setActiveDiffIdx(0);
-    setDiffLoading(true);
+    setChangedFiles([]);
+    setActiveFilePath(null);
+    setActiveDiff(null);
+    setCompareLoading(true);
     try {
-      const res = await gitApi.commitDiff(cwd, commit.hash);
-      setCommitDiffs(Array.isArray(res) ? res : []);
+      const compareRes = await gitApi.commitCompare(worktree, commit.hash);
+      const files = extractCommitFiles(compareRes);
+      setChangedFiles(files);
+      if (files[0]) {
+        setActiveFilePath(files[0].path);
+        void loadFileDiff(commit, files[0].path);
+      }
     } catch {
-      setCommitDiffs([]);
+      setChangedFiles([]);
     } finally {
-      setDiffLoading(false);
+      setCompareLoading(false);
     }
   };
 
   const rows = useMemo(() => computeGraphLayout(commits), [commits]);
 
-  if (!cwd) {
+  if (!worktree) {
     return (
       <div className="h-full flex items-center justify-center bg-editor-surface">
         <EmptyState
@@ -161,31 +231,44 @@ export function GitGraphPane({ tab }: GitGraphPaneProps) {
   return (
     <div className="flex flex-col h-full w-full min-h-0 bg-editor-surface overflow-hidden">
       {/* Header */}
-      <div className="flex items-center justify-between px-3 h-9 border-b border-border bg-sidebar/70 shrink-0">
+      <div className="flex items-center justify-between px-3 h-9 border-b border-border bg-sidebar/80 shrink-0">
         <div className="flex items-center gap-2 min-w-0">
           <GitCommitHorizontal className="w-3.5 h-3.5 text-muted-foreground shrink-0" />
-          <span className="text-xs font-semibold text-foreground">Git Commit Graph</span>
-          <span className="text-[11px] text-muted-foreground">({commits.length})</span>
+          <span className="text-xs font-semibold tracking-tight text-foreground">
+            Git Commit Graph
+          </span>
+          <span className="text-[11px] text-muted-foreground orca-tabular">
+            ({commits.length})
+          </span>
         </div>
-        <IconButton label="Refresh history" size="xs" onClick={() => void loadHistory()}>
+        <IconButton
+          label="Refresh history"
+          size="xs"
+          onClick={() => void loadHistory()}
+        >
           <RefreshCw className={cn('w-3.5 h-3.5', loading && 'animate-spin')} />
         </IconButton>
       </div>
 
       {error && (
-        <div className="p-2 shrink-0">
+        <div className="p-2.5 shrink-0">
           <ErrorBanner message={error} onRetry={() => void loadHistory()} />
         </div>
       )}
 
       {/* Commit List */}
-      <div className={cn('flex-1 min-h-0 overflow-y-auto orca-scroll', selected && 'border-b border-border')}>
+      <div
+        className={cn(
+          'flex-1 min-h-0 overflow-y-auto orca-scroll overscroll-contain',
+          selected && 'border-b border-border'
+        )}
+      >
         {loading && commits.length === 0 ? (
           <LoadingState label="Loading commit history…" />
         ) : rows.length === 0 ? (
           <EmptyState compact title="No commits found" />
         ) : (
-          <div className="divide-y divide-border/40">
+          <div className="divide-y divide-border/50">
             {rows.map((row) => {
               const { commit, lane, color, activeLanes, parentLanes } = row;
               const isSelected = selected?.hash === commit.hash;
@@ -198,8 +281,8 @@ export function GitGraphPane({ tab }: GitGraphPaneProps) {
                   type="button"
                   onClick={() => void handleSelectCommit(commit)}
                   className={cn(
-                    'w-full flex items-center gap-2.5 px-2.5 h-10 text-left cursor-pointer transition-colors',
-                    isSelected ? 'bg-muted text-foreground' : 'hover-surface'
+                    'w-full flex items-center gap-2.5 px-3 h-10 text-left cursor-pointer transition-colors',
+                    isSelected ? 'bg-surface text-foreground' : 'hover-surface'
                   )}
                 >
                   {/* SVG Lane Graph */}
@@ -209,7 +292,6 @@ export function GitGraphPane({ tab }: GitGraphPaneProps) {
                     className="shrink-0 overflow-visible"
                     aria-hidden="true"
                   >
-                    {/* Vertical pass-through lines */}
                     {Array.from({ length: activeLanes }).map((_, i) => (
                       <line
                         key={i}
@@ -218,11 +300,10 @@ export function GitGraphPane({ tab }: GitGraphPaneProps) {
                         x2={10 + i * 14}
                         y2={40}
                         stroke={LANE_COLORS[i % LANE_COLORS.length]}
-                        strokeOpacity={0.32}
+                        strokeOpacity={0.34}
                         strokeWidth={1.5}
                       />
                     ))}
-                    {/* Merge / parent connectors */}
                     {parentLanes.map((pLane, idx) => {
                       if (pLane === lane) return null;
                       const px = 10 + pLane * 14;
@@ -236,7 +317,6 @@ export function GitGraphPane({ tab }: GitGraphPaneProps) {
                         />
                       );
                     })}
-                    {/* Commit Node */}
                     <circle
                       cx={cx}
                       cy={20}
@@ -250,23 +330,29 @@ export function GitGraphPane({ tab }: GitGraphPaneProps) {
                   {/* Subject & Ref Pills */}
                   <div className="flex-1 min-w-0 flex items-center gap-1.5">
                     {commit.refs?.slice(0, 2).map((ref) => (
-                      <Badge key={ref} variant="unread" className="font-mono text-[10px] shrink-0">
+                      <Badge
+                        key={ref}
+                        variant="unread"
+                        className="font-mono text-[10px] shrink-0"
+                      >
                         <GitBranch className="w-2.5 h-2.5" />
                         <span>{ref}</span>
                       </Badge>
                     ))}
                     <span className="text-xs font-medium text-foreground truncate">
-                      {commit.subject}
+                      {commit.subject || commit.message}
                     </span>
                   </div>
 
                   {/* Metadata */}
                   <div className="flex items-center gap-2.5 shrink-0 text-[11px] text-muted-foreground">
-                    <span className="hidden md:inline truncate max-w-[110px]">{commit.author}</span>
-                    <span className="font-mono text-[10.5px]">
+                    <span className="hidden md:inline truncate max-w-[110px]">
+                      {commit.author}
+                    </span>
+                    <span className="font-mono text-[10.5px] orca-tabular">
                       {commit.shortHash || commit.hash.slice(0, 7)}
                     </span>
-                    <span className="w-14 text-right hidden sm:inline">
+                    <span className="w-14 text-right hidden sm:inline orca-tabular">
                       {formatRelativeDate(commit.date)}
                     </span>
                   </div>
@@ -279,51 +365,71 @@ export function GitGraphPane({ tab }: GitGraphPaneProps) {
 
       {/* Commit Detail Inspector */}
       {selected && (
-        <div className="h-[46%] min-h-[180px] flex flex-col bg-card shrink-0 overflow-hidden">
+        <div className="h-[46%] min-h-[190px] flex flex-col bg-card shrink-0 overflow-hidden">
           <div className="flex items-center justify-between gap-2 px-3 h-9 border-b border-border bg-sidebar shrink-0">
             <div className="flex items-center gap-2 min-w-0">
               <Badge variant="outline" className="font-mono text-[10.5px]">
                 {selected.shortHash || selected.hash.slice(0, 7)}
               </Badge>
-              <span className="text-xs font-medium text-foreground truncate">{selected.subject}</span>
+              <span className="text-xs font-medium text-foreground truncate">
+                {selected.subject || selected.message}
+              </span>
               <span className="text-[11px] text-muted-foreground hidden sm:inline shrink-0">
                 by {selected.author}
               </span>
             </div>
-            <IconButton label="Close commit detail" size="xs" onClick={() => setSelected(null)}>
+            <IconButton
+              label="Close commit detail"
+              size="xs"
+              onClick={() => setSelected(null)}
+            >
               <X className="w-3.5 h-3.5" />
             </IconButton>
           </div>
 
-          {diffLoading ? (
-            <LoadingState compact label="Loading commit diff…" />
-          ) : commitDiffs.length === 0 ? (
-            <EmptyState compact title="No file diffs for this commit" />
+          {compareLoading ? (
+            <LoadingState compact label="Inspecting commit changes…" />
+          ) : changedFiles.length === 0 ? (
+            <EmptyState compact title="No changed files for this commit" />
           ) : (
             <div className="flex-1 min-h-0 flex overflow-hidden">
-              {/* Changed files list */}
-              <div className="w-48 sm:w-56 border-r border-border overflow-y-auto orca-scroll p-1.5 space-y-0.5 shrink-0 bg-sidebar/50">
-                {commitDiffs.map((f, idx) => (
-                  <button
-                    key={f.path}
-                    type="button"
-                    onClick={() => setActiveDiffIdx(idx)}
-                    className={cn(
-                      'w-full text-left px-2 py-1.5 rounded-md font-mono text-[11px] truncate cursor-pointer transition-colors',
-                      idx === activeDiffIdx
-                        ? 'bg-muted text-foreground font-medium'
-                        : 'text-muted-foreground hover-surface'
-                    )}
-                  >
-                    {f.path}
-                  </button>
-                ))}
+              <div className="w-48 sm:w-60 border-r border-border overflow-y-auto orca-scroll overscroll-contain p-1.5 space-y-0.5 shrink-0 bg-sidebar/50">
+                {changedFiles.map((f) => {
+                  const isActive = f.path === activeFilePath;
+                  return (
+                    <button
+                      key={f.path}
+                      type="button"
+                      onClick={() => {
+                        setActiveFilePath(f.path);
+                        void loadFileDiff(selected, f.path);
+                      }}
+                      className={cn(
+                        'w-full text-left px-2.5 py-1.5 rounded-[8px] font-mono text-[11px] flex items-center gap-1.5 cursor-pointer transition-colors',
+                        isActive
+                          ? 'bg-card text-foreground border border-border [box-shadow:var(--shadow-card)] font-medium'
+                          : 'text-muted-foreground border border-transparent hover-surface'
+                      )}
+                    >
+                      {f.status && (
+                        <span className="text-[10px] font-semibold text-warning shrink-0">
+                          {f.status}
+                        </span>
+                      )}
+                      <span className="truncate">{f.path}</span>
+                    </button>
+                  );
+                })}
               </div>
               <div className="flex-1 min-w-0 overflow-hidden">
-                <DiffViewer
-                  diff={commitDiffs[activeDiffIdx]?.patch ?? ''}
-                  filePath={commitDiffs[activeDiffIdx]?.path}
-                />
+                {diffLoading ? (
+                  <LoadingState compact label="Loading file diff…" />
+                ) : (
+                  <DiffViewer
+                    diff={activeDiff?.patch ?? ''}
+                    filePath={activeFilePath ?? undefined}
+                  />
+                )}
               </div>
             </div>
           )}

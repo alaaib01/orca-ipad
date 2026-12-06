@@ -1,172 +1,189 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { Bot, Copy, Sparkles, Wand2 } from 'lucide-react';
-import { useUiStore, useWorkbenchStore, useWorkspaceStore } from '@/state';
+import { Copy, History, Send, Sparkles, Wand2 } from 'lucide-react';
 import { forkApi } from '@/rpc';
-import { nativeBridge } from '@/native/bridge';
+import { useConnectionStore, useUiStore, useWorkbenchStore, useWorkspaceStore } from '@/state';
+import { Badge, Button, EmptyState, LoadingState, cn } from '@/components/ui';
 import { MarkdownView } from '@/components/MarkdownView';
-import { Button, EmptyState, LoadingState, SegmentedControl } from '@/components/ui';
-import { PageFrame, extractList } from '../PageShell';
+import { PageFrame } from '../PageShell';
+
+interface PromptRevision {
+  revisionId: string;
+  promptText: string;
+  targetModel?: string;
+  createdAt?: string;
+}
 
 export function PromptRefinerPage() {
-  const setActiveView = useUiStore((s) => s.setActiveView);
-  const openTab = useWorkbenchStore((s) => s.openTab);
+  const connStatus = useConnectionStore((s) => s.status);
+  const cwd = useWorkspaceStore((s) => s.activeWorktreePath);
   const activeWorktreeId = useWorkspaceStore((s) => s.activeWorktreeId);
-  const activeWorktreePath = useWorkspaceStore((s) => s.activeWorktreePath);
+  const openTab = useWorkbenchStore((s) => s.openTab);
+  const setActiveView = useUiStore((s) => s.setActiveView);
 
-  const [tab, setTab] = useState<'refine' | 'history'>('refine');
-  const [draft, setDraft] = useState('');
-  const [context, setContext] = useState('');
-  const [refined, setRefined] = useState('');
-  const [questions, setQuestions] = useState<string[]>([]);
-  const [history, setHistory] = useState<Array<Record<string, unknown>>>([]);
+  const [roughPrompt, setRoughPrompt] = useState('');
+  const [targetModel, setTargetModel] = useState('claude-sonnet-5-5');
+  const [refinedOutput, setRefinedOutput] = useState('');
+  const [assumptions, setAssumptions] = useState<string[]>([]);
+  const [history, setHistory] = useState<PromptRevision[]>([]);
   const [loading, setLoading] = useState(false);
+  const [refining, setRefining] = useState(false);
+  const [copied, setCopied] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  const loadHistory = useCallback(async () => {
-    try {
-      const res = await forkApi.promptRefiner.call({ op: 'history' });
-      setHistory(extractList<Record<string, unknown>>(res, ['history', 'items']));
-    } catch {
-      // Optional history
-    }
-  }, []);
-
-  useEffect(() => {
-    if (tab === 'history') void loadHistory();
-  }, [tab, loadHistory]);
-
-  const handleRefine = async () => {
-    if (!draft.trim()) return;
+  const load = useCallback(async () => {
+    if (connStatus !== 'connected' || !cwd) return;
     setLoading(true);
     setError(null);
-    nativeBridge.haptic('medium');
     try {
-      const res = (await forkApi.promptRefiner.call({
-        op: 'refine',
-        prompt: draft.trim(),
-        context: context.trim() || undefined,
-        cwd: activeWorktreePath ?? undefined,
-      })) as Record<string, unknown>;
-      setRefined(String(res?.refinedPrompt ?? res?.refined ?? res?.output ?? JSON.stringify(res, null, 2)));
-      setQuestions(Array.isArray(res?.questions) ? (res.questions as string[]) : []);
+      const res = (await forkApi.promptRefiner.history(cwd)) as
+        | PromptRevision[]
+        | { revisions?: PromptRevision[]; history?: PromptRevision[]; items?: PromptRevision[] };
+      const list = Array.isArray(res)
+        ? res
+        : Array.isArray(res?.revisions)
+          ? res.revisions
+          : Array.isArray(res?.history)
+            ? res.history
+            : Array.isArray(res?.items)
+              ? res.items
+              : [];
+      setHistory(list);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to load prompt history');
+    } finally {
+      setLoading(false);
+    }
+  }, [connStatus, cwd]);
+
+  useEffect(() => {
+    void load();
+  }, [load]);
+
+  const handleRefine = async () => {
+    if (!cwd || !roughPrompt.trim()) return;
+    setRefining(true);
+    setError(null);
+    try {
+      const res = (await forkApi.promptRefiner.refine({
+        cwd,
+        roughPrompt: roughPrompt.trim(),
+        targetModel,
+        answered: [],
+        agent: 'claude',
+        model: targetModel,
+      })) as { prompt?: string; refinedPrompt?: string; assumptions?: string[] };
+      setRefinedOutput(res?.prompt ?? res?.refinedPrompt ?? '');
+      setAssumptions(Array.isArray(res?.assumptions) ? res.assumptions : []);
+      await load();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Prompt refinement failed');
     } finally {
-      setLoading(false);
+      setRefining(false);
+    }
+  };
+
+  const handleSendToAgent = () => {
+    const prompt = refinedOutput.trim() || roughPrompt.trim();
+    if (!prompt) return;
+    openTab({
+      kind: 'agent-session',
+      title: 'Refined Prompt',
+      worktreeId: activeWorktreeId ?? undefined,
+      cwd: cwd ?? undefined,
+      agentId: 'claude',
+      metadata: { initialPrompt: prompt },
+    });
+    setActiveView('workbench');
+  };
+
+  const handleCopy = async () => {
+    if (!refinedOutput) return;
+    try {
+      await navigator.clipboard.writeText(refinedOutput);
+      setCopied(true);
+      setTimeout(() => setCopied(false), 1800);
+    } catch {
+      // ignore
     }
   };
 
   return (
     <PageFrame
       title="Prompt Refiner"
-      subtitle="Sharpen engineering prompts with clarifying questions & context"
-      icon={<Wand2 className="w-4 h-4 text-ai-action" />}
-      loading={loading}
+      subtitle={cwd || 'Turn rough ideas into crisp, repo-grounded engineering prompts'}
+      icon={<Wand2 className="w-4 h-4" />}
+      loading={loading || refining}
       error={error}
+      onRefresh={() => void load()}
       onClearError={() => setError(null)}
-      toolbar={
-        <SegmentedControl
-          value={tab}
-          onChange={setTab}
-          options={[
-            { value: 'refine', label: 'Refiner' },
-            { value: 'history', label: 'History', badge: history.length || undefined },
-          ]}
-        />
-      }
     >
-      {tab === 'refine' ? (
-        <div className="h-full grid grid-cols-1 lg:grid-cols-2 divide-y lg:divide-y-0 lg:divide-x divide-border overflow-hidden">
-          {/* Left: Draft & Context */}
-          <div className="flex flex-col p-4 gap-3 overflow-y-auto orca-scroll">
-            <div className="space-y-1.5 flex-1 flex flex-col">
-              <label className="text-xs font-semibold text-foreground">Draft Prompt</label>
+      {!cwd ? (
+        <EmptyState
+          icon={<Wand2 className="w-7 h-7" />}
+          title="No active worktree selected"
+          description="Select a workspace from the sidebar so the refiner can ground prompts in your codebase."
+        />
+      ) : (
+        <div className="flex-1 min-h-0 grid grid-cols-1 lg:grid-cols-[1fr_320px] divide-y lg:divide-y-0 lg:divide-x divide-border overflow-hidden">
+          {/* Left: Composer + Refined Output */}
+          <div className="flex-1 min-h-0 overflow-y-auto orca-scroll p-5 space-y-5">
+            <div className="bg-card border border-border rounded-xl p-5 space-y-3">
+              <div className="flex items-center justify-between gap-3">
+                <label className="text-xs font-semibold text-foreground">Rough Prompt</label>
+                <select
+                  value={targetModel}
+                  onChange={(e) => setTargetModel(e.target.value)}
+                  className="rounded-lg bg-input border border-border px-2.5 py-1.5 text-xs text-foreground focus:outline-none"
+                >
+                  <option value="claude-sonnet-5-5">claude-sonnet-5-5</option>
+                  <option value="gpt-5.4">gpt-5.4</option>
+                  <option value="gemini-2.5-pro">gemini-2.5-pro</option>
+                </select>
+              </div>
               <textarea
-                value={draft}
-                onChange={(e) => setDraft(e.target.value)}
-                placeholder="Describe the engineering task, bug, or architecture change…"
-                className="flex-1 min-h-[160px] p-3 rounded-xl bg-card border border-border text-xs text-foreground placeholder:text-muted-foreground focus:outline-none focus:ring-1 focus:ring-ring resize-none"
+                rows={5}
+                value={roughPrompt}
+                onChange={(e) => setRoughPrompt(e.target.value)}
+                placeholder="Describe what you want to build or fix…"
+                className="w-full rounded-xl bg-input border border-border p-3 text-sm text-foreground placeholder:text-muted-foreground focus:outline-none focus:ring-1 focus:ring-ring resize-y"
               />
+              <div className="flex items-center justify-end gap-2">
+                <Button
+                  size="sm"
+                  variant="primary"
+                  disabled={refining || !roughPrompt.trim()}
+                  onClick={() => void handleRefine()}
+                >
+                  <Sparkles className="w-3.5 h-3.5" />
+                  {refining ? 'Refining…' : 'Refine Prompt'}
+                </Button>
+              </div>
             </div>
 
-            <div className="space-y-1.5">
-              <label className="text-xs font-medium text-muted-foreground">Extra Context (optional)</label>
-              <textarea
-                rows={3}
-                value={context}
-                onChange={(e) => setContext(e.target.value)}
-                placeholder="Constraints, files, acceptance criteria…"
-                className="w-full p-2.5 rounded-xl bg-card border border-border text-xs text-foreground placeholder:text-muted-foreground focus:outline-none resize-none"
-              />
-            </div>
-
-            <Button
-              size="touch"
-              variant="primary"
-              loading={loading}
-              disabled={!draft.trim()}
-              icon={<Sparkles className="w-4 h-4" />}
-              onClick={() => void handleRefine()}
-            >
-              Refine Prompt
-            </Button>
-          </div>
-
-          {/* Right: Refined Output + Grilling Questions */}
-          <div className="flex flex-col p-4 gap-3 overflow-y-auto orca-scroll bg-card/30">
-            <div className="flex items-center justify-between gap-2">
-              <span className="text-xs font-semibold text-foreground">Refined Output</span>
-              {refined && (
-                <div className="flex items-center gap-1.5">
-                  <Button
-                    size="xs"
-                    variant="secondary"
-                    icon={<Copy className="w-3.5 h-3.5" />}
-                    onClick={() => void navigator.clipboard?.writeText(refined)}
-                  >
-                    Copy
-                  </Button>
-                  <Button
-                    size="xs"
-                    variant="primary"
-                    icon={<Bot className="w-3.5 h-3.5" />}
-                    onClick={() => {
-                      void navigator.clipboard?.writeText(refined);
-                      setActiveView('workbench');
-                      openTab({
-                        kind: 'agent-session',
-                        title: 'Refined Prompt · Agent',
-                        worktreeId: activeWorktreeId ?? undefined,
-                        cwd: activeWorktreePath ?? undefined,
-                      });
-                    }}
-                  >
-                    Send to Agent
-                  </Button>
+            {refinedOutput && (
+              <div className="bg-card border border-border rounded-xl p-5 space-y-4">
+                <div className="flex items-center justify-between gap-2 border-b border-border pb-3">
+                  <span className="text-xs font-semibold text-foreground">Refined Prompt</span>
+                  <div className="flex items-center gap-1.5">
+                    <Button size="xs" variant="outline" onClick={() => void handleCopy()}>
+                      <Copy className="w-3.5 h-3.5" />
+                      {copied ? 'Copied' : 'Copy'}
+                    </Button>
+                    <Button size="xs" variant="primary" onClick={handleSendToAgent}>
+                      <Send className="w-3.5 h-3.5" />
+                      Send to AI Agent
+                    </Button>
+                  </div>
                 </div>
-              )}
-            </div>
-
-            {loading ? (
-              <LoadingState compact label="Refining prompt…" />
-            ) : !refined ? (
-              <EmptyState
-                compact
-                icon={<Wand2 className="w-4 h-4" />}
-                title="Ready to refine"
-                description="Enter a rough prompt on the left to produce a structured specification."
-              />
-            ) : (
-              <div className="space-y-4">
-                <div className="rounded-xl border border-border bg-card p-4">
-                  <MarkdownView content={refined} />
-                </div>
-                {questions.length > 0 && (
-                  <div className="rounded-xl border border-warning/30 bg-warning/10 p-3.5 space-y-2">
-                    <div className="text-xs font-semibold text-warning">Clarifying Questions</div>
-                    <ul className="list-disc pl-4 space-y-1 text-xs text-foreground">
-                      {questions.map((q, i) => (
-                        <li key={i}>{q}</li>
+                <MarkdownView content={refinedOutput} />
+                {assumptions.length > 0 && (
+                  <div className="pt-3 border-t border-border space-y-1.5">
+                    <div className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
+                      Assumptions
+                    </div>
+                    <ul className="list-disc pl-5 space-y-1 text-xs text-muted-foreground">
+                      {assumptions.map((a, idx) => (
+                        <li key={idx}>{a}</li>
                       ))}
                     </ul>
                   </div>
@@ -174,34 +191,42 @@ export function PromptRefinerPage() {
               </div>
             )}
           </div>
-        </div>
-      ) : (
-        <div className="h-full overflow-y-auto orca-scroll p-4 max-w-3xl space-y-2">
-          {history.length === 0 ? (
-            <EmptyState compact title="No refinement history yet" />
-          ) : (
-            history.map((h, idx) => (
-              <button
-                key={String(h.id ?? idx)}
-                type="button"
-                onClick={() => {
-                  setDraft(String(h.draft ?? h.prompt ?? ''));
-                  setRefined(String(h.refined ?? h.output ?? ''));
-                  setTab('refine');
-                }}
-                className="w-full text-left rounded-xl border border-border bg-card p-3 hover-surface cursor-pointer space-y-1 text-xs"
-              >
-                <div className="font-medium text-foreground line-clamp-2">
-                  {String(h.prompt ?? h.draft ?? `Item ${idx + 1}`)}
-                </div>
-                {Boolean(h.createdAt) && (
-                  <div className="text-[10.5px] text-muted-foreground">
-                    {new Date(String(h.createdAt)).toLocaleString()}
+
+          {/* Right: Revision History */}
+          <div className="overflow-y-auto orca-scroll p-3.5 space-y-2.5 bg-sidebar/20">
+            <div className="flex items-center gap-2 px-1 text-xs font-semibold text-muted-foreground">
+              <History className="w-3.5 h-3.5" />
+              <span>History ({history.length})</span>
+            </div>
+            {loading && history.length === 0 ? (
+              <LoadingState compact label="Loading history…" />
+            ) : history.length === 0 ? (
+              <EmptyState compact icon={<History className="w-5 h-5" />} title="No revisions yet" />
+            ) : (
+              history.map((rev) => (
+                <button
+                  key={rev.revisionId}
+                  type="button"
+                  onClick={() => setRefinedOutput(rev.promptText)}
+                  className={cn(
+                    'w-full text-left bg-card border border-border rounded-xl p-3 hover:border-ring/50 transition-colors space-y-1.5',
+                  )}
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <Badge variant="outline" className="font-mono text-[10px]">
+                      {rev.targetModel ?? 'default'}
+                    </Badge>
+                    {rev.createdAt && (
+                      <span className="text-[10px] text-muted-foreground tabular-nums">
+                        {new Date(rev.createdAt).toLocaleDateString()}
+                      </span>
+                    )}
                   </div>
-                )}
-              </button>
-            ))
-          )}
+                  <p className="text-xs text-foreground line-clamp-3">{rev.promptText}</p>
+                </button>
+              ))
+            )}
+          </div>
         </div>
       )}
     </PageFrame>

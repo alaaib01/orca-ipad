@@ -29,7 +29,7 @@ const SpacePage = lazy(() => import('@/pages/core/SpacePage').then((m) => ({ def
 const BotsPage = lazy(() => import('@/pages/core/BotsPage').then((m) => ({ default: m.BotsPage })));
 const SettingsPage = lazy(() => import('@/pages/core/SettingsPage').then((m) => ({ default: m.SettingsPage })));
 
-// Lazy-loaded Private Fork Pages (10 pages across 3 collapsible groups)
+// Lazy-loaded Private Fork Pages (all 10 pages across 3 collapsible groups)
 const GitControlPage = lazy(() => import('@/pages/fork/GitControlPage').then((m) => ({ default: m.GitControlPage })));
 const PlansPage = lazy(() => import('@/pages/fork/PlansPage').then((m) => ({ default: m.PlansPage })));
 const ReportsPage = lazy(() => import('@/pages/fork/ReportsPage').then((m) => ({ default: m.ReportsPage })));
@@ -118,16 +118,16 @@ export function AppShell() {
     }
   }, [status]);
 
-  // Shared shortcut handler for both DOM keydown and native iPadOS UIKeyCommand forwarding
+  // Shared shortcut handler for Command (⌘) shortcuts — never hijacks Ctrl keys used in terminals
   useEffect(() => {
     const dispatchShortcut = (ev: {
       key: string;
       meta?: boolean;
       ctrl?: boolean;
+      alt?: boolean;
       shift?: boolean;
     }): boolean => {
-      const mod = Boolean(ev.meta || ev.ctrl);
-      if (!mod) return false;
+      if (!ev.meta || ev.ctrl || ev.alt) return false;
       const lower = ev.key.toLowerCase();
       const ui = useUiStore.getState();
       const wb = useWorkbenchStore.getState();
@@ -177,10 +177,12 @@ export function AppShell() {
     };
 
     const onKeyDown = (e: KeyboardEvent) => {
+      if (!e.metaKey || e.ctrlKey || e.altKey) return;
       const handled = dispatchShortcut({
         key: e.key,
         meta: e.metaKey,
         ctrl: e.ctrlKey,
+        alt: e.altKey,
         shift: e.shiftKey,
       });
       if (handled) {
@@ -190,7 +192,7 @@ export function AppShell() {
     };
 
     const unsubNative = nativeBridge.onHardwareShortcut((ev: HardwareShortcutEvent) => {
-      if (dispatchShortcut(ev)) {
+      if (dispatchShortcut({ ...ev, meta: ev.meta ?? true })) {
         nativeBridge.haptic('light');
       }
     });
@@ -207,7 +209,7 @@ export function AppShell() {
 
   return (
     <div className="h-full w-full flex overflow-hidden bg-background text-foreground pt-safe">
-      {/* Slim 52px Icon Rail (Standard & Large iPad) */}
+      {/* Frosted 56px Icon Rail with First-Class Fork Navigation (Standard & Large iPad) */}
       {tier !== 'compact' && <IconRail />}
 
       {/* Context Sidebar: Docked on Standard/Large, Slide-over Drawer on Compact */}
@@ -215,8 +217,8 @@ export function AppShell() {
 
       {tier === 'compact' && sidebarOpen && (
         <div
-          className="fixed inset-0 z-40 flex bg-black/45 backdrop-blur-[1px]"
-          onMouseDown={(e) => {
+          className="fixed inset-0 z-40 flex bg-black/50 backdrop-blur-[4px] animate-orca-fade"
+          onPointerDown={(e) => {
             if (e.target === e.currentTarget) setSidebarOpen(false);
           }}
         >
@@ -228,9 +230,9 @@ export function AppShell() {
       <div className="flex-1 min-w-0 min-h-0 flex flex-col overflow-hidden">
         <TopBar tier={tier} />
 
-        {/* Slim Reconnect Banner when paired but temporarily disconnected */}
+        {/* Single Unified Glass Reconnect Banner */}
         {showReconnectBanner && (
-          <div className="flex items-center justify-between gap-2 px-3 py-1.5 bg-warning/10 border-b border-warning/25 text-xs shrink-0">
+          <div className="px-3 py-1.5 bg-warning/10 border-b border-warning/25 backdrop-blur-md flex items-center justify-between gap-2 text-xs shrink-0">
             <div className="flex items-center gap-2 min-w-0">
               {status === 'reconnecting' ? (
                 <StatusDot kind="working" pulse size="xs" />
@@ -240,7 +242,7 @@ export function AppShell() {
               <span className="text-foreground truncate">
                 {status === 'reconnecting'
                   ? `Reconnecting to remote Orca host${reconnectAttempt > 0 ? ` (attempt ${reconnectAttempt})` : ''}…`
-                  : lastError || 'Disconnected from remote Orca host. Remote terminals keep running.'}
+                  : lastError || 'Disconnected from remote Orca host. Remote terminals & agents remain active.'}
               </span>
             </div>
             <Button
@@ -256,13 +258,18 @@ export function AppShell() {
 
         {/* Active View + Right Inspector */}
         <div className="flex-1 min-h-0 flex overflow-hidden">
-          <main className="flex-1 min-w-0 min-h-0 overflow-hidden">
-            {activeView === 'workbench' ? (
+          <main className="relative flex-1 min-w-0 min-h-0 overflow-hidden">
+            {/* Keep WorkbenchLayout mounted across view switches so live PTYs & drafts are never lost */}
+            <div className={activeView === 'workbench' ? 'h-full w-full' : 'hidden'}>
               <WorkbenchLayout tier={tier} />
-            ) : (
-              <Suspense fallback={<LoadingState label="Loading view…" />}>
-                <ActivePageRouter viewId={activeView} />
-              </Suspense>
+            </div>
+
+            {activeView !== 'workbench' && (
+              <div className="h-full w-full overflow-hidden">
+                <Suspense fallback={<LoadingState label="Loading view…" />}>
+                  <ActivePageRouter viewId={activeView} />
+                </Suspense>
+              </div>
             )}
           </main>
 
@@ -270,7 +277,7 @@ export function AppShell() {
         </div>
       </div>
 
-      {/* Floating Command Palette (⌘K) */}
+      {/* Floating Spotlight Command Palette (⌘K) */}
       <CommandPalette />
     </div>
   );

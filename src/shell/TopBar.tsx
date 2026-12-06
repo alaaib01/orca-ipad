@@ -1,8 +1,11 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
+  AlertTriangle,
   Bot,
   ChevronDown,
+  ChevronRight,
   GitBranch,
+  Lock,
   PanelLeft,
   PanelRight,
   PlugZap,
@@ -10,6 +13,7 @@ import {
   RefreshCw,
   Search,
   Server,
+  ShieldCheck,
   Terminal,
   Unlink,
 } from 'lucide-react';
@@ -22,7 +26,7 @@ import {
 import { nativeBridge } from '@/native/bridge';
 import { Badge, Button, IconButton, StatusDot, cn } from '@/components/ui';
 import type { StatusDotKind } from '@/components/ui';
-import { getNavItem } from './navigation';
+import { FORK_NAV_GROUPS, getNavItem } from './navigation';
 import type { ViewportTier } from './useViewportTier';
 
 export interface TopBarProps {
@@ -36,7 +40,7 @@ function getConnectionDisplay(status: string): {
 } {
   switch (status) {
     case 'connected':
-      return { label: 'Connected', dot: 'connected', pulse: false };
+      return { label: 'Connected', dot: 'connected', pulse: true };
     case 'connecting':
       return { label: 'Connecting…', dot: 'working', pulse: true };
     case 'authenticating':
@@ -61,10 +65,14 @@ export function TopBar({ tier }: TopBarProps) {
   const toggleInspector = useUiStore((s) => s.toggleInspector);
   const setCommandPaletteOpen = useUiStore((s) => s.setCommandPaletteOpen);
 
+  const repos = useWorkspaceStore((s) => s.repos);
   const worktrees = useWorkspaceStore((s) => s.worktrees);
   const activeWorktreeId = useWorkspaceStore((s) => s.activeWorktreeId);
   const activeWorktreePath = useWorkspaceStore((s) => s.activeWorktreePath);
   const activeWorktree = worktrees.find((w) => w.id === activeWorktreeId);
+  const activeRepo = activeWorktree?.repoId
+    ? repos.find((r) => r.id === activeWorktree.repoId)
+    : undefined;
 
   const openTab = useWorkbenchStore((s) => s.openTab);
 
@@ -78,26 +86,50 @@ export function TopBar({ tier }: TopBarProps) {
   const unpair = useConnectionStore((s) => s.unpair);
 
   const [hostMenuOpen, setHostMenuOpen] = useState(false);
+  const [scopeInfoOpen, setScopeInfoOpen] = useState(false);
   const popoverRef = useRef<HTMLDivElement>(null);
+  const scopeRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
-    if (!hostMenuOpen) return;
-    const onPointerDown = (e: MouseEvent) => {
-      if (!popoverRef.current?.contains(e.target as Node)) {
+    if (!hostMenuOpen && !scopeInfoOpen) return;
+    const onPointerDown = (e: PointerEvent) => {
+      const target = e.target as Node;
+      if (hostMenuOpen && !popoverRef.current?.contains(target)) {
         setHostMenuOpen(false);
       }
+      if (scopeInfoOpen && !scopeRef.current?.contains(target)) {
+        setScopeInfoOpen(false);
+      }
     };
-    window.addEventListener('mousedown', onPointerDown);
-    return () => window.removeEventListener('mousedown', onPointerDown);
-  }, [hostMenuOpen]);
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setHostMenuOpen(false);
+        setScopeInfoOpen(false);
+      }
+    };
+    window.addEventListener('pointerdown', onPointerDown);
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      window.removeEventListener('pointerdown', onPointerDown);
+      window.removeEventListener('keydown', onKeyDown);
+    };
+  }, [hostMenuOpen, scopeInfoOpen]);
 
   const navItem = getNavItem(activeView);
+  const forkGroup = activeView.startsWith('fork:')
+    ? FORK_NAV_GROUPS.find((g) => g.items.some((i) => i.id === activeView))
+    : undefined;
+
   const conn = getConnectionDisplay(status);
   const hostLabel =
     hostInfo?.hostname ||
     pairing?.hostDescriptor?.hostname ||
+    pairing?.hostLabel ||
     pairing?.endpoint?.replace(/^wss?:\/\//, '').split('/')[0] ||
     'Remote Orca';
+
+  const isE2ee = Boolean(pairing?.publicKeyB64);
+  const isMobileScope = pairing?.scope === 'mobile';
 
   const handleNewTerminal = () => {
     nativeBridge.haptic('light');
@@ -122,9 +154,9 @@ export function TopBar({ tier }: TopBarProps) {
   };
 
   return (
-    <header className="h-11 min-h-[44px] bg-sidebar border-b border-border px-2.5 flex items-center justify-between gap-2 shrink-0 select-none z-20">
-      {/* Left: Sidebar toggle + Active title / worktree */}
-      <div className="flex items-center gap-1.5 min-w-0">
+    <header className="h-12 min-h-[48px] orca-glass border-b border-border px-3 flex items-center justify-between gap-2 shrink-0 select-none z-20">
+      {/* Left: Sidebar toggle + Breadcrumb Hierarchy */}
+      <div className="flex items-center gap-2 min-w-0">
         <IconButton
           label={sidebarOpen ? 'Hide sidebar (⌘B)' : 'Show sidebar (⌘B)'}
           size="sm"
@@ -137,75 +169,197 @@ export function TopBar({ tier }: TopBarProps) {
           <PanelLeft className="w-4 h-4" />
         </IconButton>
 
-        <div className="flex items-center gap-2 min-w-0">
-          <span className="text-[13px] font-semibold tracking-tight text-foreground truncate">
-            {activeView === 'workbench'
-              ? activeWorktree?.name || activeWorktree?.branch || 'Workbench'
-              : navItem?.label ?? 'Orca'}
-          </span>
-          {activeView === 'workbench' && activeWorktree?.branch && tier !== 'compact' && (
-            <Badge variant="outline" className="font-mono text-[10.5px] max-w-[180px] truncate">
-              <GitBranch className="w-3 h-3 shrink-0" />
-              <span className="truncate">{activeWorktree.branch}</span>
-            </Badge>
+        <nav
+          aria-label="Breadcrumb"
+          className="flex items-center gap-1.5 min-w-0 text-[13px]"
+        >
+          {tier !== 'compact' && (
+            <>
+              <button
+                type="button"
+                onClick={() => {
+                  nativeBridge.haptic('light');
+                  setActiveView('workbench');
+                }}
+                className="text-muted-foreground hover-text-fg font-medium cursor-pointer transition-colors shrink-0"
+              >
+                Orca
+              </button>
+              <ChevronRight className="w-3.5 h-3.5 text-muted-foreground/55 shrink-0" />
+            </>
           )}
-        </div>
+
+          {activeView === 'workbench' ? (
+            <div className="flex items-center gap-1.5 min-w-0">
+              <span className="font-semibold tracking-tight text-foreground truncate">
+                {activeRepo?.name || activeWorktree?.name || 'Workbench'}
+              </span>
+              {activeWorktree?.branch && (
+                <>
+                  {tier !== 'compact' && (
+                    <ChevronRight className="w-3.5 h-3.5 text-muted-foreground/55 shrink-0" />
+                  )}
+                  <Badge
+                    variant="neutral"
+                    className="font-mono text-[11px] max-w-[190px] truncate py-0.5"
+                  >
+                    <GitBranch className="w-3 h-3 shrink-0 opacity-75" />
+                    <span className="truncate">{activeWorktree.branch}</span>
+                  </Badge>
+                </>
+              )}
+            </div>
+          ) : forkGroup ? (
+            <div className="flex items-center gap-1.5 min-w-0">
+              {tier !== 'compact' && (
+                <>
+                  <span className="text-muted-foreground font-medium truncate">
+                    {forkGroup.label}
+                  </span>
+                  <ChevronRight className="w-3.5 h-3.5 text-muted-foreground/55 shrink-0" />
+                </>
+              )}
+              <span className="font-semibold tracking-tight text-foreground truncate">
+                {navItem?.label ?? 'Fork Studio'}
+              </span>
+              {tier === 'large' && (
+                <Badge variant="ai" className="text-[10px] py-0 px-1.5">
+                  Fork
+                </Badge>
+              )}
+            </div>
+          ) : (
+            <span className="font-semibold tracking-tight text-foreground truncate">
+              {navItem?.label ?? 'Orca'}
+            </span>
+          )}
+        </nav>
       </div>
 
-      {/* Right: Connection pill + Quick actions + Inspector toggle */}
-      <div className="flex items-center gap-1.5 shrink-0">
-        {/* Single-host Connection Pill + Popover */}
+      {/* Right: Scope warning + Live Host Pill + Grouped Action Pill + ⌘K + Inspector */}
+      <div className="flex items-center gap-2 shrink-0">
+        {/* Scope Warning Badge when paired with read-limited mobile scope */}
+        {isMobileScope && (
+          <div className="relative" ref={scopeRef}>
+            <button
+              type="button"
+              onClick={() => {
+                nativeBridge.haptic('light');
+                setScopeInfoOpen((o) => !o);
+                setHostMenuOpen(false);
+              }}
+              className="h-8 px-2.5 rounded-[9px] bg-warning/12 border border-warning/30 text-warning flex items-center gap-1.5 text-[11.5px] font-medium cursor-pointer hover:bg-warning/20 transition-colors"
+              title="Limited mobile scope — runtime pairing unlocks all Fork Studio pages & write actions"
+            >
+              <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+              {tier !== 'compact' && <span>Mobile Scope</span>}
+            </button>
+
+            {scopeInfoOpen && (
+              <div className="absolute right-0 mt-2 w-80 rounded-2xl orca-popover p-3.5 space-y-2.5 z-50 animate-orca-in">
+                <div className="flex items-start gap-2.5">
+                  <div className="w-8 h-8 rounded-[9px] bg-warning/15 border border-warning/30 flex items-center justify-center text-warning shrink-0">
+                    <AlertTriangle className="w-4 h-4" />
+                  </div>
+                  <div className="space-y-1 min-w-0">
+                    <div className="text-xs font-semibold text-foreground">
+                      Mobile-Scoped Pairing Active
+                    </div>
+                    <p className="text-[11.5px] text-muted-foreground leading-relaxed">
+                      Pair with a <code className="font-mono text-foreground">runtime</code> offer
+                      to unlock all 10 Private Fork Studio pages and write operations on your host.
+                    </p>
+                  </div>
+                </div>
+                <div className="rounded-[9px] bg-surface border border-border px-2.5 py-2 text-[11px] font-mono text-muted-foreground">
+                  orca serve --pairing-address &lt;ip&gt;
+                </div>
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* Single-Host Live Pill + Glass Popover */}
         <div className="relative" ref={popoverRef}>
           <button
             type="button"
             onClick={() => {
               nativeBridge.haptic('light');
               setHostMenuOpen((o) => !o);
+              setScopeInfoOpen(false);
             }}
             className={cn(
-              'h-8 px-2.5 rounded-lg border border-border bg-card flex items-center gap-2 text-xs cursor-pointer hover-surface transition-colors',
-              status === 'error' && 'border-destructive/40 bg-destructive/10'
+              'h-8 px-2.5 rounded-[9px] border bg-card/90 [box-shadow:var(--shadow-button),var(--highlight-rim)] flex items-center gap-2 text-xs cursor-pointer hover:bg-surface active:scale-[0.985] transition-all',
+              status === 'error'
+                ? 'border-destructive/40 bg-destructive/10'
+                : 'border-border'
             )}
           >
             <StatusDot kind={conn.dot} pulse={conn.pulse} size="xs" />
-            <span className="font-medium text-foreground max-w-[120px] sm:max-w-[160px] truncate">
+            <span className="font-medium text-foreground max-w-[110px] sm:max-w-[150px] truncate">
               {hostLabel}
             </span>
             {status === 'connected' && latencyMs !== null && tier !== 'compact' && (
-              <span className="font-mono text-[10.5px] text-muted-foreground">{latencyMs}ms</span>
+              <span className="font-mono text-[10.5px] text-muted-foreground orca-tabular">
+                {latencyMs}ms
+              </span>
+            )}
+            {isE2ee && tier !== 'compact' && (
+              <Lock
+                className="w-3 h-3 text-success shrink-0"
+                aria-label="End-to-end encrypted"
+              />
             )}
             <ChevronDown className="w-3 h-3 text-muted-foreground shrink-0" />
           </button>
 
           {hostMenuOpen && (
-            <div className="absolute right-0 mt-1.5 w-72 rounded-xl border border-border bg-floating-surface backdrop-blur-xl shadow-2xl p-3 space-y-3 z-50">
-              <div className="flex items-start gap-2.5">
-                <div className="w-8 h-8 rounded-lg bg-surface border border-border flex items-center justify-center shrink-0">
-                  <Server className="w-4 h-4 text-muted-foreground" />
+            <div className="absolute right-0 mt-2 w-80 rounded-2xl orca-popover p-3.5 space-y-3 z-50 animate-orca-in">
+              <div className="flex items-start gap-3">
+                <div className="w-9 h-9 rounded-[10px] bg-surface border border-border flex items-center justify-center shrink-0">
+                  <Server className="w-4 h-4 text-foreground/80" />
                 </div>
                 <div className="min-w-0 flex-1">
                   <div className="flex items-center gap-1.5">
-                    <span className="text-xs font-semibold text-foreground truncate">{hostLabel}</span>
+                    <span className="text-[13px] font-semibold text-foreground truncate">
+                      {hostLabel}
+                    </span>
                     <StatusDot kind={conn.dot} pulse={conn.pulse} size="xs" />
                   </div>
                   <div className="text-[11px] text-muted-foreground truncate font-mono mt-0.5">
                     {pairing?.endpoint ?? 'No endpoint'}
                   </div>
-                  <div className="flex items-center gap-2 mt-1 text-[10.5px] text-muted-foreground">
-                    <span>{conn.label}</span>
-                    {latencyMs !== null && <span>· {latencyMs}ms</span>}
-                    {hostInfo?.platform && <span>· {hostInfo.platform}</span>}
+                  <div className="flex flex-wrap items-center gap-1.5 mt-2">
+                    <Badge variant={status === 'connected' ? 'success' : 'neutral'}>
+                      {conn.label}
+                    </Badge>
+                    {latencyMs !== null && (
+                      <Badge variant="outline" className="font-mono orca-tabular">
+                        {latencyMs}ms
+                      </Badge>
+                    )}
+                    {isE2ee && (
+                      <Badge variant="success">
+                        <ShieldCheck className="w-3 h-3" />
+                        E2EE v2
+                      </Badge>
+                    )}
+                    {pairing?.scope && (
+                      <Badge variant={isMobileScope ? 'warning' : 'ai'}>
+                        {pairing.scope}
+                      </Badge>
+                    )}
                   </div>
                 </div>
               </div>
 
               {lastError && (
-                <div className="text-[11px] text-destructive bg-destructive/10 border border-destructive/25 rounded-md px-2.5 py-1.5 break-words">
+                <div className="text-[11px] text-destructive bg-destructive/10 border border-destructive/25 rounded-[9px] px-2.5 py-2 break-words">
                   {lastError}
                 </div>
               )}
 
-              <div className="grid grid-cols-2 gap-1.5 pt-1 border-t border-border">
+              <div className="grid grid-cols-2 gap-1.5 pt-2 border-t border-border">
                 <Button
                   size="xs"
                   variant="secondary"
@@ -217,7 +371,9 @@ export function TopBar({ tier }: TopBarProps) {
                 >
                   Reconnect
                 </Button>
-                {status === 'connected' || status === 'connecting' || status === 'reconnecting' ? (
+                {status === 'connected' ||
+                status === 'connecting' ||
+                status === 'reconnecting' ? (
                   <Button
                     size="xs"
                     variant="outline"
@@ -250,7 +406,7 @@ export function TopBar({ tier }: TopBarProps) {
                   setHostMenuOpen(false);
                   void unpair();
                 }}
-                className="w-full flex items-center justify-center gap-1.5 h-7 rounded-md text-[11.5px] font-medium text-destructive hover:bg-destructive/10 cursor-pointer transition-colors"
+                className="w-full flex items-center justify-center gap-1.5 h-8 rounded-[8px] text-[11.5px] font-medium text-destructive hover:bg-destructive/12 cursor-pointer transition-colors"
               >
                 <Unlink className="w-3.5 h-3.5" />
                 <span>Unpair Remote Host</span>
@@ -259,48 +415,54 @@ export function TopBar({ tier }: TopBarProps) {
           )}
         </div>
 
-        {/* + Terminal & + Agent */}
-        {tier !== 'compact' ? (
-          <>
-            <Button
-              size="sm"
-              variant="secondary"
-              icon={<Terminal className="w-3.5 h-3.5" />}
-              onClick={handleNewTerminal}
-            >
-              Terminal
-            </Button>
-            <Button
-              size="sm"
-              variant="secondary"
-              icon={<Bot className="w-3.5 h-3.5 text-ai-action" />}
-              onClick={handleNewAgent}
-            >
-              Agent
-            </Button>
-          </>
-        ) : (
-          <>
-            <IconButton label="New Terminal" size="sm" onClick={handleNewTerminal}>
-              <Terminal className="w-4 h-4" />
-            </IconButton>
-            <IconButton label="New AI Agent" size="sm" onClick={handleNewAgent}>
-              <Bot className="w-4 h-4 text-ai-action" />
-            </IconButton>
-          </>
-        )}
+        {/* Sleek Grouped Action Pill (+ Terminal | + Agent) */}
+        <div className="inline-flex items-center h-8 rounded-[9px] bg-card border border-border [box-shadow:var(--shadow-button),var(--highlight-rim)] overflow-hidden divide-x divide-border">
+          <button
+            type="button"
+            onClick={handleNewTerminal}
+            title="New Terminal (⌘T)"
+            className="h-full px-2.5 inline-flex items-center gap-1.5 text-xs font-medium text-foreground hover-surface active:scale-[0.98] transition-colors cursor-pointer"
+          >
+            <Terminal className="w-3.5 h-3.5 text-muted-foreground" />
+            {tier !== 'compact' && <span>Terminal</span>}
+          </button>
+          <button
+            type="button"
+            onClick={handleNewAgent}
+            title="New AI Agent Session"
+            className="h-full px-2.5 inline-flex items-center gap-1.5 text-xs font-medium text-foreground hover-surface active:scale-[0.98] transition-colors cursor-pointer"
+          >
+            <Bot className="w-3.5 h-3.5 text-ai-action" />
+            {tier !== 'compact' && <span>Agent</span>}
+          </button>
+        </div>
 
-        {/* Command Palette */}
-        <IconButton
-          label="Command Palette (⌘K)"
-          size="sm"
-          onClick={() => {
-            nativeBridge.haptic('light');
-            setCommandPaletteOpen(true);
-          }}
-        >
-          <Search className="w-4 h-4" />
-        </IconButton>
+        {/* Command Palette Trigger */}
+        {tier === 'large' ? (
+          <button
+            type="button"
+            onClick={() => {
+              nativeBridge.haptic('light');
+              setCommandPaletteOpen(true);
+            }}
+            className="h-8 px-2.5 rounded-[9px] bg-surface/80 border border-border text-xs text-muted-foreground hover-surface hover-text-fg inline-flex items-center gap-1.5 cursor-pointer transition-colors"
+            title="Command Palette (⌘K)"
+          >
+            <Search className="w-3.5 h-3.5" />
+            <kbd className="font-mono text-[10px]">⌘K</kbd>
+          </button>
+        ) : (
+          <IconButton
+            label="Command Palette (⌘K)"
+            size="sm"
+            onClick={() => {
+              nativeBridge.haptic('light');
+              setCommandPaletteOpen(true);
+            }}
+          >
+            <Search className="w-4 h-4" />
+          </IconButton>
+        )}
 
         {/* Right Inspector Toggle */}
         <IconButton

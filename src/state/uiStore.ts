@@ -52,6 +52,50 @@ export interface UiStoreState {
 }
 
 const THEME_STORAGE_KEY = 'orca.ipad.theme.v1'
+const FEATURE_FLAGS_STORAGE_KEY = 'orca.ipad.forkFlags.v1'
+const FORK_GROUPS_STORAGE_KEY = 'orca.ipad.forkGroups.v1'
+
+const FORK_FLAG_TO_VIEW: Record<keyof ForkFeatureFlags, TopLevelViewId> = {
+  gitControl: 'fork:git-control',
+  plans: 'fork:plans',
+  reports: 'fork:reports',
+  orchestra: 'fork:orchestra',
+  skillsContext: 'fork:skills-context',
+  memoryMaintenance: 'fork:memory-maintenance',
+  promptRefiner: 'fork:prompt-refiner',
+  usage: 'fork:usage',
+  graphify: 'fork:graphify',
+  mastery: 'fork:mastery'
+}
+
+function loadInitialFeatureFlags(): ForkFeatureFlags {
+  if (typeof localStorage === 'undefined') return { ...DEFAULT_FORK_FEATURE_FLAGS }
+  try {
+    const raw = localStorage.getItem(FEATURE_FLAGS_STORAGE_KEY)
+    if (!raw) return { ...DEFAULT_FORK_FEATURE_FLAGS }
+    const parsed = JSON.parse(raw) as Partial<ForkFeatureFlags>
+    return { ...DEFAULT_FORK_FEATURE_FLAGS, ...parsed }
+  } catch {
+    return { ...DEFAULT_FORK_FEATURE_FLAGS }
+  }
+}
+
+function loadInitialForkGroups(): Record<ForkGroupId, boolean> {
+  const defaults: Record<ForkGroupId, boolean> = {
+    workflows: true,
+    agentTools: true,
+    engineering: true
+  }
+  if (typeof localStorage === 'undefined') return defaults
+  try {
+    const raw = localStorage.getItem(FORK_GROUPS_STORAGE_KEY)
+    if (!raw) return defaults
+    const parsed = JSON.parse(raw) as Partial<Record<ForkGroupId, boolean>>
+    return { ...defaults, ...parsed }
+  } catch {
+    return defaults
+  }
+}
 
 function loadInitialTheme(): ThemePreference {
   if (typeof localStorage === 'undefined') return 'dark'
@@ -95,12 +139,8 @@ export const useUiStore = create<UiStoreState>((set) => ({
   inspectorOpen: false,
   inspectorTab: 'files',
   commandPaletteOpen: false,
-  forkGroupsOpen: {
-    workflows: true,
-    agentTools: true,
-    engineering: true
-  },
-  featureFlags: { ...DEFAULT_FORK_FEATURE_FLAGS },
+  forkGroupsOpen: loadInitialForkGroups(),
+  featureFlags: loadInitialFeatureFlags(),
 
   setTheme: (theme) => {
     if (typeof localStorage !== 'undefined') {
@@ -123,18 +163,38 @@ export const useUiStore = create<UiStoreState>((set) => ({
   toggleCommandPalette: () => set((s) => ({ commandPaletteOpen: !s.commandPaletteOpen })),
 
   toggleForkGroup: (group) =>
-    set((s) => ({
-      forkGroupsOpen: {
+    set((s) => {
+      const next = {
         ...s.forkGroupsOpen,
         [group]: !s.forkGroupsOpen[group]
       }
-    })),
+      if (typeof localStorage !== 'undefined') {
+        try {
+          localStorage.setItem(FORK_GROUPS_STORAGE_KEY, JSON.stringify(next))
+        } catch {
+          // ignore quota errors
+        }
+      }
+      return { forkGroupsOpen: next }
+    }),
 
   setFeatureFlag: (flag, enabled) =>
-    set((s) => ({
-      featureFlags: {
+    set((s) => {
+      const nextFlags = {
         ...s.featureFlags,
         [flag]: enabled
       }
-    }))
+      if (typeof localStorage !== 'undefined') {
+        try {
+          localStorage.setItem(FEATURE_FLAGS_STORAGE_KEY, JSON.stringify(nextFlags))
+        } catch {
+          // ignore quota errors
+        }
+      }
+      const shouldRedirect = !enabled && s.activeView === FORK_FLAG_TO_VIEW[flag]
+      return {
+        featureFlags: nextFlags,
+        ...(shouldRedirect ? { activeView: 'workbench' as TopLevelViewId } : {})
+      }
+    })
 }))

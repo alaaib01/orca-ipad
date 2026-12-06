@@ -35,6 +35,12 @@ import {
   writeTerminalStreamFrameId
 } from '../src/protocol/terminal-stream'
 import { useWorkbenchStore } from '../src/state/workbenchStore'
+import {
+  createMutationEnvelope,
+  createUnifiedDiff,
+  ForkRpcError,
+  unwrapForkEnvelope
+} from '../src/rpc'
 
 describe('pairing protocol', () => {
   const sampleOffer: PairingOffer = {
@@ -348,5 +354,48 @@ describe('workbench split-tree store', () => {
     expect(collapsed.layout).toEqual({ type: 'leaf', paneId: mainPane })
     expect(collapsed.activePaneId).toBe(mainPane)
     expect(collapsed.panes[rightPane]).toBeUndefined()
+  })
+})
+
+describe('RPC helpers (unwrapForkEnvelope, createUnifiedDiff, createMutationEnvelope)', () => {
+  it('unwraps ok:true envelopes and throws ForkRpcError with code and confirmToken on ok:false', () => {
+    expect(unwrapForkEnvelope({ ok: true, result: { items: [1, 2] } })).toEqual({ items: [1, 2] })
+    expect(unwrapForkEnvelope({ ok: true, runs: ['a'] })).toEqual({ ok: true, runs: ['a'] })
+
+    let caught: unknown
+    try {
+      unwrapForkEnvelope({
+        ok: false,
+        error: { code: 'confirm_required', message: 'Confirmation needed' },
+        confirmToken: 'tok_confirm_123'
+      })
+    } catch (err) {
+      caught = err
+    }
+    expect(caught).toBeInstanceOf(ForkRpcError)
+    expect((caught as ForkRpcError).code).toBe('confirm_required')
+    expect((caught as ForkRpcError).confirmToken).toBe('tok_confirm_123')
+    expect((caught as ForkRpcError).message).toBe('Confirmation needed')
+  })
+
+  it('generates valid unified diffs with hunk headers and +/- lines', () => {
+    const diff = createUnifiedDiff('src/app.ts', 'line1\nline2\nline3', 'line1\nline2-edited\nline3\nline4')
+    expect(diff).toContain('--- a/src/app.ts')
+    expect(diff).toContain('+++ b/src/app.ts')
+    expect(diff).toContain('@@ -1,3 +1,4 @@')
+    expect(diff).toContain('-line2')
+    expect(diff).toContain('+line2-edited')
+    expect(diff).toContain('+line4')
+    expect(createUnifiedDiff('src/same.ts', 'abc', 'abc')).toBe('')
+  })
+
+  it('builds deterministic SHA-256 MutationEnvelope with unique clientOperationId', async () => {
+    const env1 = await createMutationEnvelope('sess-42', { text: 'hello' }, 'fence-1')
+    const env2 = await createMutationEnvelope('sess-42', { text: 'hello' }, 'fence-1')
+    expect(env1.sessionId).toBe('sess-42')
+    expect(env1.expectedRuntimeFence).toBe('fence-1')
+    expect(env1.payloadFingerprint).toMatch(/^[a-f0-9]{64}$/)
+    expect(env1.payloadFingerprint).toBe(env2.payloadFingerprint)
+    expect(env1.clientOperationId).not.toBe(env2.clientOperationId)
   })
 })

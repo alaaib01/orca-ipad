@@ -1,83 +1,200 @@
-import React, { useCallback, useEffect, useState } from 'react';
-import { GraduationCap, Send } from 'lucide-react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
+import {
+  Award,
+  BookOpen,
+  GraduationCap,
+  MessageSquare,
+  Plus,
+  Send,
+  Sparkles,
+} from 'lucide-react';
 import { forkApi } from '@/rpc';
-import { nativeBridge } from '@/native/bridge';
-import { MarkdownView } from '@/components/MarkdownView';
+import { useConnectionStore } from '@/state';
 import {
   Badge,
   Button,
   EmptyState,
   LoadingState,
   SegmentedControl,
+  cn,
 } from '@/components/ui';
-import { PageFrame, extractList } from '../PageShell';
+import { MarkdownView } from '@/components/MarkdownView';
+import { PageFrame } from '../PageShell';
 
 type MasteryTab = 'overview' | 'programs' | 'workspace' | 'review' | 'progress';
 
+interface MasteryProgram {
+  id: string;
+  title: string;
+  topic?: string;
+  progressPct?: number;
+  competencies?: Array<{ name: string; score: number }>;
+}
+
+interface MasterySession {
+  id: string;
+  programId?: string;
+  title?: string;
+  turns?: Array<{ role: string; content: string }>;
+}
+
 export function MasteryPage() {
+  const connStatus = useConnectionStore((s) => s.status);
+
   const [tab, setTab] = useState<MasteryTab>('overview');
-  const [data, setData] = useState<Record<string, unknown> | null>(null);
+  const [programs, setPrograms] = useState<MasteryProgram[]>([]);
+  const [selectedProgramId, setSelectedProgramId] = useState<string | null>(null);
+  const [programDetail, setProgramDetail] = useState<MasteryProgram | null>(null);
+  const [sessions, setSessions] = useState<MasterySession[]>([]);
+  const [selectedSessionId, setSelectedSessionId] = useState<string | null>(null);
+  const [sessionDetail, setSessionDetail] = useState<MasterySession | null>(null);
+
+  const [newProgramTitle, setNewProgramTitle] = useState('');
+  const [learnerMessage, setLearnerMessage] = useState('');
   const [loading, setLoading] = useState(false);
+  const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  // Socratic mentor workspace
-  const [mentorInput, setMentorInput] = useState('');
-  const [mentorTurns, setMentorTurns] = useState<Array<{ role: 'user' | 'mentor'; text: string }>>([]);
-  const [sending, setSending] = useState(false);
+  const selectedProgramIdRef = useRef(selectedProgramId);
+  selectedProgramIdRef.current = selectedProgramId;
+
+  const loadSession = useCallback(async (programId: string, sessionId: string) => {
+    try {
+      const res = (await forkApi.mastery.call('getSession', {
+        programId,
+        sessionId,
+      })) as MasterySession | { session?: MasterySession };
+      const s = (res && 'session' in res && res.session ? res.session : res) as MasterySession;
+      setSessionDetail(s);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to load session');
+    }
+  }, []);
+
+  const loadProgram = useCallback(
+    async (programId: string) => {
+      try {
+        const [progRes, sessRes] = await Promise.all([
+          forkApi.mastery.call('getProgram', { programId }),
+          forkApi.mastery.call('listSessions', { programId }),
+        ]);
+        const p =
+          progRes && typeof progRes === 'object' && 'program' in progRes
+            ? ((progRes as { program: MasteryProgram }).program)
+            : (progRes as MasteryProgram);
+        setProgramDetail(p);
+
+        const sList = Array.isArray(sessRes)
+          ? (sessRes as MasterySession[])
+          : Array.isArray((sessRes as { sessions?: MasterySession[] })?.sessions)
+            ? (sessRes as { sessions: MasterySession[] }).sessions
+            : [];
+        setSessions(sList);
+        const nextSessId = sList[0]?.id ?? null;
+        setSelectedSessionId(nextSessId);
+        if (nextSessId) {
+          void loadSession(programId, nextSessId);
+        } else {
+          setSessionDetail(null);
+        }
+      } catch (err) {
+        setError(err instanceof Error ? err.message : 'Failed to load program');
+      }
+    },
+    [loadSession],
+  );
 
   const load = useCallback(async () => {
+    if (connStatus !== 'connected') return;
     setLoading(true);
     setError(null);
     try {
-      const res = await forkApi.mastery.call({ op: tab });
-      setData((res && typeof res === 'object' ? res : null) as Record<string, unknown> | null);
+      const res = await forkApi.mastery.call('listPrograms');
+      const list = Array.isArray(res)
+        ? (res as MasteryProgram[])
+        : Array.isArray((res as { programs?: MasteryProgram[] })?.programs)
+          ? (res as { programs: MasteryProgram[] }).programs
+          : [];
+      setPrograms(list);
+      const cur = selectedProgramIdRef.current;
+      const next = cur && list.some((p) => p.id === cur) ? cur : (list[0]?.id ?? null);
+      setSelectedProgramId(next);
+      if (next) {
+        await loadProgram(next);
+      } else {
+        setProgramDetail(null);
+        setSessions([]);
+        setSessionDetail(null);
+      }
     } catch (err) {
-      setError(err instanceof Error ? err.message : `Failed to load ${tab}`);
+      setError(err instanceof Error ? err.message : 'Failed to load Mastery programs');
     } finally {
       setLoading(false);
     }
-  }, [tab]);
+  }, [connStatus, loadProgram]);
 
   useEffect(() => {
-    if (tab !== 'workspace') void load();
-  }, [tab, load]);
+    void load();
+  }, [load]);
 
-  const sendMentor = async () => {
-    const text = mentorInput.trim();
-    if (!text || sending) return;
-    setMentorInput('');
-    setMentorTurns((prev) => [...prev, { role: 'user', text }]);
-    setSending(true);
-    nativeBridge.haptic('light');
+  const handleCreateProgram = async () => {
+    if (!newProgramTitle.trim()) return;
+    setBusy(true);
+    setError(null);
     try {
-      const res = (await forkApi.mastery.call({ op: 'mentor.ask', message: text })) as Record<string, unknown>;
-      const reply = String(res?.reply ?? res?.response ?? res?.text ?? JSON.stringify(res));
-      setMentorTurns((prev) => [...prev, { role: 'mentor', text: reply }]);
+      await forkApi.mastery.call('createProgram', {
+        title: newProgramTitle.trim(),
+        topic: newProgramTitle.trim(),
+      });
+      setNewProgramTitle('');
+      await load();
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Mentor request failed');
+      setError(err instanceof Error ? err.message : 'Failed to create program');
     } finally {
-      setSending(false);
+      setBusy(false);
     }
   };
 
-  const items = extractList<Record<string, unknown>>(data, ['programs', 'items', 'queue', 'skills', 'competencies']);
+  const handleMentorTurn = async () => {
+    if (!selectedProgramId || !selectedSessionId || !learnerMessage.trim()) return;
+    setBusy(true);
+    setError(null);
+    try {
+      await forkApi.mastery.call('mentorTurn', {
+        programId: selectedProgramId,
+        sessionId: selectedSessionId,
+        learnerMessage: learnerMessage.trim(),
+        action: 'reply',
+      });
+      setLearnerMessage('');
+      await loadSession(selectedProgramId, selectedSessionId);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Mentor turn failed');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const competencies = programDetail?.competencies ?? [];
+  const turns = sessionDetail?.turns ?? [];
 
   return (
     <PageFrame
       title="Engineering Mastery"
-      subtitle="Programs, Socratic mentor workspace, spaced review & competency tracking"
+      subtitle="Socratic mentoring, competency roadmaps, and spaced review"
       icon={<GraduationCap className="w-4 h-4" />}
       loading={loading}
       error={error}
       onRefresh={() => void load()}
       onClearError={() => setError(null)}
       toolbar={
-        <SegmentedControl
+        <SegmentedControl<MasteryTab>
+          size="sm"
           value={tab}
           onChange={setTab}
           options={[
             { value: 'overview', label: 'Overview' },
-            { value: 'programs', label: 'Programs' },
+            { value: 'programs', label: `Programs (${programs.length})` },
             { value: 'workspace', label: 'Learning Workspace' },
             { value: 'review', label: 'Spaced Review' },
             { value: 'progress', label: 'Progress' },
@@ -85,100 +202,149 @@ export function MasteryPage() {
         />
       }
     >
-      {tab === 'workspace' ? (
-        <div className="h-full flex flex-col max-w-3xl mx-auto p-4 gap-3 overflow-hidden">
-          <div className="flex-1 min-h-0 overflow-y-auto orca-scroll space-y-3">
-            {mentorTurns.length === 0 ? (
-              <EmptyState
-                icon={<GraduationCap className="w-5 h-5" />}
-                title="Socratic Engineering Mentor"
-                description="Ask about systems design, algorithms, or architecture trade-offs for guided practice."
-              />
-            ) : (
-              mentorTurns.map((t, idx) => (
-                <div
-                  key={idx}
-                  className={`rounded-xl border p-3.5 text-xs ${
-                    t.role === 'user' ? 'bg-surface border-border ml-8' : 'bg-card border-border mr-8'
-                  }`}
-                >
-                  <div className="text-[10.5px] font-semibold text-muted-foreground mb-1">
-                    {t.role === 'user' ? 'You' : 'Mentor'}
-                  </div>
-                  <MarkdownView content={t.text} />
+      <div className="flex-1 min-h-0 overflow-y-auto orca-scroll p-5 space-y-5">
+        {loading && programs.length === 0 ? (
+          <LoadingState label="Loading Engineering Mastery…" />
+        ) : tab === 'overview' ? (
+          <div className="space-y-4">
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+              <div className="bg-card border border-border rounded-xl p-4">
+                <div className="text-[11px] text-muted-foreground">Active Programs</div>
+                <div className="text-2xl font-semibold text-foreground tabular-nums mt-1">{programs.length}</div>
+              </div>
+              <div className="bg-card border border-border rounded-xl p-4">
+                <div className="text-[11px] text-muted-foreground">Sessions</div>
+                <div className="text-2xl font-semibold text-foreground tabular-nums mt-1">{sessions.length}</div>
+              </div>
+              <div className="bg-card border border-border rounded-xl p-4">
+                <div className="text-[11px] text-muted-foreground">Competencies Tracked</div>
+                <div className="text-2xl font-semibold text-foreground tabular-nums mt-1">{competencies.length}</div>
+              </div>
+            </div>
+            {programDetail ? (
+              <div className="bg-card border border-border rounded-xl p-5 space-y-2">
+                <div className="flex items-center justify-between">
+                  <h2 className="text-sm font-semibold text-foreground">{programDetail.title}</h2>
+                  <Badge variant="ai" className="tabular-nums">
+                    {programDetail.progressPct ?? 0}% mastery
+                  </Badge>
                 </div>
-              ))
+                {programDetail.topic && (
+                  <p className="text-xs text-muted-foreground">{programDetail.topic}</p>
+                )}
+              </div>
+            ) : (
+              <EmptyState icon={<GraduationCap className="w-6 h-6" />} title="No mastery programs yet" description="Create a program in the Programs tab to start Socratic sessions." />
             )}
           </div>
-
-          <div className="flex items-center gap-2 pt-2 border-t border-border shrink-0">
-            <input
-              value={mentorInput}
-              onChange={(e) => setMentorInput(e.target.value)}
-              onKeyDown={(e) => {
-                if (e.key === 'Enter') void sendMentor();
-              }}
-              placeholder="Ask a question or answer the mentor's prompt…"
-              className="flex-1 h-10 px-3 rounded-xl bg-card border border-border text-xs text-foreground"
-            />
-            <Button
-              size="md"
-              variant="primary"
-              loading={sending}
-              disabled={!mentorInput.trim()}
-              icon={<Send className="w-3.5 h-3.5" />}
-              onClick={() => void sendMentor()}
-            >
-              Send
-            </Button>
-          </div>
-        </div>
-      ) : (
-        <div className="h-full overflow-y-auto orca-scroll p-4 sm:p-6 max-w-4xl space-y-3">
-          {loading && items.length === 0 ? (
-            <LoadingState compact label={`Loading ${tab}…`} />
-          ) : items.length === 0 ? (
-            <EmptyState
-              compact
-              icon={<GraduationCap className="w-4 h-4" />}
-              title={`No ${tab} entries yet`}
-              description="Start a learning program or review session on your Orca host."
-            />
-          ) : (
-            items.map((item, idx) => {
-              const pct = typeof item.progress === 'number' ? Math.round(item.progress) : undefined;
-              return (
-                <div key={String(item.id ?? idx)} className="rounded-xl border border-border bg-card p-3.5 space-y-2 text-xs">
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="font-semibold text-foreground">
-                      {String(item.title ?? item.name ?? item.topic ?? `Item ${idx + 1}`)}
-                    </span>
-                    {Boolean(item.level || item.status) && (
-                      <Badge variant="outline">{String(item.level ?? item.status)}</Badge>
+        ) : tab === 'programs' ? (
+          <div className="max-w-3xl space-y-4">
+            <div className="flex items-center gap-2 bg-card border border-border rounded-xl p-2.5">
+              <input
+                value={newProgramTitle}
+                onChange={(e) => setNewProgramTitle(e.target.value)}
+                onKeyDown={(e) => e.key === 'Enter' && void handleCreateProgram()}
+                placeholder="New mastery program topic (e.g. Distributed Consensus)…"
+                className="flex-1 bg-transparent text-xs text-foreground placeholder:text-muted-foreground px-2 focus:outline-none"
+              />
+              <Button size="sm" variant="primary" disabled={busy || !newProgramTitle.trim()} onClick={() => void handleCreateProgram()}>
+                <Plus className="w-3.5 h-3.5" />
+                Create
+              </Button>
+            </div>
+            <div className="space-y-2.5">
+              {programs.map((p) => {
+                const active = p.id === selectedProgramId;
+                return (
+                  <button
+                    key={p.id}
+                    type="button"
+                    onClick={() => {
+                      setSelectedProgramId(p.id);
+                      void loadProgram(p.id);
+                    }}
+                    className={cn(
+                      'w-full text-left bg-card border rounded-xl p-4 flex items-center justify-between gap-3 transition-colors',
+                      active ? 'border-ring/50 shadow-sm' : 'border-border hover:border-ring/30',
                     )}
-                  </div>
-                  {Boolean(item.description || item.prompt) && (
-                    <p className="text-[11.5px] text-muted-foreground">
-                      {String(item.description ?? item.prompt)}
-                    </p>
-                  )}
-                  {pct !== undefined && (
-                    <div className="space-y-1">
-                      <div className="flex justify-between font-mono text-[10.5px] text-muted-foreground">
-                        <span>Mastery</span>
-                        <span>{pct}%</span>
-                      </div>
-                      <div className="h-1.5 rounded-full bg-surface overflow-hidden">
-                        <div className="h-full rounded-full bg-foreground/80" style={{ width: `${Math.min(100, pct)}%` }} />
-                      </div>
+                  >
+                    <div>
+                      <div className="text-xs font-semibold text-foreground">{p.title}</div>
+                      {p.topic && <div className="text-[11px] text-muted-foreground mt-0.5">{p.topic}</div>}
                     </div>
-                  )}
+                    <Badge variant="neutral" className="tabular-nums">{p.progressPct ?? 0}%</Badge>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        ) : tab === 'workspace' ? (
+          <div className="max-w-4xl space-y-4">
+            {!selectedSessionId ? (
+              <EmptyState icon={<MessageSquare className="w-6 h-6" />} title="No active Socratic session" description="Select a program with an active session to continue mentoring." />
+            ) : (
+              <>
+                <div className="space-y-3">
+                  {turns.map((turn, idx) => (
+                    <div
+                      key={idx}
+                      className={cn(
+                        'rounded-xl border p-4',
+                        turn.role === 'learner' || turn.role === 'user'
+                          ? 'bg-accent/40 border-border ml-8'
+                          : 'bg-card border-border mr-8',
+                      )}
+                    >
+                      <div className="text-[10px] font-semibold uppercase tracking-wider text-muted-foreground mb-1.5">
+                        {turn.role}
+                      </div>
+                      <MarkdownView content={turn.content} />
+                    </div>
+                  ))}
                 </div>
-              );
-            })
-          )}
-        </div>
-      )}
+                <div className="flex items-center gap-2 bg-card border border-border rounded-xl p-2.5">
+                  <input
+                    value={learnerMessage}
+                    onChange={(e) => setLearnerMessage(e.target.value)}
+                    onKeyDown={(e) => e.key === 'Enter' && void handleMentorTurn()}
+                    placeholder="Reply to your Socratic mentor…"
+                    className="flex-1 bg-transparent text-xs text-foreground placeholder:text-muted-foreground px-2 focus:outline-none"
+                  />
+                  <Button size="sm" variant="primary" disabled={busy || !learnerMessage.trim()} onClick={() => void handleMentorTurn()}>
+                    <Send className="w-3.5 h-3.5" />
+                    Send
+                  </Button>
+                </div>
+              </>
+            )}
+          </div>
+        ) : tab === 'review' ? (
+          <EmptyState
+            icon={<BookOpen className="w-6 h-6" />}
+            title="Spaced review queue up to date"
+            description="Completed concepts from your Mastery sessions will surface here for spaced recall."
+          />
+        ) : competencies.length === 0 ? (
+          <EmptyState icon={<Award className="w-6 h-6" />} title="No competency scores yet" />
+        ) : (
+          <div className="max-w-3xl space-y-3">
+            {competencies.map((c, idx) => (
+              <div key={idx} className="bg-card border border-border rounded-xl p-4 space-y-2">
+                <div className="flex items-center justify-between text-xs">
+                  <span className="font-semibold text-foreground flex items-center gap-1.5">
+                    <Sparkles className="w-3.5 h-3.5 text-ai" />
+                    {c.name}
+                  </span>
+                  <span className="font-mono tabular-nums text-muted-foreground">{c.score}%</span>
+                </div>
+                <div className="h-2 rounded-full bg-muted overflow-hidden">
+                  <div className="h-full bg-ai transition-all" style={{ width: `${Math.min(100, c.score)}%` }} />
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
     </PageFrame>
   );
 }

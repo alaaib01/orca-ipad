@@ -1,19 +1,24 @@
-import React, { useCallback, useRef } from 'react';
+import React, { useCallback, useEffect, useRef } from 'react';
 import {
+  ArrowRight,
   Bot,
   Columns2,
   FileCode2,
   FileDiff,
+  FolderTree,
+  GitBranch,
   GitCommitHorizontal,
+  ListChecks,
   Plus,
   Rows2,
   Terminal,
+  Workflow,
   X,
 } from 'lucide-react';
-import { useWorkbenchStore, useWorkspaceStore } from '@/state';
+import { useUiStore, useWorkbenchStore, useWorkspaceStore } from '@/state';
 import type { PaneTab, SplitNode } from '@/state';
 import { nativeBridge } from '@/native/bridge';
-import { Badge, Button, EmptyState, IconButton, cn } from '@/components/ui';
+import { Badge, IconButton, cn } from '@/components/ui';
 import { AgentChatPane } from '@/workbench/AgentChatPane';
 import { DiffPane } from '@/workbench/DiffPane';
 import { EditorPane } from '@/workbench/EditorPane';
@@ -46,16 +51,174 @@ function collectLeafPaneIds(node: SplitNode): string[] {
 function PaneContent({ paneId, tab }: { paneId: string; tab: PaneTab }) {
   switch (tab.kind) {
     case 'terminal':
-      return <TerminalPane key={tab.id} paneId={paneId} tab={tab} />;
+      return <TerminalPane paneId={paneId} tab={tab} />;
     case 'agent-session':
-      return <AgentChatPane key={tab.id} paneId={paneId} tab={tab} />;
+      return <AgentChatPane paneId={paneId} tab={tab} />;
     case 'editor':
-      return <EditorPane key={tab.id} paneId={paneId} tab={tab} />;
+      return <EditorPane paneId={paneId} tab={tab} />;
     case 'diff':
-      return <DiffPane key={tab.id} paneId={paneId} tab={tab} />;
+      return <DiffPane paneId={paneId} tab={tab} />;
     case 'git-graph':
-      return <GitGraphPane key={tab.id} paneId={paneId} tab={tab} />;
+      return <GitGraphPane paneId={paneId} tab={tab} />;
   }
+}
+
+/* --------------------------- Workbench Launcher --------------------------- */
+
+interface LauncherCard {
+  id: string;
+  title: string;
+  subtitle: string;
+  badge?: string;
+  icon: React.ReactNode;
+  accentClass: string;
+  onClick: () => void;
+}
+
+function WorkbenchLauncher({
+  onNewTerminal,
+  onNewAgent,
+}: {
+  onNewTerminal: () => void;
+  onNewAgent: () => void;
+}) {
+  const setActiveView = useUiStore((s) => s.setActiveView);
+  const setInspectorTab = useUiStore((s) => s.setInspectorTab);
+  const worktrees = useWorkspaceStore((s) => s.worktrees);
+  const activeWorktreeId = useWorkspaceStore((s) => s.activeWorktreeId);
+  const activeWorktree = worktrees.find((w) => w.id === activeWorktreeId);
+
+  const cards: LauncherCard[] = [
+    {
+      id: 'terminal',
+      title: 'New Terminal',
+      subtitle: 'Persistent remote PTY shell',
+      badge: '⌘T',
+      icon: <Terminal className="w-4 h-4" />,
+      accentClass: 'bg-foreground/10 text-foreground border-border',
+      onClick: onNewTerminal,
+    },
+    {
+      id: 'agent',
+      title: 'Launch AI Agent',
+      subtitle: 'Claude, Codex, or Gemini session',
+      badge: 'AI',
+      icon: <Bot className="w-4 h-4" />,
+      accentClass: 'bg-ai-action/15 text-ai-action border-ai-action/30',
+      onClick: onNewAgent,
+    },
+    {
+      id: 'git-control',
+      title: 'Git Control',
+      subtitle: 'Multi-repo status, branches & policies',
+      badge: 'Fork',
+      icon: <GitBranch className="w-4 h-4" />,
+      accentClass: 'bg-success/12 text-success border-success/25',
+      onClick: () => {
+        nativeBridge.haptic('light');
+        setActiveView('fork:git-control');
+      },
+    },
+    {
+      id: 'plans',
+      title: 'Plans',
+      subtitle: 'Implementation plans & work items',
+      badge: 'Fork',
+      icon: <ListChecks className="w-4 h-4" />,
+      accentClass: 'bg-unread/12 text-unread border-unread/25',
+      onClick: () => {
+        nativeBridge.haptic('light');
+        setActiveView('fork:plans');
+      },
+    },
+    {
+      id: 'orchestra',
+      title: 'Orchestra',
+      subtitle: 'Multi-agent DAG orchestration runs',
+      badge: 'Fork',
+      icon: <Workflow className="w-4 h-4" />,
+      accentClass: 'bg-warning/12 text-warning border-warning/25',
+      onClick: () => {
+        nativeBridge.haptic('light');
+        setActiveView('fork:orchestra');
+      },
+    },
+    {
+      id: 'files',
+      title: 'Browse Files',
+      subtitle: 'Open repository explorer in inspector',
+      badge: '⌘I',
+      icon: <FolderTree className="w-4 h-4" />,
+      accentClass: 'bg-surface text-foreground/85 border-border',
+      onClick: () => {
+        nativeBridge.haptic('light');
+        setInspectorTab('files');
+      },
+    },
+  ];
+
+  return (
+    <div className="flex-1 min-h-0 overflow-y-auto orca-scroll bg-editor-surface orca-hero-glow flex items-center justify-center p-5 sm:p-8">
+      <div className="w-full max-w-2xl space-y-6">
+        <div className="flex flex-col items-center text-center space-y-2.5">
+          <div className="w-11 h-11 rounded-[13px] bg-card border border-border [box-shadow:var(--shadow-card),var(--highlight-rim)] flex items-center justify-center">
+            <img src="/logo.svg" alt="Orca" className="w-6 h-6 dark:invert" />
+          </div>
+          <div className="space-y-1">
+            <h2 className="text-[15px] font-semibold tracking-tight text-foreground">
+              Workbench Launcher
+            </h2>
+            <p className="text-xs text-muted-foreground max-w-md">
+              {activeWorktree
+                ? `Active worktree: ${activeWorktree.branch || activeWorktree.name || activeWorktree.id}`
+                : 'Launch a persistent remote terminal, AI agent, or jump into Fork Studio.'}
+            </p>
+          </div>
+        </div>
+
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
+          {cards.map((card) => (
+            <button
+              key={card.id}
+              type="button"
+              onClick={card.onClick}
+              className="group orca-card orca-interactive-card rounded-[13px] p-3.5 text-left flex flex-col gap-3 cursor-pointer"
+            >
+              <div className="flex items-center justify-between gap-2">
+                <span
+                  className={cn(
+                    'w-8 h-8 rounded-[9px] border flex items-center justify-center shrink-0',
+                    card.accentClass
+                  )}
+                >
+                  {card.icon}
+                </span>
+                {card.badge && (
+                  <Badge
+                    variant={card.badge === 'Fork' || card.badge === 'AI' ? 'ai' : 'outline'}
+                    className="font-mono text-[10px]"
+                  >
+                    {card.badge}
+                  </Badge>
+                )}
+              </div>
+              <div className="space-y-0.5 min-w-0">
+                <div className="flex items-center justify-between gap-1">
+                  <span className="text-[13px] font-semibold tracking-tight text-foreground truncate">
+                    {card.title}
+                  </span>
+                  <ArrowRight className="w-3.5 h-3.5 text-muted-foreground/60 group-hover:text-foreground group-hover:translate-x-0.5 transition-all shrink-0" />
+                </div>
+                <p className="text-[11.5px] text-muted-foreground leading-snug line-clamp-2">
+                  {card.subtitle}
+                </p>
+              </div>
+            </button>
+          ))}
+        </div>
+      </div>
+    </div>
+  );
 }
 
 /* ------------------------------- Leaf Pane -------------------------------- */
@@ -113,14 +276,22 @@ function LeafPane({ paneId, canClosePane }: LeafPaneProps) {
       onPointerDown={() => {
         if (!isFocused) setActivePane(paneId);
       }}
-      className={cn(
-        'flex flex-col h-full w-full min-w-0 min-h-0 bg-editor-surface overflow-hidden',
-        isFocused && 'ring-1 ring-inset ring-border'
-      )}
+      className="relative flex flex-col h-full w-full min-w-0 min-h-0 bg-editor-surface overflow-hidden"
     >
-      {/* Per-pane tab bar */}
-      <div className="flex items-center justify-between gap-1 h-9 px-1.5 bg-sidebar border-b border-border shrink-0 select-none">
-        <div className="flex items-center gap-0.5 min-w-0 flex-1 overflow-x-auto orca-scroll">
+      {/* Subtle Focus Accent Hairline on Active Pane when Split */}
+      {canClosePane && (
+        <div
+          aria-hidden="true"
+          className={cn(
+            'h-[2px] w-full shrink-0 transition-colors duration-150',
+            isFocused ? 'bg-foreground/65' : 'bg-transparent'
+          )}
+        />
+      )}
+
+      {/* Elevated Per-Pane Tab Strip */}
+      <div className="flex items-center justify-between gap-1.5 h-10 px-2 bg-sidebar/90 border-b border-border shrink-0 select-none">
+        <div className="flex items-center gap-1 min-w-0 flex-1 overflow-x-auto orca-scroll py-1">
           {tabs.map((tab) => {
             const isTabActive = activeTab?.id === tab.id;
             return (
@@ -133,9 +304,9 @@ function LeafPane({ paneId, canClosePane }: LeafPaneProps) {
                   setActiveTab(paneId, tab.id);
                 }}
                 className={cn(
-                  'group flex items-center gap-1.5 h-7 pl-2.5 pr-1.5 rounded-md text-xs cursor-pointer transition-colors shrink-0 max-w-[180px]',
+                  'group flex items-center gap-1.5 h-7 pl-2.5 pr-1.5 rounded-[8px] text-xs cursor-pointer transition-all shrink-0 max-w-[196px]',
                   isTabActive
-                    ? 'bg-card text-foreground border border-border font-medium'
+                    ? 'bg-card text-foreground border border-border [box-shadow:var(--shadow-card),var(--highlight-rim)] font-medium'
                     : 'text-muted-foreground border border-transparent hover-surface hover-text-fg'
                 )}
               >
@@ -149,7 +320,7 @@ function LeafPane({ paneId, canClosePane }: LeafPaneProps) {
                     nativeBridge.haptic('light');
                     closeTab(paneId, tab.id);
                   }}
-                  className="p-0.5 rounded hover:bg-muted text-muted-foreground hover-text-fg cursor-pointer shrink-0"
+                  className="p-0.5 rounded-md hover:bg-muted text-muted-foreground hover-text-fg cursor-pointer shrink-0 transition-colors"
                 >
                   <X className="w-3 h-3" />
                 </button>
@@ -161,10 +332,10 @@ function LeafPane({ paneId, canClosePane }: LeafPaneProps) {
           </IconButton>
         </div>
 
-        {/* Pane split / close actions */}
-        <div className="flex items-center gap-0.5 shrink-0 pl-1 border-l border-border/60">
+        {/* Pane Split / Close Actions */}
+        <div className="flex items-center gap-0.5 shrink-0 pl-1.5 border-l border-border/70">
           <IconButton
-            label="Split side-by-side"
+            label="Split side-by-side (⌘\)"
             size="xs"
             onClick={() => {
               nativeBridge.haptic('light');
@@ -208,39 +379,26 @@ function LeafPane({ paneId, canClosePane }: LeafPaneProps) {
         </div>
       </div>
 
-      {/* Pane body */}
-      {activeTab ? (
-        <div className="flex-1 min-h-0 overflow-hidden">
-          <PaneContent paneId={paneId} tab={activeTab} />
+      {/* Pane Body — Keep ALL open tabs mounted with CSS so PTYs, streams & drafts stay alive */}
+      {tabs.length > 0 ? (
+        <div className="relative flex-1 min-h-0 overflow-hidden">
+          {tabs.map((tab) => {
+            const isTabActive = activeTab?.id === tab.id;
+            return (
+              <div
+                key={tab.id}
+                className={isTabActive ? 'h-full w-full' : 'hidden'}
+              >
+                <PaneContent paneId={paneId} tab={tab} />
+              </div>
+            );
+          })}
         </div>
       ) : (
-        <div className="flex-1 flex items-center justify-center bg-editor-surface">
-          <EmptyState
-            icon={<Terminal className="w-5 h-5" />}
-            title="Empty Workbench Pane"
-            description="Open a persistent remote terminal, AI agent session, or file from the inspector."
-            action={
-              <div className="flex items-center gap-2">
-                <Button
-                  size="sm"
-                  variant="primary"
-                  icon={<Terminal className="w-3.5 h-3.5" />}
-                  onClick={handleNewTerminal}
-                >
-                  New Terminal
-                </Button>
-                <Button
-                  size="sm"
-                  variant="secondary"
-                  icon={<Bot className="w-3.5 h-3.5 text-ai-action" />}
-                  onClick={handleNewAgent}
-                >
-                  New AI Agent
-                </Button>
-              </div>
-            }
-          />
-        </div>
+        <WorkbenchLauncher
+          onNewTerminal={handleNewTerminal}
+          onNewAgent={handleNewAgent}
+        />
       )}
     </div>
   );
@@ -256,13 +414,28 @@ interface SplitRendererProps {
 function SplitRenderer({ node, totalPanes }: SplitRendererProps) {
   const resizeSplit = useWorkbenchStore((s) => s.resizeSplit);
   const containerRef = useRef<HTMLDivElement>(null);
+  const dragCleanupRef = useRef<(() => void) | null>(null);
+
+  useEffect(() => {
+    return () => {
+      dragCleanupRef.current?.();
+      dragCleanupRef.current = null;
+    };
+  }, []);
 
   const handleDividerPointerDown = useCallback(
     (e: React.PointerEvent<HTMLDivElement>) => {
       if (node.type !== 'split') return;
       e.preventDefault();
+      dragCleanupRef.current?.();
+
       const target = e.currentTarget;
-      target.setPointerCapture(e.pointerId);
+      const pointerId = e.pointerId;
+      try {
+        target.setPointerCapture(pointerId);
+      } catch {
+        // Ignore if pointer capture is unavailable
+      }
 
       const container = containerRef.current;
       if (!container) return;
@@ -277,16 +450,22 @@ function SplitRenderer({ node, totalPanes }: SplitRendererProps) {
         resizeSplit(node.id, clamped);
       };
 
-      const onUp = () => {
-        target.releasePointerCapture(e.pointerId);
+      const cleanup = () => {
+        if (target.hasPointerCapture(pointerId)) {
+          target.releasePointerCapture(pointerId);
+        }
         window.removeEventListener('pointermove', onMove);
-        window.removeEventListener('pointerup', onUp);
-        window.removeEventListener('pointercancel', onUp);
+        window.removeEventListener('pointerup', cleanup);
+        window.removeEventListener('pointercancel', cleanup);
+        if (dragCleanupRef.current === cleanup) {
+          dragCleanupRef.current = null;
+        }
       };
 
+      dragCleanupRef.current = cleanup;
       window.addEventListener('pointermove', onMove);
-      window.addEventListener('pointerup', onUp);
-      window.addEventListener('pointercancel', onUp);
+      window.addEventListener('pointerup', cleanup);
+      window.addEventListener('pointercancel', cleanup);
     },
     [node, resizeSplit]
   );
@@ -314,26 +493,26 @@ function SplitRenderer({ node, totalPanes }: SplitRendererProps) {
         <SplitRenderer node={node.first} totalPanes={totalPanes} />
       </div>
 
-      {/* Touch-friendly 12px drag-to-resize divider with crisp 1px visual line */}
+      {/* Touch-friendly 14px drag-to-resize divider with crisp hairline & tactile handle pill */}
       <div
         role="separator"
         aria-orientation={isHorizontal ? 'vertical' : 'horizontal'}
         onPointerDown={handleDividerPointerDown}
         className={cn(
           'relative shrink-0 flex items-center justify-center touch-none select-none z-10 group',
-          isHorizontal ? 'w-3 -mx-[5.5px] cursor-col-resize' : 'h-3 -my-[5.5px] cursor-row-resize'
+          isHorizontal ? 'w-3.5 -mx-[6.5px] cursor-col-resize' : 'h-3.5 -my-[6.5px] cursor-row-resize'
         )}
       >
         <div
           className={cn(
-            'bg-border group-hover:bg-foreground/50 group-active:bg-foreground transition-colors',
+            'bg-border group-hover:bg-foreground/45 group-active:bg-foreground/80 transition-colors',
             isHorizontal ? 'w-[1px] group-hover:w-[2px] h-full' : 'h-[1px] group-hover:h-[2px] w-full'
           )}
         />
         <div
           className={cn(
-            'absolute rounded-full bg-muted-foreground/40 group-hover:bg-foreground/70 transition-colors',
-            isHorizontal ? 'w-1 h-7' : 'h-1 w-7'
+            'absolute rounded-full bg-surface border border-border group-hover:bg-foreground/80 group-hover:border-transparent group-active:scale-110 transition-all shadow-xs',
+            isHorizontal ? 'w-1.5 h-8' : 'h-1.5 w-8'
           )}
         />
       </div>
@@ -362,14 +541,21 @@ export function WorkbenchLayout({ tier }: WorkbenchLayoutProps) {
 
   const leafIds = collectLeafPaneIds(layout);
 
-  // On compact tier (<= 768px), focus a single pane at a time with a floating switcher
+  // On compact tier (<= 768px), focus a single pane while keeping others mounted via CSS
   if (tier === 'compact') {
     const focusedId = leafIds.includes(activePaneId) ? activePaneId : leafIds[0];
     return (
       <div className="relative flex flex-col h-full w-full min-w-0 min-h-0 overflow-hidden">
-        <LeafPane paneId={focusedId} canClosePane={leafIds.length > 1} />
+        {leafIds.map((pid) => (
+          <div
+            key={pid}
+            className={pid === focusedId ? 'h-full w-full' : 'hidden'}
+          >
+            <LeafPane paneId={pid} canClosePane={leafIds.length > 1} />
+          </div>
+        ))}
         {leafIds.length > 1 && (
-          <div className="absolute bottom-3 left-1/2 -translate-x-1/2 z-20 flex items-center gap-1 p-1 rounded-full bg-floating-surface backdrop-blur-xl border border-border shadow-lg pb-safe">
+          <div className="absolute bottom-3 left-1/2 -translate-x-1/2 z-20 flex items-center gap-1 p-1 rounded-full orca-popover pb-safe">
             {leafIds.map((pid, idx) => {
               const firstTab = panes[pid]?.[0];
               const active = pid === focusedId;
@@ -382,7 +568,7 @@ export function WorkbenchLayout({ tier }: WorkbenchLayoutProps) {
                     setActivePane(pid);
                   }}
                   className={cn(
-                    'h-7 px-3 rounded-full text-xs font-medium cursor-pointer transition-colors',
+                    'h-7 px-3 rounded-full text-xs font-medium cursor-pointer transition-all',
                     active
                       ? 'bg-primary text-primary-foreground'
                       : 'text-muted-foreground hover-surface'

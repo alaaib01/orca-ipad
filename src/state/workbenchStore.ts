@@ -20,6 +20,10 @@ export interface PaneTab {
   staged?: boolean
   dirty?: boolean
   badge?: string
+  metadata?: {
+    initialPrompt?: string
+    [key: string]: unknown
+  }
 }
 
 export type SplitDirection = 'horizontal' | 'vertical'
