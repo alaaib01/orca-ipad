@@ -1,0 +1,44 @@
+# Dependencies
+node_modules/
+.pnpm-store/
+
+# Web build outputs
+dist/
+.vite/
+.cache/
+
+# Generated iOS web bundle & Xcode build artifacts
+ios/OrcaIPad/WebBundle/
+ios/build/
+DerivedData/
+*.xcarchive
+*.ipa
+*.dSYM.zip
+*.dSYM
+*.xcuserdata/
+xcuserdata/
+*.xcscmblueprint
+*.xccheckout
+*.moved-aside
+*.hmap
+*.pbxuser
+*.mode1v3
+*.mode2v3
+*.perspectivev3
+
+# Tests & coverage
+coverage/
+test-results/
+
+# Environment & secrets
+.env
+.env.local
+.env.*.local
+
+# OS & editor files
+.DS_Store
+Thumbs.db
+*.log
+*.tmp
+.idea/
+.vscode/
