@@ -170,6 +170,63 @@ export const nativeBridge = {
     }
   },
 
+  async copyText(text: string): Promise<boolean> {
+    if (!text) return false
+    if (this.isNativeIPad) {
+      try {
+        await invokeNative<boolean>('copyToClipboard', { text })
+        return true
+      } catch {
+        // fall through to web clipboard
+      }
+    }
+    if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
+      try {
+        await navigator.clipboard.writeText(text)
+        return true
+      } catch {
+        // fall through to execCommand fallback
+      }
+    }
+    if (typeof document !== 'undefined') {
+      try {
+        const ta = document.createElement('textarea')
+        ta.value = text
+        ta.setAttribute('readonly', '')
+        ta.style.position = 'fixed'
+        ta.style.opacity = '0'
+        ta.style.pointerEvents = 'none'
+        document.body.appendChild(ta)
+        ta.select()
+        const ok = document.execCommand('copy')
+        document.body.removeChild(ta)
+        return ok
+      } catch {
+        return false
+      }
+    }
+    return false
+  },
+
+  async readText(): Promise<string> {
+    if (this.isNativeIPad) {
+      try {
+        const res = await invokeNative<string>('readFromClipboard')
+        return typeof res === 'string' ? res : ''
+      } catch {
+        // fall through to web clipboard
+      }
+    }
+    if (typeof navigator !== 'undefined' && navigator.clipboard?.readText) {
+      try {
+        return await navigator.clipboard.readText()
+      } catch {
+        return ''
+      }
+    }
+    return ''
+  },
+
   async shareText(text: string, title?: string): Promise<void> {
     if (this.isNativeIPad) {
       await invokeNative<void>('share', { text, ...(title ? { title } : {}) })

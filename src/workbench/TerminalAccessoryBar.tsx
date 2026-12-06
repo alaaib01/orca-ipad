@@ -4,13 +4,17 @@ import {
   ArrowLeft,
   ArrowRight,
   ArrowUp,
+  Check,
   ChevronDown,
+  ClipboardCopy,
   ClipboardPaste,
   CornerDownLeft,
   Delete,
   Eraser,
+  Keyboard,
   Minus,
   Plus,
+  TextSelect,
 } from 'lucide-react';
 import { nativeBridge } from '@/native/bridge';
 import { cn } from '@/components/ui';
@@ -18,36 +22,45 @@ import { cn } from '@/components/ui';
 export interface TerminalAccessoryBarProps {
   ctrlArmed: boolean;
   altArmed: boolean;
+  hasSelection: boolean;
+  selectMode: boolean;
+  keyboardOpen: boolean;
+  copiedFlash: boolean;
   onToggleCtrl: () => void;
   onToggleAlt: () => void;
   onSendRaw: (seq: string) => void;
+  onCopy: () => void;
   onPaste: () => void;
+  onToggleSelectMode: () => void;
   onClear: () => void;
   onFontDelta: (delta: number) => void;
-  onHideKeyboard: () => void;
+  onToggleKeyboard: () => void;
   fontSize: number;
 }
 
 interface KeyBtnProps {
   label: string;
   title?: string;
-  armedTone?: 'violet' | 'amber' | null;
+  armedTone?: 'violet' | 'amber' | 'success' | null;
   danger?: boolean;
   onPress: () => void;
   children?: React.ReactNode;
 }
 
 function KeyBtn({ label, title, armedTone, danger, onPress, children }: KeyBtnProps) {
+  const keepFocus = (e: React.SyntheticEvent) => {
+    // Prevent stealing focus from xterm textarea on iPadOS WKWebView
+    e.preventDefault();
+  };
+
   return (
     <button
       type="button"
       title={title ?? label}
       aria-label={label}
       aria-pressed={Boolean(armedTone)}
-      onPointerDown={(e) => {
-        // Prevent stealing focus from xterm textarea on iPadOS
-        e.preventDefault();
-      }}
+      onPointerDown={keepFocus}
+      onMouseDown={keepFocus}
       onClick={() => {
         nativeBridge.haptic('light');
         onPress();
@@ -58,9 +71,11 @@ function KeyBtn({ label, title, armedTone, danger, onPress, children }: KeyBtnPr
           ? 'bg-ai-action/20 text-ai-action border-ai-action/50 ring-2 ring-ai-action/40 [box-shadow:var(--highlight-rim)]'
           : armedTone === 'amber'
             ? 'bg-warning/20 text-warning border-warning/50 ring-2 ring-warning/40 [box-shadow:var(--highlight-rim)]'
-            : danger
-              ? 'bg-destructive/12 text-destructive border-destructive/30 hover:bg-destructive/20'
-              : 'bg-card text-foreground border-border [box-shadow:var(--shadow-button),var(--highlight-rim)] hover:bg-surface'
+            : armedTone === 'success'
+              ? 'bg-success/15 text-success border-success/40 [box-shadow:var(--highlight-rim)]'
+              : danger
+                ? 'bg-destructive/12 text-destructive border-destructive/30 hover:bg-destructive/20'
+                : 'bg-card text-foreground border-border [box-shadow:var(--shadow-button),var(--highlight-rim)] hover:bg-surface'
       )}
     >
       {children ?? label}
@@ -71,18 +86,26 @@ function KeyBtn({ label, title, armedTone, danger, onPress, children }: KeyBtnPr
 export function TerminalAccessoryBar({
   ctrlArmed,
   altArmed,
+  hasSelection,
+  selectMode,
+  keyboardOpen,
+  copiedFlash,
   onToggleCtrl,
   onToggleAlt,
   onSendRaw,
+  onCopy,
   onPaste,
+  onToggleSelectMode,
   onClear,
   onFontDelta,
-  onHideKeyboard,
+  onToggleKeyboard,
   fontSize,
 }: TerminalAccessoryBarProps) {
   return (
     <div
       aria-label="Terminal Accessory Bar"
+      onPointerDown={(e) => e.preventDefault()}
+      onMouseDown={(e) => e.preventDefault()}
       className="h-12 px-2.5 border-t border-border orca-glass flex items-center gap-1.5 overflow-x-auto orca-scroll overscroll-contain shrink-0 select-none"
     >
       {/* Modifiers Group */}
@@ -150,8 +173,32 @@ export function TerminalAccessoryBar({
 
       <div className="w-px h-5 bg-border shrink-0 mx-0.5" />
 
-      {/* Controls Group */}
+      {/* Selection & Clipboard Group */}
       <div className="inline-flex items-center gap-1 shrink-0">
+        <KeyBtn
+          label={selectMode ? 'Exit text selection mode' : 'Select terminal text'}
+          armedTone={selectMode ? 'violet' : null}
+          onPress={onToggleSelectMode}
+        >
+          <TextSelect className="w-3.5 h-3.5" />
+          <span className="font-sans text-[11px]">
+            {selectMode ? 'Done' : 'Select'}
+          </span>
+        </KeyBtn>
+        <KeyBtn
+          label={hasSelection ? 'Copy selection' : 'Copy visible screen'}
+          armedTone={copiedFlash ? 'success' : hasSelection ? 'violet' : null}
+          onPress={onCopy}
+        >
+          {copiedFlash ? (
+            <Check className="w-3.5 h-3.5" />
+          ) : (
+            <ClipboardCopy className="w-3.5 h-3.5" />
+          )}
+          <span className="font-sans text-[11px]">
+            {copiedFlash ? 'Copied' : 'Copy'}
+          </span>
+        </KeyBtn>
         <KeyBtn label="Paste" onPress={onPaste}>
           <ClipboardPaste className="w-3.5 h-3.5" />
           <span className="font-sans text-[11px]">Paste</span>
@@ -179,8 +226,15 @@ export function TerminalAccessoryBar({
       </div>
 
       <div className="ml-auto shrink-0 pl-1">
-        <KeyBtn label="Hide Keyboard" onPress={onHideKeyboard}>
-          <ChevronDown className="w-4 h-4" />
+        <KeyBtn
+          label={keyboardOpen ? 'Hide Keyboard' : 'Show Keyboard'}
+          onPress={onToggleKeyboard}
+        >
+          {keyboardOpen ? (
+            <ChevronDown className="w-4 h-4" />
+          ) : (
+            <Keyboard className="w-4 h-4" />
+          )}
         </KeyBtn>
       </div>
     </div>

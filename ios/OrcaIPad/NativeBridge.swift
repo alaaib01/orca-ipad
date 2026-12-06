@@ -77,10 +77,20 @@ final class NativeBridge: NSObject, WKScriptMessageHandler {
 
         case "copyToClipboard":
             if let text = payload["text"] as? String {
-                UIPasteboard.general.string = text
+                DispatchQueue.main.async {
+                    UIPasteboard.general.string = text
+                }
             }
             if let requestId {
                 resolveJS(requestId: requestId, result: true, error: nil)
+            }
+
+        case "readFromClipboard":
+            DispatchQueue.main.async { [weak self] in
+                let text = UIPasteboard.general.string ?? ""
+                if let requestId {
+                    self?.resolveJS(requestId: requestId, result: text, error: nil)
+                }
             }
 
         case "openExternalUrl":

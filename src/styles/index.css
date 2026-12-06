@@ -383,6 +383,7 @@
   width: 100%;
   background-color: var(--editor-surface);
   overflow: hidden;
+  -webkit-touch-callout: none;
 }
 .orca-xterm-container .xterm {
   height: 100%;
@@ -394,6 +395,14 @@
   -webkit-overflow-scrolling: touch;
 }
 .orca-xterm-container .xterm-screen {
+  font-family: var(--font-mono);
+}
+
+/* Native iPadOS selectable terminal text overlay (Select Mode) */
+.orca-term-select-overlay {
+  -webkit-user-select: text;
+  user-select: text;
+  -webkit-touch-callout: default;
   font-family: var(--font-mono);
 }
 
