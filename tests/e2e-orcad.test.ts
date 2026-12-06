@@ -170,24 +170,15 @@ describe.skipIf(!HAS_ORCAD)('live orcad E2E (E2EE v2 + RPC v3 + Binary Terminal 
 
   it('spawns a real remote PTY, streams binary TerminalStreamFrame v1 output, resizes, and survives disconnect/reconnect', async () => {
     // 1. Create a real PTY in the registered workspace
-    const created = (await terminalApi.create({
+    const created = await terminalApi.create({
       worktree: workspaceSelector,
       cwd: '/Volumes/dev/orca-ipad',
       cols: 100,
       rows: 30
-    })) as Record<string, unknown>
-    const nested =
-      typeof created?.terminal === 'object' && created.terminal !== null
-        ? (created.terminal as Record<string, unknown>)
-        : null
-    const terminalHandle =
-      (typeof created?.terminal === 'string' ? created.terminal : null) ??
-      (typeof nested?.handle === 'string' ? nested.handle : null) ??
-      (typeof nested?.id === 'string' ? nested.id : null) ??
-      (typeof created?.handle === 'string' ? created.handle : null) ??
-      (typeof created?.id === 'string' ? created.id : null) ??
-      (typeof created?.terminalId === 'string' ? created.terminalId : null)
-    expect(terminalHandle).toBeTruthy()
+    })
+    const terminalHandle = created.handle || created.id
+    expect(typeof terminalHandle).toBe('string')
+    expect(terminalHandle.length).toBeGreaterThan(0)
 
     // 2. Subscribe with binary terminal stream v1 enabled
     let capturedOutput = ''

@@ -383,10 +383,74 @@ export const workspacesApi = {
 // Terminals (PTY + Binary TerminalStreamFrame v1)
 // ---------------------------------------------------------------------------
 
+function generateAgentOperationId(): string {
+  const bytes = new Uint8Array(16)
+  if (globalThis.crypto?.getRandomValues) {
+    globalThis.crypto.getRandomValues(bytes)
+  } else {
+    for (let i = 0; i < 16; i++) bytes[i] = Math.floor(Math.random() * 256)
+  }
+  const hex32 = Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('')
+  return `${Date.now()}-${hex32}`
+}
+
+export function normalizeTerminalSessionInfo(raw: unknown): TerminalSessionInfo {
+  const root =
+    typeof raw === 'object' && raw !== null ? (raw as Record<string, unknown>) : {}
+  const inner =
+    typeof root.terminal === 'object' && root.terminal !== null
+      ? (root.terminal as Record<string, unknown>)
+      : root
+
+  const handle =
+    (typeof inner.handle === 'string' && inner.handle) ||
+    (typeof root.handle === 'string' && root.handle) ||
+    (typeof root.terminal === 'string' && root.terminal) ||
+    (typeof inner.id === 'string' && inner.id) ||
+    (typeof root.id === 'string' && root.id) ||
+    (typeof inner.ptyId === 'string' && inner.ptyId) ||
+    ''
+
+  const id =
+    handle ||
+    (typeof inner.id === 'string' && inner.id) ||
+    (typeof root.id === 'string' && root.id) ||
+    ''
+
+  return {
+    ...inner,
+    id,
+    handle: handle || undefined,
+    terminal: handle || undefined,
+    title:
+      typeof inner.title === 'string' && inner.title
+        ? inner.title
+        : typeof root.title === 'string' && root.title
+          ? root.title
+          : undefined,
+    cwd: typeof inner.cwd === 'string' ? inner.cwd : undefined,
+    worktreeId: typeof inner.worktreeId === 'string' ? inner.worktreeId : undefined,
+    cols: typeof inner.cols === 'number' ? inner.cols : undefined,
+    rows: typeof inner.rows === 'number' ? inner.rows : undefined,
+    agentId:
+      typeof inner.agentId === 'string' || inner.agentId === null
+        ? (inner.agentId as string | null)
+        : undefined,
+    running: typeof inner.running === 'boolean' ? inner.running : undefined
+  }
+}
+
 export const terminalApi = {
-  list: (worktree?: string) =>
-    orcaRpc.call<TerminalSessionInfo[]>('terminal.list', worktree ? { worktree } : {}),
-  create: (params: {
+  list: async (worktree?: string): Promise<TerminalSessionInfo[]> => {
+    const raw = await orcaRpc.call<unknown>('terminal.list', worktree ? { worktree } : {})
+    const list = Array.isArray(raw)
+      ? raw
+      : typeof raw === 'object' && raw !== null && Array.isArray((raw as { terminals?: unknown[] }).terminals)
+        ? (raw as { terminals: unknown[] }).terminals
+        : []
+    return list.map(normalizeTerminalSessionInfo).filter((t) => Boolean(t.handle || t.id))
+  },
+  create: async (params: {
     worktree?: string
     cwd?: string
     worktreeId?: string
@@ -394,17 +458,17 @@ export const terminalApi = {
     command?: string
     cols?: number
     rows?: number
-  }) => {
+  }): Promise<TerminalSessionInfo> => {
     const worktree =
       params.worktree ?? (params.worktreeId ? `id:${params.worktreeId}` : params.cwd)
-    return orcaRpc.call<TerminalSessionInfo>('terminal.create', {
+    const raw = await orcaRpc.call<unknown>('terminal.create', {
       ...(worktree ? { worktree } : {}),
-      ...(params.cwd ? { cwd: params.cwd } : {}),
       ...(params.title ? { title: params.title } : {}),
       ...(params.command ? { command: params.command } : {}),
       ...(params.cols ? { cols: params.cols } : {}),
       ...(params.rows ? { rows: params.rows } : {})
     })
+    return normalizeTerminalSessionInfo(raw)
   },
   close: (terminal: string) => orcaRpc.call<void>('terminal.close', { terminal }),
   stop: (worktree: string) => orcaRpc.call<void>('terminal.stop', { worktree }),
@@ -458,23 +522,29 @@ export const terminalApi = {
   unsubscribe: (terminal: string) => orcaRpc.call<void>('terminal.unsubscribe', { terminal }),
   openMultiplex: (handlers: RpcSubscriptionHandlers<unknown>): RpcSubscriptionHandle =>
     orcaRpc.subscribe('terminal.multiplex', {}, handlers),
-  ensureAgentSession: (params: { worktree: string; agent: string }) =>
-    orcaRpc.call<TerminalSessionInfo>('terminal.ensureAgentSession', params),
-  createAgentSession: (params: {
+  ensureAgentSession: async (params: {
+    worktree: string
+    agent: string
+  }): Promise<TerminalSessionInfo> => {
+    const raw = await orcaRpc.call<unknown>('terminal.ensureAgentSession', params)
+    return normalizeTerminalSessionInfo(raw)
+  },
+  createAgentSession: async (params: {
     worktree?: string
     worktreeId?: string
     cwd?: string
     agent?: string
     agentId?: string
-  }) => {
+  }): Promise<TerminalSessionInfo> => {
     const worktree =
       params.worktree ?? (params.worktreeId ? `id:${params.worktreeId}` : params.cwd ?? '')
     const agent = params.agent ?? params.agentId ?? 'claude'
-    return orcaRpc.call<TerminalSessionInfo>('terminal.createAgentSession', {
-      clientOperationId: generateUuid(),
+    const raw = await orcaRpc.call<unknown>('terminal.createAgentSession', {
+      clientOperationId: generateAgentOperationId(),
       worktree,
       agent
     })
+    return normalizeTerminalSessionInfo(raw)
   }
 }
 

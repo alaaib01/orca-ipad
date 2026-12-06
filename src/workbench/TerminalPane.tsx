@@ -333,9 +333,12 @@ export function TerminalPane({ paneId, tab }: TerminalPaneProps) {
         const cols = xtermRef.current?.cols || 100;
         const rows = xtermRef.current?.rows || 32;
         const worktreeTarget =
-          tab.cwd || (tab.worktreeId ? `id:${tab.worktreeId}` : undefined);
+          tab.worktreeId ? `id:${tab.worktreeId}` : tab.cwd || undefined;
 
-        let termId = terminalIdRef.current;
+        let termId =
+          typeof terminalIdRef.current === 'string' && terminalIdRef.current.length > 0
+            ? terminalIdRef.current
+            : null;
         if (!termId) {
           const created = tab.agentId
             ? await terminalApi.createAgentSession({
@@ -351,7 +354,15 @@ export function TerminalPane({ paneId, tab }: TerminalPaneProps) {
                 rows,
               });
           if (cancelled) return;
-          termId = created.terminal || created.id;
+          const resolvedHandle =
+            (typeof created.handle === 'string' && created.handle) ||
+            (typeof created.terminal === 'string' && created.terminal) ||
+            (typeof created.id === 'string' && created.id) ||
+            '';
+          if (!resolvedHandle) {
+            throw new Error('Remote host did not return a terminal handle.');
+          }
+          termId = resolvedHandle;
           terminalIdRef.current = termId;
           updateTab(paneId, tab.id, {
             terminalId: termId,
@@ -458,6 +469,11 @@ export function TerminalPane({ paneId, tab }: TerminalPaneProps) {
               if (typeof obj.snapshot === 'string') {
                 xtermRef.current?.reset();
                 xtermRef.current?.write(obj.snapshot);
+                setTermState('live');
+              } else if (Array.isArray(obj.lines) && obj.lines.length > 0) {
+                xtermRef.current?.write(
+                  obj.lines.map((l) => String(l)).join('\r\n') + '\r\n'
+                );
                 setTermState('live');
               } else if (typeof obj.data === 'string') {
                 xtermRef.current?.write(obj.data);
