@@ -17,9 +17,9 @@ A complete, production-quality, iPad-first engineering workstation connecting to
   - Workspaces, Repositories, Git Worktrees, Folder Workspaces, Sparse Checkouts.
   - File Explorer, Ripgrep Search, File Editing, Unified/Split Diffs, Git Staging/Commits/Branches/Graph/Conflicts, Listening Ports, PR Checks.
   - Top-level views: Workbench, Tasks (GitHub/GitLab/Linear/Jira), Activity Inbox, Automations, Artifacts, Skills, Plugins, Workspace Disk Space, Bots, Settings.
-- **Private Fork Pages (10 Pages in 3 Collapsible Groups, all feature-flagged default ON)**:
+- **Private Fork Pages (9 Pages in 3 Collapsible Groups, all feature-flagged default ON)**:
   - *Workflows*: **Git Control** (`fork.git-control.call`), **Plans** (`fork.plans.call`), **Reports** (`fork.reports.call`), **Orchestra** (`fork.orchestra.call`).
-  - *Agent tools*: **Skills & Agent Context** (`fork.skills-context.call`), **AI Memory Maintenance** (`fork.memoryMaintenance.*`), **Prompt Refiner** (`fork.promptRefiner.*`), **AI Usage** (`fork.usage.*` / provider usage RPCs).
+  - *Agent tools*: **Skills & Agent Context** (`fork.skills-context.call`), **AI Memory Maintenance** (`fork.memoryMaintenance.*`), **Prompt Refiner** (`fork.promptRefiner.*`), **AI Usage** (`accounts.list` / `accounts.subscribe` + `usage.call`).
   - *Engineering*: **Engineering Mastery** (`fork.mastery.call`).
   - *iPad Web Parity*: `fork.ipadParity.*` RPCs.
 
@@ -61,7 +61,7 @@ A complete, production-quality, iPad-first engineering workstation connecting to
 
 ### 5.2 RPC Client (`src/rpc/index.ts`)
 - Exports singleton `orcaRpc` (with `.call<T>(method, params?)`, `.subscribe(event, handler)`, `.terminal` stream manager) and typed domain modules:
-  - `workspacesApi`, `terminalApi`, `agentApi`, `gitApi`, `filesApi`, `tasksApi`, `activityApi`, `automationsApi`, `artifactsApi`, `skillsApi`, `pluginsApi`, `spaceApi`, `botsApi`, `settingsApi`, `forkApi` (covering all 10 fork pages + `ipadParity`).
+  - `workspacesApi`, `terminalApi`, `agentApi`, `gitApi`, `filesApi`, `tasksApi`, `activityApi`, `automationsApi`, `artifactsApi`, `skillsApi`, `pluginsApi`, `spaceApi`, `botsApi`, `settingsApi`, `forkApi` (covering all 9 fork pages + `ipadParity`).
 
 ### 5.3 Native Bridge (`src/native/bridge.ts`)
 - `nativeBridge`: `isNativeIPad`, `getPairingRecord()`, `savePairingRecord(json)`, `clearPairingRecord()`, `haptic(style)`, `shareText(text, title?)`, `onLifecycle(cb)`, `onHardwareShortcut(cb)`. Gracefully falls back to `localStorage` / Web APIs when running in a standard browser.
@@ -91,9 +91,13 @@ A complete, production-quality, iPad-first engineering workstation connecting to
   - Projects now open collapsed by default; regenerated opaque full-bleed 1024×1024 `AppIcon.png` (zero white surround); replaced `logo.svg` filter hack with inline `currentColor` `<OrcaLogo />`; enforced `claude` default AI agent across all launchers + Settings selector.
   - Added end-to-end native iPadOS APNs Push Notifications (`PushNotificationManager.swift`, `OrcaIPad.entitlements`, `UIBackgroundModes: remote-notification`, `src/native/push.ts`, auto-register on connect/foreground, tap-to-worktree routing, and `Settings -> Push Notifications` with filters + Send Test Push).
   - Rebuilt **Plans**, **Reports**, and **Orchestra** to full desktop parity (all 20 `fork.plans.call` store+sidecar ops, all 4 record ops + zoom/edit/archive/plan-link, and all 11 `fork.orchestra.call` ops + merged server/workflow runs, 5-tab run inspector with Live DAG/Kanban/Workers/Decisions/Workflow, and full 15-step-type Visual Workflow Designer with 5 built-in templates, schedules, triggers, inputs, limits, and version history).
+  - Removed **Graphify** completely (`GraphifyPage.tsx`, navigation, store flags, RPC client, and docs; now 9 fork pages).
+  - Rebuilt **Skills & Agent Context** (zero raw JSON; 4 visual tabs — Projects, Catalog & Groups, Status, Sources — with GroupEditorModal, debounced `resolve`, diff viewer, and two-step `confirmToken` preview/apply flow) and **AI Memory Maintenance** (full desktop parity across Review/Overview/Consolidation/Audit, Memory Browser/Try Task, Sessions/Handoff/Cleanup, and Activity/Run History/Automated Triggers with persistent Scope Toolbar and model ceiling `<= claude-sonnet-5-5`).
+  - Rebuilt **AI Usage** to bind live `accounts.list({ refreshUsage: true })` + `accounts.subscribe` (`AccountsSnapshot.rateLimits`, multi-account Claude/Codex switching, Antigravity + single-login providers, Used%/Remaining% toggle, reset countdowns, credits/balances) plus `usage.call` Token & Cost Analytics (`getSnapshot` with `{ scope, range }`).
+  - Fixed all **Git Control** RPC ops (`fork.git-control.call`) to pass `cwd` instead of `repoPath` (resolving `invalid input: expected string, received undefined` across Stashes, Reflog, Conflicts, Reviews, Pipelines) and added the full **Worktrees** tab (`worktreesList`, Add Worktree, Prune, Lock/Unlock, Open in Workbench, Inspect Here, Copy Path, confirmed Remove).
 - **Live Browser & iPad Pro 13-inch (M5) Simulator QA**:
   - Verified live E2EE v2 pairing against `orcad` at `1366×1024` (0 console errors, 0 HTTP errors).
   - Verified Obsidian Studio (dark) & Paper Precision (light) themes (`@custom-variant dark` fixed manual dark-mode toggle), first-class Fork Studio navigation (IconRail pinned Fork Studio popover + 4 flagship shortcuts + ContextSidebar `FORK STUDIO (10)` + CommandPalette), structured AI Usage provider cards, full-height Orchestra layout, and persistent terminal/tab mounting.
 
 ## 8. Outstanding Issues
-- None. All core features, all 10 private fork pages, native iPadOS app shell, live E2EE v2 + binary PTY E2E tests, and iPad Simulator launch verified.
+- None. All core features, all 9 private fork pages, native iPadOS app shell, live E2EE v2 + binary PTY E2E tests, and iPad Simulator launch verified.

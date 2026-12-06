@@ -128,7 +128,7 @@ export function UsagePage() {
     void loadAccounts(true);
 
     const handle = forkApi.usage.subscribeAccounts({
-      onEvent: (event) => {
+      onData: (event) => {
         setAccountsSnapshot((prev) => applyAccountsStreamEvent(prev, event));
         setNow(Date.now());
       },

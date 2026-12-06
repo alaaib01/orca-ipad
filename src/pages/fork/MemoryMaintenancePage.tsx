@@ -1,147 +1,401 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
-  Archive,
+  BookOpen,
   Brain,
-  CheckCircle2,
+  CircleCheck,
+  FolderGit2,
+  GitBranch,
   History,
-  Search,
-  Sparkles,
-  Trash2,
+  Terminal,
 } from 'lucide-react';
-import { forkApi } from '@/rpc';
+import { agentApi, forkApi } from '@/rpc';
 import { useConnectionStore, useWorkspaceStore } from '@/state';
-import {
-  Badge,
-  Button,
-  EmptyState,
-  LoadingState,
-  SegmentedControl,
-} from '@/components/ui';
+import { Badge, SegmentedControl } from '@/components/ui';
 import { PageFrame } from '../PageShell';
-
-type MemoryTab = 'review' | 'memory' | 'sessions' | 'activity';
+import { ReviewSection } from './memory-maintenance/ReviewSection';
+import { MemorySection } from './memory-maintenance/MemorySection';
+import { SessionsSection } from './memory-maintenance/SessionsSection';
+import { ActivitySection } from './memory-maintenance/ActivitySection';
+import {
+  HANDOFF_MAX_SESSIONS_MEASURED,
+  computeAttentionItems,
+  extractModelIds,
+  filterAllowedModels,
+  normalizeVaultSessions,
+  parseBrowseResult,
+  parseCleanupPreview,
+  parseMaintenanceRuns,
+  parseRunStats,
+  parseTriggerView,
+  pickDefaultModel,
+  type ActivitySubTab,
+  type BrowseMemoryResult,
+  type CleanupClass,
+  type CleanupPreview,
+  type CleanupSession,
+  type MaintenanceAgent,
+  type MaintenanceJumpTarget,
+  type MaintenanceRun,
+  type MemorySubTab,
+  type OccupancyMeasurement,
+  type ReviewSubTab,
+  type RunStats,
+  type ScopeKind,
+  type SessionsSubTab,
+  type TopSection,
+  type TriggerView,
+} from './memory-maintenance/types';
 
 export function MemoryMaintenancePage() {
   const connStatus = useConnectionStore((s) => s.status);
-  const cwd = useWorkspaceStore((s) => s.activeWorktreePath);
+  const repos = useWorkspaceStore((s) => s.repos);
+  const worktrees = useWorkspaceStore((s) => s.worktrees);
+  const activeRepoId = useWorkspaceStore((s) => s.activeRepoId);
+  const activeWorktreeId = useWorkspaceStore((s) => s.activeWorktreeId);
 
-  const [tab, setTab] = useState<MemoryTab>('review');
-  const [agent, setAgent] = useState<'claude' | 'codex'>('claude');
-  const [capabilities, setCapabilities] = useState<unknown>(null);
-  const [previewResult, setPreviewResult] = useState<unknown>(null);
-  const [browseResult, setBrowseResult] = useState<Record<string, unknown>[]>([]);
-  const [runs, setRuns] = useState<Record<string, unknown>[]>([]);
-  const [stats, setStats] = useState<Record<string, unknown> | null>(null);
-  const [memoryOutput, setMemoryOutput] = useState<unknown>(null);
-  const [loading, setLoading] = useState(false);
-  const [busy, setBusy] = useState(false);
+  // Scope state
+  const [scopeKind, setScopeKind] = useState<ScopeKind>('project');
+  const [pickedRepoId, setPickedRepoId] = useState<string | null>(null);
+  const [pickedWorktreeId, setPickedWorktreeId] = useState<string | null>(null);
+  const [agent, setAgent] = useState<MaintenanceAgent>('claude');
+
+  // Navigation state (4 top-level sections + per-section sub-tabs)
+  const [section, setSection] = useState<TopSection>('review');
+  const [reviewSubTab, setReviewSubTab] = useState<ReviewSubTab>('overview');
+  const [memorySubTab, setMemorySubTab] = useState<MemorySubTab>('browser');
+  const [sessionsSubTab, setSessionsSubTab] = useState<SessionsSubTab>('list');
+  const [activitySubTab, setActivitySubTab] = useState<ActivitySubTab>('history');
+
+  // Models (enforcing claude-sonnet-5-5 ceiling)
+  const [rawCatalogByAgent, setRawCatalogByAgent] = useState<Record<MaintenanceAgent, string[]>>({
+    claude: [],
+    codex: [],
+  });
+  const [selectedModelByAgent, setSelectedModelByAgent] = useState<
+    Record<MaintenanceAgent, string>
+  >({
+    claude: '',
+    codex: '',
+  });
+
+  // Data state
+  const [sessions, setSessions] = useState<CleanupSession[]>([]);
+  const [occupancy, setOccupancy] = useState<Record<string, OccupancyMeasurement | null>>({});
+  const [cleanupPreview, setCleanupPreview] = useState<CleanupPreview | null>(null);
+  const [browseData, setBrowseData] = useState<BrowseMemoryResult | null>(null);
+  const [runs, setRuns] = useState<MaintenanceRun[]>([]);
+  const [stats, setStats] = useState<RunStats | null>(null);
+  const [triggerView, setTriggerView] = useState<TriggerView | null>(null);
+
+  // Loading & error state
+  const [loadingSessions, setLoadingSessions] = useState(false);
+  const [loadingCleanup, setLoadingCleanup] = useState(false);
+  const [loadingBrowse, setLoadingBrowse] = useState(false);
+  const [loadingMeta, setLoadingMeta] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  const load = useCallback(async () => {
-    if (connStatus !== 'connected') return;
-    setLoading(true);
-    setError(null);
-    try {
-      const [caps, hist] = await Promise.all([
-        forkApi.memoryMaintenance.capabilities().catch(() => null),
-        forkApi.memoryMaintenance.history(),
-      ]);
-      setCapabilities(caps);
-      setRuns((hist.runs ?? []) as Record<string, unknown>[]);
-      setStats((hist.stats as Record<string, unknown>) ?? null);
+  const scopeLoadSeqRef = useRef(0);
 
-      if (tab === 'sessions') {
-        const res = (await forkApi.memoryMaintenance.browse(
-          agent,
-          cwd ? [cwd] : [],
-        )) as Record<string, unknown>[] | { sessions?: Record<string, unknown>[]; items?: Record<string, unknown>[] };
-        const list = Array.isArray(res)
-          ? res
-          : Array.isArray(res?.sessions)
-            ? res.sessions
-            : Array.isArray(res?.items)
-              ? res.items
-              : [];
-        setBrowseResult(list);
+  // Resolve effective repo & worktree from store + picks
+  const effectiveRepoId = useMemo(() => {
+    if (pickedRepoId && repos.some((r) => r.id === pickedRepoId)) return pickedRepoId;
+    if (activeRepoId && repos.some((r) => r.id === activeRepoId)) return activeRepoId;
+    return repos[0]?.id ?? null;
+  }, [pickedRepoId, activeRepoId, repos]);
+
+  const repoWorktrees = useMemo(() => {
+    if (!effectiveRepoId) return worktrees;
+    const matched = worktrees.filter((w) => w.repoId === effectiveRepoId);
+    return matched.length > 0 ? matched : worktrees;
+  }, [effectiveRepoId, worktrees]);
+
+  const effectiveWorktreeId = useMemo(() => {
+    if (pickedWorktreeId && repoWorktrees.some((w) => w.id === pickedWorktreeId)) {
+      return pickedWorktreeId;
+    }
+    if (activeWorktreeId && repoWorktrees.some((w) => w.id === activeWorktreeId)) {
+      return activeWorktreeId;
+    }
+    return repoWorktrees[0]?.id ?? null;
+  }, [pickedWorktreeId, activeWorktreeId, repoWorktrees]);
+
+  // Compute scopePaths: in Whole Project mode, parent repo path leads followed by all its worktrees
+  const scopePaths = useMemo(() => {
+    if (scopeKind === 'workspace') {
+      const wt = repoWorktrees.find((w) => w.id === effectiveWorktreeId);
+      return wt?.path ? [wt.path] : [];
+    }
+    const repo = repos.find((r) => r.id === effectiveRepoId);
+    const out: string[] = [];
+    const seen = new Set<string>();
+    const add = (p?: string | null) => {
+      if (p && !seen.has(p)) {
+        seen.add(p);
+        out.push(p);
+      }
+    };
+    add(repo?.path);
+    for (const wt of repoWorktrees) add(wt.path);
+    return out;
+  }, [scopeKind, repos, effectiveRepoId, repoWorktrees, effectiveWorktreeId]);
+
+  const scopeKey = useMemo(() => JSON.stringify(scopePaths), [scopePaths]);
+
+  const workspaceDescriptors = useMemo(() => {
+    const folderRepoIds = new Set(repos.filter((r) => r.kind === 'folder').map((r) => r.id));
+    return worktrees
+      .filter((w) => Boolean(w.path))
+      .map((w) => ({
+        path: w.path,
+        folder: w.workspaceKind === 'folder-workspace' || folderRepoIds.has(w.repoId ?? ''),
+      }));
+  }, [repos, worktrees]);
+
+  const workspaceDescRef = useRef(workspaceDescriptors);
+  useEffect(() => {
+    workspaceDescRef.current = workspaceDescriptors;
+  }, [workspaceDescriptors]);
+
+  // Allowed models per agent (strictly enforcing claude-sonnet-5-5 ceiling)
+  const allowedModelsByAgent = useMemo<Record<MaintenanceAgent, string[]>>(
+    () => ({
+      claude: filterAllowedModels('claude', rawCatalogByAgent.claude),
+      codex: filterAllowedModels('codex', rawCatalogByAgent.codex),
+    }),
+    [rawCatalogByAgent],
+  );
+
+  const selectedModel = useMemo(() => {
+    const allowed = allowedModelsByAgent[agent];
+    const current = selectedModelByAgent[agent];
+    if (current && allowed.includes(current)) return current;
+    return pickDefaultModel(agent, allowed);
+  }, [agent, allowedModelsByAgent, selectedModelByAgent]);
+
+  // Load model catalogs for both Claude and Codex once connected / scope changes
+  useEffect(() => {
+    if (connStatus !== 'connected') return;
+    let cancelled = false;
+    const worktreePath = scopePaths[0];
+    void Promise.all([
+      agentApi.modelCatalog('claude', undefined, worktreePath).catch(() => null),
+      agentApi.modelCatalog('codex', undefined, worktreePath).catch(() => null),
+    ]).then(([claudeRaw, codexRaw]) => {
+      if (cancelled) return;
+      const claudeIds = extractModelIds(claudeRaw);
+      const codexIds = extractModelIds(codexRaw);
+      setRawCatalogByAgent({ claude: claudeIds, codex: codexIds });
+      setSelectedModelByAgent((prev) => ({
+        claude:
+          prev.claude && filterAllowedModels('claude', claudeIds).includes(prev.claude)
+            ? prev.claude
+            : pickDefaultModel('claude', filterAllowedModels('claude', claudeIds)),
+        codex:
+          prev.codex && filterAllowedModels('codex', codexIds).includes(prev.codex)
+            ? prev.codex
+            : pickDefaultModel('codex', filterAllowedModels('codex', codexIds)),
+      }));
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [connStatus, scopeKey]);
+
+  // Load history + triggers
+  const loadMeta = useCallback(async () => {
+    if (connStatus !== 'connected') return;
+    setLoadingMeta(true);
+    try {
+      const [histRes, trigRes] = await Promise.all([
+        forkApi.memoryMaintenance.history().catch(() => ({ runs: [], stats: null })),
+        forkApi.memoryMaintenance.triggers({ op: 'get', hostId: 'local' }).catch(() => null),
+      ]);
+      setRuns(parseMaintenanceRuns(histRes.runs));
+      setStats(parseRunStats(histRes.stats));
+      if (trigRes) {
+        setTriggerView(parseTriggerView(trigRes));
       }
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to load Memory Maintenance');
+      setError(err instanceof Error ? err.message : 'Failed to load maintenance history');
     } finally {
-      setLoading(false);
+      setLoadingMeta(false);
     }
-  }, [connStatus, tab, agent, cwd]);
+  }, [connStatus]);
+
+  // Browse memory store + provider files
+  const loadBrowse = useCallback(
+    async (query?: string) => {
+      if (connStatus !== 'connected') return;
+      const paths: string[] = JSON.parse(scopeKey);
+      if (paths.length === 0) {
+        setBrowseData(null);
+        return;
+      }
+      setLoadingBrowse(true);
+      try {
+        const raw = await forkApi.memoryMaintenance.browse(
+          agent,
+          paths,
+          query ? { query } : undefined,
+        );
+        setBrowseData(parseBrowseResult(raw));
+      } catch (err) {
+        setError(err instanceof Error ? err.message : 'Failed to browse memory store');
+      } finally {
+        setLoadingBrowse(false);
+      }
+    },
+    [connStatus, agent, scopeKey],
+  );
+
+  // Classify cleanup helper
+  const classifySessions = useCallback(
+    async (sessionList: CleanupSession[], paths: string[]) => {
+      if (connStatus !== 'connected' || paths.length === 0) {
+        setCleanupPreview(null);
+        return;
+      }
+      setLoadingCleanup(true);
+      try {
+        const raw = await forkApi.memoryMaintenance.cleanup('classify', {
+          agent,
+          scopePaths: paths,
+          sessions: sessionList,
+          live: [],
+        });
+        setCleanupPreview(parseCleanupPreview(raw));
+      } catch {
+        setCleanupPreview(null);
+      } finally {
+        setLoadingCleanup(false);
+      }
+    },
+    [connStatus, agent],
+  );
+
+  // Load vault sessions -> classify + measure context occupancy
+  const loadScopeSessions = useCallback(async () => {
+    if (connStatus !== 'connected') return;
+    const paths: string[] = JSON.parse(scopeKey);
+    const seq = ++scopeLoadSeqRef.current;
+
+    if (paths.length === 0) {
+      setSessions([]);
+      setOccupancy({});
+      setCleanupPreview(null);
+      return;
+    }
+
+    setLoadingSessions(true);
+    setError(null);
+    try {
+      const rawVault = await agentApi.listVaultSessions(paths, 100);
+      if (scopeLoadSeqRef.current !== seq) return;
+      const normalized = normalizeVaultSessions(rawVault, agent, workspaceDescRef.current);
+      setSessions(normalized);
+
+      const measurePromise = (async () => {
+        if (normalized.length === 0) {
+          setOccupancy({});
+          return;
+        }
+        const batch = normalized.slice(0, HANDOFF_MAX_SESSIONS_MEASURED);
+        const rawMeasure = (await forkApi.memoryMaintenance
+          .handoff('measure', {
+            agent,
+            sessions: batch.map((s) => ({ sessionId: s.sessionId, filePath: s.filePath })),
+          })
+          .catch(() => null)) as Record<string, OccupancyMeasurement | null> | null;
+
+        if (scopeLoadSeqRef.current !== seq) return;
+        const nextOcc: Record<string, OccupancyMeasurement | null> = {};
+        for (const s of batch) {
+          nextOcc[s.sessionId] = rawMeasure?.[s.sessionId] ?? null;
+        }
+        setOccupancy(nextOcc);
+      })();
+
+      await Promise.all([classifySessions(normalized, paths), measurePromise]);
+    } catch (err) {
+      if (scopeLoadSeqRef.current === seq) {
+        setError(err instanceof Error ? err.message : 'Failed to load sessions for scope');
+      }
+    } finally {
+      if (scopeLoadSeqRef.current === seq) {
+        setLoadingSessions(false);
+      }
+    }
+  }, [connStatus, agent, scopeKey, classifySessions]);
+
+  const refreshAll = useCallback(async () => {
+    await Promise.all([loadMeta(), loadScopeSessions(), loadBrowse()]);
+  }, [loadMeta, loadScopeSessions, loadBrowse]);
 
   useEffect(() => {
-    void load();
-  }, [load]);
+    void loadMeta();
+  }, [loadMeta]);
 
-  const handleRunPreview = async () => {
-    setBusy(true);
-    setError(null);
-    try {
-      const res = await forkApi.memoryMaintenance.preview({
-        agent,
-        hostId: 'local',
-        scopePaths: cwd ? [cwd] : [],
-      });
-      setPreviewResult(res);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Preview failed');
-    } finally {
-      setBusy(false);
-    }
-  };
+  useEffect(() => {
+    void loadScopeSessions();
+    void loadBrowse();
+  }, [loadScopeSessions, loadBrowse]);
 
-  const handleMemoryOp = async (op: 'propose' | 'audit' | 'apply' | 'discard') => {
-    setBusy(true);
-    setError(null);
-    try {
-      const res = await forkApi.memoryMaintenance.memory(op, {
-        agent,
-        hostId: 'local',
-        scopePaths: cwd ? [cwd] : [],
-      });
-      setMemoryOutput(res);
-      await load();
-    } catch (err) {
-      setError(err instanceof Error ? err.message : `Memory ${op} failed`);
-    } finally {
-      setBusy(false);
+  const classesMap = useMemo<Record<string, CleanupClass>>(() => {
+    const map: Record<string, CleanupClass> = {};
+    for (const t of cleanupPreview?.targets ?? []) {
+      map[t.sessionId] = t.classification;
     }
-  };
+    return map;
+  }, [cleanupPreview]);
 
-  const handleCleanupOp = async (
-    op: 'classify' | 'archive' | 'delete' | 'summarizeDelete',
-    sessionId?: string,
-  ) => {
-    setBusy(true);
-    setError(null);
-    try {
-      await forkApi.memoryMaintenance.cleanup(op, {
-        agent,
-        hostId: 'local',
-        scopePaths: cwd ? [cwd] : [],
-        ...(sessionId ? { sessionIds: [sessionId] } : {}),
-      });
-      await load();
-    } catch (err) {
-      setError(err instanceof Error ? err.message : `Cleanup ${op} failed`);
-    } finally {
-      setBusy(false);
+  const memoryEntryCount = useMemo(() => {
+    if (!browseData || browseData.status !== 'ready') return null;
+    return (browseData.records?.length ?? 0) + (browseData.files?.length ?? 0);
+  }, [browseData]);
+
+  const attention = useMemo(
+    () =>
+      computeAttentionItems({
+        runs,
+        sessions,
+        occupancy,
+        classes: classesMap,
+        memoryEntryCount,
+        triggers: triggerView?.settings ?? null,
+      }),
+    [runs, sessions, occupancy, classesMap, memoryEntryCount, triggerView],
+  );
+
+  const handleJump = useCallback((target: MaintenanceJumpTarget) => {
+    setSection(target.section);
+    if (target.section === 'review') {
+      setReviewSubTab(target.subTab as ReviewSubTab);
+    } else if (target.section === 'memory') {
+      setMemorySubTab(target.subTab as MemorySubTab);
+    } else if (target.section === 'sessions') {
+      setSessionsSubTab(target.subTab as SessionsSubTab);
+    } else if (target.section === 'activity') {
+      setActivitySubTab(target.subTab as ActivitySubTab);
     }
-  };
+  }, []);
+
+  const handleReclassify = useCallback(async () => {
+    await classifySessions(sessions, scopePaths);
+  }, [classifySessions, sessions, scopePaths]);
+
+  const isLoading = loadingMeta || loadingSessions || loadingBrowse || loadingCleanup;
 
   return (
     <PageFrame
       title="AI Memory Maintenance"
-      subtitle="Audit agent memory, classify stale sessions, and archive safely"
+      subtitle="Consolidate transcripts, audit rules, hand off long sessions, and schedule cleanup"
       icon={<Brain className="w-4 h-4" />}
-      loading={loading}
+      loading={isLoading}
       error={error}
-      onRefresh={() => void load()}
+      onRefresh={() => void refreshAll()}
       onClearError={() => setError(null)}
       actions={
-        <SegmentedControl<'claude' | 'codex'>
+        <SegmentedControl<MaintenanceAgent>
           size="sm"
           value={agent}
           onChange={setAgent}
@@ -152,158 +406,179 @@ export function MemoryMaintenancePage() {
         />
       }
       toolbar={
-        <SegmentedControl<MemoryTab>
-          size="sm"
-          value={tab}
-          onChange={setTab}
-          options={[
-            { value: 'review', label: 'Review' },
-            { value: 'memory', label: 'Memory' },
-            { value: 'sessions', label: `Sessions (${browseResult.length})` },
-            { value: 'activity', label: `Activity (${runs.length})` },
-          ]}
-        />
+        <div className="flex flex-col gap-2">
+          {/* Row 1: Persistent Scope Bar */}
+          <div className="flex flex-wrap items-center gap-2">
+            <SegmentedControl<ScopeKind>
+              size="sm"
+              value={scopeKind}
+              onChange={setScopeKind}
+              options={[
+                { value: 'project', label: 'Whole Project' },
+                { value: 'workspace', label: 'One Workspace' },
+              ]}
+            />
+
+            {/* Project Picker */}
+            <div className="relative flex items-center">
+              <FolderGit2 className="w-3.5 h-3.5 text-muted-foreground absolute left-2.5 pointer-events-none" />
+              <select
+                aria-label="Select project"
+                value={effectiveRepoId ?? ''}
+                onChange={(e) => {
+                  setPickedRepoId(e.target.value || null);
+                  setPickedWorktreeId(null);
+                }}
+                className="h-8 pl-8 pr-3 rounded-[9px] bg-card border border-border text-xs text-foreground focus:outline-none focus:ring-2 focus:ring-ring/40 cursor-pointer max-w-[220px]"
+              >
+                {repos.length === 0 ? (
+                  <option value="">No projects</option>
+                ) : (
+                  repos.map((r) => (
+                    <option key={r.id} value={r.id}>
+                      {r.displayName || r.name}
+                    </option>
+                  ))
+                )}
+              </select>
+            </div>
+
+            {/* Worktree Picker when One Workspace */}
+            {scopeKind === 'workspace' && (
+              <div className="relative flex items-center">
+                <GitBranch className="w-3.5 h-3.5 text-muted-foreground absolute left-2.5 pointer-events-none" />
+                <select
+                  aria-label="Select workspace"
+                  value={effectiveWorktreeId ?? ''}
+                  onChange={(e) => setPickedWorktreeId(e.target.value || null)}
+                  className="h-8 pl-8 pr-3 rounded-[9px] bg-card border border-border text-xs text-foreground focus:outline-none focus:ring-2 focus:ring-ring/40 cursor-pointer max-w-[220px]"
+                >
+                  {repoWorktrees.length === 0 ? (
+                    <option value="">No workspaces</option>
+                  ) : (
+                    repoWorktrees.map((wt) => (
+                      <option key={wt.id} value={wt.id}>
+                        {wt.displayName || wt.branch || wt.name}
+                      </option>
+                    ))
+                  )}
+                </select>
+              </div>
+            )}
+
+            <Badge variant="neutral" className="orca-tabular hidden sm:inline-flex">
+              {scopePaths.length} folder{scopePaths.length === 1 ? '' : 's'}
+            </Badge>
+          </div>
+
+          {/* Row 2: 4 Top-Level Sections */}
+          <SegmentedControl<TopSection>
+            size="sm"
+            value={section}
+            onChange={setSection}
+            options={[
+              {
+                value: 'review',
+                label: 'Review',
+                icon: <CircleCheck className="w-3.5 h-3.5" />,
+                badge: attention.length > 0 ? attention.length : undefined,
+              },
+              {
+                value: 'memory',
+                label: 'Memory',
+                icon: <BookOpen className="w-3.5 h-3.5" />,
+                badge: memoryEntryCount ?? undefined,
+              },
+              {
+                value: 'sessions',
+                label: 'Sessions',
+                icon: <Terminal className="w-3.5 h-3.5" />,
+                badge: sessions.length || undefined,
+              },
+              {
+                value: 'activity',
+                label: 'Activity',
+                icon: <History className="w-3.5 h-3.5" />,
+                badge: runs.length || undefined,
+              },
+            ]}
+          />
+        </div>
       }
     >
-      <div className="flex-1 min-h-0 overflow-y-auto orca-scroll p-5 space-y-5">
-        {/* KPI Strip */}
-        <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
-          <div className="bg-card border border-border rounded-xl p-4">
-            <div className="text-[11px] text-muted-foreground">Maintenance Runs</div>
-            <div className="text-2xl font-semibold text-foreground tabular-nums mt-1">{runs.length}</div>
-          </div>
-          <div className="bg-card border border-border rounded-xl p-4">
-            <div className="text-[11px] text-muted-foreground">Active Agent</div>
-            <div className="text-2xl font-semibold text-foreground capitalize mt-1">{agent}</div>
-          </div>
-          <div className="bg-card border border-border rounded-xl p-4">
-            <div className="text-[11px] text-muted-foreground">Scanned Sessions</div>
-            <div className="text-2xl font-semibold text-foreground tabular-nums mt-1">{browseResult.length}</div>
-          </div>
-          <div className="bg-card border border-border rounded-xl p-4">
-            <div className="text-[11px] text-muted-foreground">Host Status</div>
-            <div className="text-sm font-medium text-success flex items-center gap-1.5 mt-2">
-              <CheckCircle2 className="w-4 h-4" />
-              {capabilities ? 'Ready' : 'Connected'}
-            </div>
-          </div>
-        </div>
-
-        {loading ? (
-          <LoadingState label="Loading memory state…" />
-        ) : tab === 'review' ? (
-          <div className="bg-card border border-border rounded-xl p-5 space-y-4">
-            <div className="flex items-center justify-between gap-3">
-              <div>
-                <h2 className="text-sm font-semibold text-foreground">Maintenance Preview</h2>
-                <p className="text-xs text-muted-foreground mt-0.5">
-                  Dry-run scan for stale sessions and memory consolidation candidates.
-                </p>
-              </div>
-              <Button size="sm" variant="primary" disabled={busy} onClick={() => void handleRunPreview()}>
-                <Search className="w-3.5 h-3.5" />
-                Run Preview
-              </Button>
-            </div>
-            {previewResult ? (
-              <pre className="text-xs font-mono text-muted-foreground bg-background/70 rounded-lg p-4 border border-border overflow-x-auto max-h-96">
-                {JSON.stringify(previewResult, null, 2)}
-              </pre>
-            ) : (
-              <EmptyState compact icon={<Sparkles className="w-5 h-5" />} title="No preview run yet" />
-            )}
-          </div>
-        ) : tab === 'memory' ? (
-          <div className="bg-card border border-border rounded-xl p-5 space-y-4">
-            <div className="flex flex-wrap items-center gap-2">
-              <Button size="sm" variant="primary" disabled={busy} onClick={() => void handleMemoryOp('propose')}>
-                Propose
-              </Button>
-              <Button size="sm" variant="secondary" disabled={busy} onClick={() => void handleMemoryOp('audit')}>
-                Audit
-              </Button>
-              <Button size="sm" variant="outline" disabled={busy} onClick={() => void handleMemoryOp('apply')}>
-                Apply
-              </Button>
-              <Button size="sm" variant="danger" disabled={busy} onClick={() => void handleMemoryOp('discard')}>
-                Discard
-              </Button>
-            </div>
-            {memoryOutput ? (
-              <pre className="text-xs font-mono text-foreground/90 bg-background/70 rounded-lg p-4 border border-border overflow-x-auto max-h-96">
-                {JSON.stringify(memoryOutput, null, 2)}
-              </pre>
-            ) : (
-              <EmptyState compact icon={<Brain className="w-5 h-5" />} title="Run Propose or Audit to inspect memory updates" />
-            )}
-          </div>
-        ) : tab === 'sessions' ? (
-          <div className="space-y-3">
-            <div className="flex items-center justify-end gap-2">
-              <Button size="xs" variant="secondary" disabled={busy} onClick={() => void handleCleanupOp('classify')}>
-                Classify All
-              </Button>
-            </div>
-            {browseResult.length === 0 ? (
-              <EmptyState icon={<Archive className="w-6 h-6" />} title="No sessions found in scope" />
-            ) : (
-              browseResult.map((s, idx) => {
-                const sid = String(s.id ?? s.sessionId ?? idx);
-                return (
-                  <div key={sid} className="bg-card border border-border rounded-xl px-4 py-3 flex items-center justify-between gap-3">
-                    <div className="min-w-0">
-                      <div className="text-xs font-semibold text-foreground truncate">
-                        {String(s.title ?? s.summary ?? sid)}
-                      </div>
-                      <div className="text-[11px] font-mono text-muted-foreground truncate mt-0.5">
-                        {sid}
-                      </div>
-                    </div>
-                    <div className="flex items-center gap-1.5 shrink-0">
-                      <Button size="xs" variant="outline" disabled={busy} onClick={() => void handleCleanupOp('archive', sid)}>
-                        <Archive className="w-3.5 h-3.5" />
-                      </Button>
-                      <Button size="xs" variant="danger" disabled={busy} onClick={() => void handleCleanupOp('delete', sid)}>
-                        <Trash2 className="w-3.5 h-3.5" />
-                      </Button>
-                    </div>
-                  </div>
-                );
-              })
-            )}
-          </div>
-        ) : (
-          <div className="space-y-3">
-            {stats && (
-              <div className="bg-card border border-border rounded-xl p-4">
-                <div className="text-xs font-semibold text-foreground mb-2">Aggregate Stats</div>
-                <pre className="text-[11px] font-mono text-muted-foreground overflow-x-auto">
-                  {JSON.stringify(stats, null, 2)}
-                </pre>
-              </div>
-            )}
-            {runs.length === 0 ? (
-              <EmptyState icon={<History className="w-6 h-6" />} title="No maintenance runs recorded" />
-            ) : (
-              runs.map((run, idx) => (
-                <div key={idx} className="bg-card border border-border rounded-xl px-4 py-3 flex items-center justify-between gap-3">
-                  <div className="min-w-0">
-                    <div className="text-xs font-semibold text-foreground truncate">
-                      {String(run.kind ?? run.op ?? 'Maintenance Run')} · {String(run.id ?? idx)}
-                    </div>
-                    <div className="text-[11px] text-muted-foreground tabular-nums mt-0.5">
-                      {String(run.createdAt ?? run.startedAt ?? '')}
-                    </div>
-                  </div>
-                  <Badge variant={run.status === 'failed' ? 'danger' : 'success'}>
-                    {String(run.status ?? 'done')}
-                  </Badge>
-                </div>
-              ))
-            )}
-          </div>
-        )}
-      </div>
+      {section === 'review' ? (
+        <ReviewSection
+          subTab={reviewSubTab}
+          onSubTabChange={setReviewSubTab}
+          agent={agent}
+          scopePaths={scopePaths}
+          sessions={sessions}
+          occupancy={occupancy}
+          classes={classesMap}
+          memoryEntryCount={memoryEntryCount}
+          triggers={triggerView?.settings ?? null}
+          attention={attention}
+          allowedModels={allowedModelsByAgent[agent]}
+          catalogModelIds={rawCatalogByAgent[agent]}
+          selectedModel={selectedModel}
+          onSelectModel={(m) =>
+            setSelectedModelByAgent((prev) => ({ ...prev, [agent]: m }))
+          }
+          onJump={handleJump}
+          onDataMutated={() => {
+            void loadMeta();
+            void loadBrowse();
+          }}
+        />
+      ) : section === 'memory' ? (
+        <MemorySection
+          subTab={memorySubTab}
+          onSubTabChange={setMemorySubTab}
+          agent={agent}
+          scopePaths={scopePaths}
+          browseData={browseData}
+          loadingBrowse={loadingBrowse}
+          onSearchBrowse={loadBrowse}
+        />
+      ) : section === 'sessions' ? (
+        <SessionsSection
+          subTab={sessionsSubTab}
+          onSubTabChange={setSessionsSubTab}
+          agent={agent}
+          scopePaths={scopePaths}
+          sessions={sessions}
+          loadingSessions={loadingSessions}
+          occupancy={occupancy}
+          cleanupPreview={cleanupPreview}
+          loadingCleanup={loadingCleanup}
+          allowedModels={allowedModelsByAgent[agent]}
+          catalogModelIds={rawCatalogByAgent[agent]}
+          selectedModel={selectedModel}
+          onSelectModel={(m) =>
+            setSelectedModelByAgent((prev) => ({ ...prev, [agent]: m }))
+          }
+          onReclassify={handleReclassify}
+          onDataMutated={() => {
+            void loadMeta();
+            void loadScopeSessions();
+          }}
+        />
+      ) : (
+        <ActivitySection
+          subTab={activitySubTab}
+          onSubTabChange={setActivitySubTab}
+          runs={runs}
+          stats={stats}
+          scopePaths={scopePaths}
+          triggerView={triggerView}
+          allowedModelsByAgent={allowedModelsByAgent}
+          onTriggerViewUpdated={setTriggerView}
+          onDataMutated={() => {
+            void loadMeta();
+            void loadBrowse();
+          }}
+        />
+      )}
     </PageFrame>
   );
 }
