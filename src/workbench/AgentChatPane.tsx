@@ -20,6 +20,7 @@ import {
 } from 'lucide-react';
 import {
   useConnectionStore,
+  useUiStore,
   useWorkbenchStore,
   type PaneTab,
 } from '@/state';
@@ -365,7 +366,8 @@ export function AgentChatPane({ paneId, tab }: AgentChatPaneProps) {
   const worktreeTarget =
     tab.cwd || (tab.worktreeId ? `id:${tab.worktreeId}` : undefined);
 
-  const [agentId, setAgentId] = useState(tab.agentId || 'claude');
+  const defaultAgent = useUiStore((s) => s.defaultAgent);
+  const [agentId, setAgentId] = useState(tab.agentId || defaultAgent || 'claude');
   const [model, setModel] = useState<string>('');
   const [models, setModels] = useState<string[]>([]);
   const [effort, setEffort] = useState<(typeof EFFORTS)[number]>('medium');

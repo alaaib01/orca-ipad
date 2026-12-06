@@ -125,12 +125,12 @@ export function ContextSidebar({ tier, onNavigate }: ContextSidebarProps) {
   const projectGroups = useWorkspaceStore((s) => s.projectGroups);
   const activeWorktreeId = useWorkspaceStore((s) => s.activeWorktreeId);
   const activeRepoId = useWorkspaceStore((s) => s.activeRepoId);
-  const collapsedProjects = useWorkspaceStore((s) => s.collapsedProjects);
+  const expandedProjects = useWorkspaceStore((s) => s.expandedProjects);
   const loading = useWorkspaceStore((s) => s.loading);
   const error = useWorkspaceStore((s) => s.error);
   const refresh = useWorkspaceStore((s) => s.refresh);
   const selectWorktree = useWorkspaceStore((s) => s.selectWorktree);
-  const toggleProjectCollapsed = useWorkspaceStore((s) => s.toggleProjectCollapsed);
+  const toggleProjectExpanded = useWorkspaceStore((s) => s.toggleProjectExpanded);
   const createWorktree = useWorkspaceStore((s) => s.createWorktree);
 
   const [projectFilter, setProjectFilter] = useState('');
@@ -573,7 +573,7 @@ export function ContextSidebar({ tier, onNavigate }: ContextSidebarProps) {
 
                 const isFiltering = projectFilter.trim().length > 0;
                 const isCollapsed =
-                  !isFiltering && Boolean(collapsedProjects[project.id]);
+                  !isFiltering && !expandedProjects[project.id];
                 const hasActiveWorktree =
                   activeRepoId === project.id ||
                   project.activeItems.some((w) => w.id === activeWorktreeId) ||
@@ -605,7 +605,7 @@ export function ContextSidebar({ tier, onNavigate }: ContextSidebarProps) {
                           type="button"
                           onClick={() => {
                             nativeBridge.haptic('light');
-                            toggleProjectCollapsed(project.id);
+                            toggleProjectExpanded(project.id);
                           }}
                           className="flex-1 min-w-0 flex items-center gap-1.5 px-1.5 py-1.5 text-left cursor-pointer"
                           aria-expanded={!isCollapsed}

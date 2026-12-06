@@ -1,16 +1,47 @@
 import SwiftUI
+import UIKit
+
+final class OrcaAppDelegate: NSObject, UIApplicationDelegate {
+    func application(
+        _ application: UIApplication,
+        didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil
+    ) -> Bool {
+        PushNotificationManager.shared.configure()
+        return true
+    }
+
+    func application(
+        _ application: UIApplication,
+        didRegisterForRemoteNotificationsWithDeviceToken deviceToken: Data
+    ) {
+        PushNotificationManager.shared.didRegister(deviceToken: deviceToken)
+    }
+
+    func application(
+        _ application: UIApplication,
+        didFailToRegisterForRemoteNotificationsWithError error: Error
+    ) {
+        PushNotificationManager.shared.didFailToRegister(error: error)
+    }
+}
 
 @main
 struct OrcaIPadApp: App {
+    @UIApplicationDelegateAdaptor(OrcaAppDelegate.self) private var appDelegate
     @StateObject private var coordinator = WebViewCoordinator()
     @Environment(\.scenePhase) private var scenePhase
 
     var body: some Scene {
         WindowGroup {
             ContentView(coordinator: coordinator)
+                .onAppear {
+                    PushNotificationManager.shared.bridge = coordinator.bridge
+                }
                 .onChange(of: scenePhase) { _, newPhase in
                     switch newPhase {
                     case .active:
+                        PushNotificationManager.shared.bridge = coordinator.bridge
+                        PushNotificationManager.shared.clearBadge()
                         coordinator.bridge.dispatchLifecycle("foreground")
                     case .background:
                         coordinator.bridge.dispatchLifecycle("background")

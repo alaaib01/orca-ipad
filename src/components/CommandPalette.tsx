@@ -125,10 +125,12 @@ export function CommandPalette() {
         icon: <Bot className="w-4 h-4 text-ai-action" />,
         accent: true,
         run: () => {
+          const defaultAgent = useUiStore.getState().defaultAgent || 'claude';
           setActiveView('workbench');
           openTab({
             kind: 'agent-session',
-            title: 'AI Agent',
+            title: defaultAgent === 'claude' ? 'Claude' : defaultAgent,
+            agentId: defaultAgent,
             worktreeId: activeWorktreeId ?? undefined,
             cwd: activeWorktreePath ?? undefined,
           });

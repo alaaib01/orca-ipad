@@ -1,6 +1,7 @@
 import React, { useEffect } from 'react';
 import { applyThemeToDocument, useConnectionStore, useUiStore } from '@/state';
 import { LoadingState } from '@/components/ui';
+import { OrcaLogo } from '@/components/OrcaLogo';
 import { ErrorBoundary } from '@/components/ErrorBoundary';
 import { PairingView } from '@/pages/PairingView';
 import { AppShell } from '@/shell/AppShell';
@@ -22,7 +23,7 @@ export function App() {
   if (!hydrated) {
     return (
       <div className="h-full w-full bg-background text-foreground flex flex-col items-center justify-center gap-3">
-        <img src="/logo.svg" alt="Orca" className="w-8 h-8 opacity-90 dark:invert" />
+        <OrcaLogo className="w-9 h-9 text-foreground opacity-90" />
         <LoadingState compact label="Initializing Orca for iPad…" />
       </div>
     );

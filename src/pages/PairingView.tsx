@@ -24,6 +24,7 @@ import {
   SegmentedControl,
   StatusDot,
 } from '@/components/ui';
+import { OrcaLogo } from '@/components/OrcaLogo';
 
 type PairingMode = 'code' | 'direct';
 
@@ -158,12 +159,8 @@ export function PairingView() {
           <div className="lg:col-span-7 space-y-6">
             <div className="space-y-3.5">
               <div className="inline-flex items-center gap-2.5">
-                <div className="w-12 h-12 rounded-[14px] bg-card border border-border [box-shadow:var(--shadow-card),var(--highlight-rim)] flex items-center justify-center shrink-0">
-                  <img
-                    src="/logo.svg"
-                    alt="Orca"
-                    className="w-7 h-7 dark:invert"
-                  />
+                <div className="w-12 h-12 rounded-[14px] bg-card border border-border [box-shadow:var(--shadow-card),var(--highlight-rim)] flex items-center justify-center shrink-0 text-foreground">
+                  <OrcaLogo className="w-7 h-7" />
                 </div>
                 <div className="flex flex-wrap items-center gap-2">
                   <Badge variant="outline" className="font-mono text-[10.5px]">

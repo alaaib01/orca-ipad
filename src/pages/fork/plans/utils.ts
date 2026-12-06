@@ -1,0 +1,447 @@
+import type { BadgeVariant } from '@/components/ui';
+import {
+  FORK_TASK_STATUSES,
+  type ForkPlanDetail,
+  type ForkPlanGroupBy,
+  type ForkPlanRun,
+  type ForkPlanSort,
+  type ForkPlanStatus,
+  type ForkPlanSummary,
+  type ForkPlanTask,
+  type ForkPlanTaskFilters,
+  type ForkTaskStatus,
+} from './types';
+
+/* -------------------------------------------------------------------------- */
+/* Status Labels, Colors & Metadata                                           */
+/* -------------------------------------------------------------------------- */
+
+export const PLAN_STATUS_LABELS: Record<ForkPlanStatus, string> = {
+  draft: 'Draft',
+  approved: 'Approved',
+  done: 'Done',
+  abandoned: 'Abandoned',
+};
+
+export const PLAN_STATUS_BADGE: Record<ForkPlanStatus, BadgeVariant> = {
+  draft: 'neutral',
+  approved: 'ai',
+  done: 'success',
+  abandoned: 'danger',
+};
+
+export const PLAN_STATUS_DOT: Record<ForkPlanStatus, string> = {
+  draft: 'bg-muted-foreground/60',
+  approved: 'bg-ai-action',
+  done: 'bg-success',
+  abandoned: 'bg-destructive',
+};
+
+export const TASK_STATUS_LABELS: Record<ForkTaskStatus, string> = {
+  open: 'Open',
+  'in-progress': 'In Progress',
+  blocked: 'Blocked',
+  done: 'Done',
+};
+
+export const TASK_COLUMN_LABELS: Record<ForkTaskStatus, string> = {
+  open: 'Open / Todo',
+  'in-progress': 'In Progress',
+  blocked: 'Blocked',
+  done: 'Done',
+};
+
+export const TASK_STATUS_BADGE: Record<ForkTaskStatus, BadgeVariant> = {
+  open: 'neutral',
+  'in-progress': 'warning',
+  blocked: 'danger',
+  done: 'success',
+};
+
+export const TASK_STATUS_DOT: Record<ForkTaskStatus, string> = {
+  open: 'bg-muted-foreground/60',
+  'in-progress': 'bg-warning',
+  blocked: 'bg-destructive',
+  done: 'bg-success',
+};
+
+export const NEXT_TASK_STATUS: Record<ForkTaskStatus, ForkTaskStatus> = {
+  open: 'in-progress',
+  'in-progress': 'done',
+  done: 'open',
+  blocked: 'in-progress',
+};
+
+export const PRIORITY_OPTIONS = ['0', '1', '2', '3'] as const;
+
+export function priorityBadgeVariant(priority: number | null | undefined): BadgeVariant {
+  if (priority === 0) return 'danger';
+  if (priority === 1) return 'warning';
+  if (priority === 2) return 'unread';
+  return 'neutral';
+}
+
+export function planTaskTotal(plan: Pick<ForkPlanSummary, 'counts'>): number {
+  return (
+    plan.counts.open +
+    plan.counts['in-progress'] +
+    plan.counts.blocked +
+    plan.counts.done
+  );
+}
+
+const DATE_TIME_FMT = new Intl.DateTimeFormat(undefined, {
+  dateStyle: 'medium',
+  timeStyle: 'short',
+});
+
+export function formatUpdatedAt(ts: number | undefined | null): string {
+  if (!ts || !Number.isFinite(ts) || ts <= 0) return '—';
+  try {
+    return DATE_TIME_FMT.format(new Date(ts));
+  } catch {
+    return '—';
+  }
+}
+
+/* -------------------------------------------------------------------------- */
+/* Model Ceiling Enforcement (Binding: <= claude-sonnet-5-5, effort <= med)   */
+/* -------------------------------------------------------------------------- */
+
+export const AGENT_OPTIONS = [
+  { id: 'claude', label: 'Claude' },
+  { id: 'codex', label: 'Codex' },
+  { id: 'gemini', label: 'Gemini' },
+] as const;
+
+export const CLAUDE_SAFE_MODELS = [
+  'claude-sonnet-5-5',
+  'claude-sonnet-4-5',
+  'claude-haiku-4-5',
+] as const;
+
+const DISALLOWED_MODEL_RE = /opus/i;
+
+export function isModelWithinCeiling(model: string): boolean {
+  const trimmed = model.trim();
+  if (!trimmed) return true;
+  return !DISALLOWED_MODEL_RE.test(trimmed);
+}
+
+export function sanitizeModelForCeiling(model: string): string {
+  const trimmed = model.trim();
+  if (!trimmed) return '';
+  if (DISALLOWED_MODEL_RE.test(trimmed)) return 'claude-sonnet-5-5';
+  return trimmed;
+}
+
+/* -------------------------------------------------------------------------- */
+/* Filtering, Sorting, Grouping & DAG Layering                                */
+/* -------------------------------------------------------------------------- */
+
+export function countActiveTaskFilters(f: ForkPlanTaskFilters): number {
+  return (
+    (f.search.trim() ? 1 : 0) +
+    (f.status !== 'all' ? 1 : 0) +
+    (f.phase ? 1 : 0) +
+    (f.priority !== 'any' ? 1 : 0) +
+    (f.label ? 1 : 0)
+  );
+}
+
+export function filterTasks(
+  tasks: readonly ForkPlanTask[],
+  filters: ForkPlanTaskFilters,
+): ForkPlanTask[] {
+  const needle = filters.search.trim().toLowerCase();
+  return tasks.filter((task) => {
+    if (filters.status !== 'all' && task.status !== filters.status) return false;
+    if (filters.phase && (task.phase ?? '') !== filters.phase) return false;
+    if (filters.priority !== 'any') {
+      if (filters.priority === 'none') {
+        if (typeof task.priority === 'number') return false;
+      } else if (String(task.priority) !== filters.priority) {
+        return false;
+      }
+    }
+    if (filters.label && !task.labels.includes(filters.label)) return false;
+    if (!needle) return true;
+    return [task.title, task.description ?? '', task.id, task.phase ?? '', ...task.labels].some(
+      (part) => part.toLowerCase().includes(needle),
+    );
+  });
+}
+
+export function sortTasks(tasks: readonly ForkPlanTask[], sort: ForkPlanSort): ForkPlanTask[] {
+  const list = [...tasks];
+  switch (sort) {
+    case 'manual':
+      return list;
+    case 'priority':
+      return list.sort(
+        (a, b) =>
+          (a.priority ?? Number.MAX_SAFE_INTEGER) - (b.priority ?? Number.MAX_SAFE_INTEGER),
+      );
+    case 'updated':
+      return list.sort((a, b) => b.updatedAt - a.updatedAt);
+    case 'title':
+      return list.sort((a, b) => a.title.localeCompare(b.title));
+  }
+}
+
+export interface ForkPlanTaskGroup {
+  key: string;
+  label: string;
+  tasks: ForkPlanTask[];
+}
+
+export function groupTasks(
+  tasks: readonly ForkPlanTask[],
+  groupBy: ForkPlanGroupBy,
+): ForkPlanTaskGroup[] {
+  if (groupBy === 'none') {
+    return [{ key: 'all', label: '', tasks: [...tasks] }];
+  }
+  if (groupBy === 'status') {
+    return FORK_TASK_STATUSES.map((status) => ({
+      key: status,
+      label: TASK_STATUS_LABELS[status],
+      tasks: tasks.filter((t) => t.status === status),
+    })).filter((g) => g.tasks.length > 0);
+  }
+  const map = new Map<string, ForkPlanTask[]>();
+  const add = (key: string, task: ForkPlanTask) => {
+    const existing = map.get(key);
+    if (existing) existing.push(task);
+    else map.set(key, [task]);
+  };
+  for (const task of tasks) {
+    if (groupBy === 'phase') {
+      add(task.phase ?? '', task);
+    } else if (groupBy === 'priority') {
+      add(typeof task.priority === 'number' ? `P${task.priority}` : '', task);
+    }
+  }
+  const entries = [...map.entries()].map(([key, grouped]) => ({
+    key: key || '__none__',
+    label: key || (groupBy === 'phase' ? 'No phase' : 'No priority'),
+    tasks: grouped,
+  }));
+  return [
+    ...entries.filter((e) => e.key !== '__none__'),
+    ...entries.filter((e) => e.key === '__none__'),
+  ];
+}
+
+export interface ForkPlanGraphLayout {
+  layers: string[][];
+  edges: Array<{ from: string; to: string }>;
+}
+
+/** Layers tasks by dependsOn; cycles are broken safely at back edges. */
+export function layerTasks(tasks: readonly ForkPlanTask[]): ForkPlanGraphLayout {
+  const ids = new Set(tasks.map((t) => t.id));
+  const deps = new Map(
+    tasks.map((t) => [t.id, t.dependsOn.filter((dep) => ids.has(dep) && dep !== t.id)]),
+  );
+  const depth = new Map<string, number>();
+  const visiting = new Set<string>();
+
+  const depthOf = (id: string): number => {
+    const known = depth.get(id);
+    if (known !== undefined) return known;
+    if (visiting.has(id)) return -1;
+    visiting.add(id);
+    const parentDepths = (deps.get(id) ?? []).map(depthOf);
+    const value = 1 + Math.max(-1, ...parentDepths);
+    visiting.delete(id);
+    depth.set(id, value);
+    return value;
+  };
+
+  const layers: string[][] = [];
+  for (const task of tasks) {
+    const layer = depthOf(task.id);
+    if (!layers[layer]) layers[layer] = [];
+    layers[layer].push(task.id);
+  }
+  const edges = tasks.flatMap((task) =>
+    (deps.get(task.id) ?? []).map((from) => ({ from, to: task.id })),
+  );
+  return { layers: layers.filter(Boolean), edges };
+}
+
+/* -------------------------------------------------------------------------- */
+/* Focus (Now: Active & Blocked)                                              */
+/* -------------------------------------------------------------------------- */
+
+export interface ForkPlanFocusEntry {
+  task: ForkPlanTask;
+  blocker: string | null;
+  owner: string | null;
+  lastEvidence: string | null;
+}
+
+function ownerOf(runs: ForkPlanRun[]): string | null {
+  if (runs.length === 0) return null;
+  const sorted = [...runs].sort((a, b) => b.startedAt - a.startedAt);
+  const run = sorted.find((r) => !r.outcome || r.outcome === 'running') ?? sorted[0];
+  if (!run) return null;
+  return run.model ? `${run.agent} · ${run.model}` : run.agent;
+}
+
+export function planFocusEntries(
+  plan: ForkPlanDetail,
+  runsByTask: Record<string, ForkPlanRun[]>,
+): ForkPlanFocusEntry[] {
+  return plan.workItems
+    .filter((t) => t.status === 'in-progress' || t.status === 'blocked')
+    .sort((a, b) => {
+      if (a.status !== b.status) return a.status === 'blocked' ? -1 : 1;
+      return b.updatedAt - a.updatedAt;
+    })
+    .map((task) => {
+      const result = task.result?.trim() || null;
+      return {
+        task,
+        blocker: task.status === 'blocked' ? result : null,
+        owner: ownerOf(runsByTask[task.id] ?? []),
+        lastEvidence:
+          task.evidence.length > 0
+            ? task.evidence[task.evidence.length - 1]
+            : task.status === 'blocked'
+              ? null
+              : result,
+      };
+    });
+}
+
+/* -------------------------------------------------------------------------- */
+/* Markdown Export & Prompt Template Interpolation                            */
+/* -------------------------------------------------------------------------- */
+
+function taskToMarkdown(task: ForkPlanTask, titleOf: Map<string, string>): string {
+  const meta = [
+    `status: ${task.status}`,
+    task.phase ? `phase: ${task.phase}` : null,
+    typeof task.priority === 'number' ? `priority: P${task.priority}` : null,
+    task.labels.length ? `labels: ${task.labels.join(', ')}` : null,
+    task.dependsOn.length
+      ? `depends on: ${task.dependsOn.map((id) => titleOf.get(id) ?? id).join(', ')}`
+      : null,
+  ].filter((entry): entry is string => entry !== null);
+
+  const lines = [`### ${task.title}`, '', `\`${task.id}\` · ${meta.join(' · ')}`];
+  if (task.description?.trim()) {
+    lines.push('', task.description.trim());
+  }
+  if (task.result?.trim()) {
+    lines.push('', '**Result**', '', task.result.trim());
+  }
+  if (task.evidence.length > 0) {
+    lines.push('', '**Evidence**', '', ...task.evidence.map((e) => `- ${e}`));
+  }
+  return lines.join('\n');
+}
+
+export function planToMarkdown(plan: ForkPlanDetail): string {
+  const titleOf = new Map(plan.workItems.map((t) => [t.id, t.title]));
+  const lines = [
+    `# ${plan.title}`,
+    '',
+    `\`${plan.id}\` · status: ${plan.status}${plan.archived ? ' · archived' : ''} · ${plan.counts.done}/${plan.workItems.length} tasks done`,
+  ];
+  if (plan.keywords.length > 0) {
+    lines.push('', `Keywords: ${plan.keywords.join(', ')}`);
+  }
+  if (plan.summary.trim()) {
+    lines.push('', '## Summary', '', plan.summary.trim());
+  }
+  if (plan.description?.trim()) {
+    lines.push('', '## Description', '', plan.description.trim());
+  }
+  lines.push('', '## Tasks');
+  if (plan.workItems.length === 0) {
+    lines.push('', '_No tasks._');
+  } else {
+    const phases = [...new Set(plan.workItems.map((t) => t.phase ?? ''))];
+    for (const phase of phases) {
+      if (phase) {
+        lines.push('', `## Phase: ${phase}`);
+      }
+      for (const task of plan.workItems.filter((t) => (t.phase ?? '') === phase)) {
+        lines.push('', taskToMarkdown(task, titleOf));
+      }
+    }
+  }
+  return `${lines.join('\n')}\n`;
+}
+
+const TEMPLATE_VAR_RE =
+  /\{\{\s*(plan\.title|plan\.summary|task\.title|task\.description|task\.id)\s*\}\}/g;
+
+export type ForkPromptTemplateValues = Partial<
+  Record<'plan.title' | 'plan.summary' | 'task.title' | 'task.description' | 'task.id', string>
+>;
+
+export function fillPromptTemplate(
+  template: string,
+  values: ForkPromptTemplateValues,
+): string {
+  return template.replace(
+    TEMPLATE_VAR_RE,
+    (_match, name: keyof ForkPromptTemplateValues) => values[name] ?? '',
+  );
+}
+
+export function buildDefaultPlanPrompt(plan: ForkPlanDetail, extra?: string): string {
+  const pending = plan.workItems.filter((t) => t.status !== 'done');
+  const lines = [
+    `Execute plan ${plan.id} ("${plan.title}") and keep work-item statuses updated in the agent store.`,
+    plan.summary ? `Summary: ${plan.summary}` : null,
+    plan.description ? `Description:\n${plan.description}` : null,
+    'Pending work items:',
+    ...(pending.length > 0
+      ? pending.map((t) => {
+          const deps = t.dependsOn.length ? ` [depends on: ${t.dependsOn.join(', ')}]` : '';
+          return `- ${t.id} (${t.status}): ${t.title}${deps}`;
+        })
+      : ['- (all tasks currently done)']),
+    `Agent store commands:\n- orca-util plan show ${plan.id}\n- orca-util plan item update ${plan.id} <taskId> --expect-version <v> --status <open|in-progress|blocked|done> [--result <text>] [--evidence <proof>]`,
+    extra?.trim() ? `Additional instructions:\n${extra.trim()}` : null,
+  ].filter(Boolean);
+  return lines.join('\n\n');
+}
+
+export function buildDefaultTaskPrompt(
+  plan: ForkPlanDetail,
+  task: ForkPlanTask,
+  extra?: string,
+): string {
+  const lines = [
+    `Work on task ${task.id} ("${task.title}") of plan ${plan.id} ("${plan.title}").`,
+    plan.summary ? `Plan summary: ${plan.summary}` : null,
+    task.description ? `Task description:\n${task.description}` : null,
+    task.dependsOn.length ? `Depends on: ${task.dependsOn.join(', ')}` : null,
+    `Agent store commands:\n- orca-util plan show ${plan.id}\n- orca-util plan item update ${plan.id} ${task.id} --expect-version ${task.version} --status <in-progress|done|blocked> [--result <text>] [--evidence <proof>]`,
+    extra?.trim() ? `Additional instructions:\n${extra.trim()}` : null,
+  ].filter(Boolean);
+  return lines.join('\n\n');
+}
+
+export function makeRunId(): string {
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+    return `run-${crypto.randomUUID().slice(0, 12)}`;
+  }
+  return `run-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`;
+}
+
+export function makePresetId(name: string): string {
+  const slug = name
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 32);
+  const suffix = Date.now().toString(36).slice(-5);
+  return `${slug || 'preset'}-${suffix}`;
+}

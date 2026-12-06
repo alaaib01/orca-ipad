@@ -4,6 +4,7 @@ import { useConnectionStore, useUiStore } from '@/state';
 import type { TopLevelViewId } from '@/state';
 import { nativeBridge } from '@/native/bridge';
 import { Badge, StatusDot, cn } from '@/components/ui';
+import { OrcaLogo } from '@/components/OrcaLogo';
 import type { StatusDotKind } from '@/components/ui';
 import {
   CORE_NAV_ITEMS,
@@ -122,9 +123,9 @@ export function IconRail() {
           setActiveView('workbench');
           setForkMenuOpen(false);
         }}
-        className="w-10 h-10 mb-2.5 rounded-[11px] flex items-center justify-center bg-card border border-border [box-shadow:var(--shadow-card),var(--highlight-rim)] hover:bg-surface active:scale-[0.96] transition-all cursor-pointer shrink-0"
+        className="w-10 h-10 mb-2.5 rounded-[11px] flex items-center justify-center bg-card border border-border [box-shadow:var(--shadow-card),var(--highlight-rim)] hover:bg-surface active:scale-[0.96] transition-all cursor-pointer shrink-0 text-foreground"
       >
-        <img src="/logo.svg" alt="Orca" className="w-[21px] h-[21px] dark:invert" />
+        <OrcaLogo className="w-[22px] h-[22px]" />
       </button>
 
       {/* Scrollable Core + Flagship Fork Rail */}

@@ -193,9 +193,11 @@ export function TasksPage() {
       '\nPlease inspect the codebase and propose an implementation plan.',
     ].filter(Boolean);
 
+    const defaultAgent = useUiStore.getState().defaultAgent || 'claude';
     openTab({
       kind: 'agent-session',
-      title: `${task.key || 'Task'} · Agent`,
+      title: `${task.key || 'Task'} · ${defaultAgent}`,
+      agentId: defaultAgent,
       worktreeId: activeWorktreeId ?? undefined,
       cwd: activeWorktreePath ?? undefined,
       metadata: {

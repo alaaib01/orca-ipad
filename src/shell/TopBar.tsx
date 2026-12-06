@@ -145,9 +145,11 @@ export function TopBar({ tier }: TopBarProps) {
   const handleNewAgent = () => {
     nativeBridge.haptic('light');
     setActiveView('workbench');
+    const defaultAgent = useUiStore.getState().defaultAgent || 'claude';
     openTab({
       kind: 'agent-session',
-      title: activeWorktree?.branch ? `agent · ${activeWorktree.branch}` : 'AI Agent',
+      title: activeWorktree?.branch ? `${defaultAgent} · ${activeWorktree.branch}` : 'Claude',
+      agentId: defaultAgent,
       worktreeId: activeWorktreeId ?? undefined,
       cwd: activeWorktreePath ?? undefined,
     });

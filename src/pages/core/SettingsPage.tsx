@@ -1,5 +1,8 @@
 import React, { useEffect, useState } from 'react';
 import {
+  Bell,
+  Bot,
+  CheckCircle2,
   Cpu,
   Flag,
   Keyboard,
@@ -7,6 +10,7 @@ import {
   Palette,
   PowerOff,
   RefreshCw,
+  Send,
   Server,
   Settings,
   ShieldCheck,
@@ -19,11 +23,21 @@ import {
   type ThemePreference,
 } from '@/state';
 import { settingsApi, type ForkFeatureFlags } from '@/rpc';
-import { nativeBridge } from '@/native/bridge';
+import { nativeBridge, type NativePushStatus } from '@/native/bridge';
+import {
+  loadPushPrefs,
+  savePushPrefs,
+  sendTestPushNotification,
+  syncPushRegistrationWithHost,
+  unregisterPushFromHost,
+  type PushNotificationPrefs,
+  type PushSyncOutcome,
+} from '@/native/push';
 import {
   Badge,
   Button,
   EmptyState,
+  ErrorBanner,
   LoadingState,
   SegmentedControl,
   StatusDot,
@@ -33,11 +47,20 @@ import { PageFrame, extractList } from '../PageShell';
 
 type SettingsSection =
   | 'host'
+  | 'notifications'
   | 'appearance'
   | 'providers'
   | 'terminal'
   | 'flags'
   | 'shortcuts';
+
+const DEFAULT_AGENT_OPTIONS = [
+  { id: 'claude', label: 'Claude (Default)' },
+  { id: 'codex', label: 'Codex' },
+  { id: 'gemini', label: 'Gemini' },
+  { id: 'opencode', label: 'OpenCode' },
+  { id: 'cursor', label: 'Cursor' },
+];
 
 const SECTIONS: Array<{
   id: SettingsSection;
@@ -45,6 +68,7 @@ const SECTIONS: Array<{
   icon: React.ReactNode;
 }> = [
   { id: 'host', label: 'Host & Connection', icon: <Server className="w-4 h-4" /> },
+  { id: 'notifications', label: 'Push Notifications', icon: <Bell className="w-4 h-4" /> },
   { id: 'appearance', label: 'Appearance & Layout', icon: <Palette className="w-4 h-4" /> },
   { id: 'providers', label: 'AI Providers & Accounts', icon: <Cpu className="w-4 h-4" /> },
   { id: 'terminal', label: 'Agents & Terminal', icon: <Terminal className="w-4 h-4" /> },
@@ -125,6 +149,14 @@ export function SettingsPage() {
   const [accounts, setAccounts] = useState<Array<Record<string, unknown>>>([]);
   const [accountsLoading, setAccountsLoading] = useState(false);
 
+  // APNs Push Notifications state
+  const [pushPrefs, setPushPrefs] = useState<PushNotificationPrefs>(() => loadPushPrefs());
+  const [nativePushStatus, setNativePushStatus] = useState<NativePushStatus | null>(null);
+  const [pushSyncOutcome, setPushSyncOutcome] = useState<PushSyncOutcome | null>(null);
+  const [pushBusy, setPushBusy] = useState(false);
+  const [testPushResult, setTestPushResult] = useState<{ ok: boolean; message: string } | null>(null);
+  const [testPushBusy, setTestPushBusy] = useState(false);
+
   const status = useConnectionStore((s) => s.status);
   const pairing = useConnectionStore((s) => s.pairing);
   const hostInfo = useConnectionStore((s) => s.hostInfo);
@@ -135,6 +167,8 @@ export function SettingsPage() {
 
   const theme = useUiStore((s) => s.theme);
   const setTheme = useUiStore((s) => s.setTheme);
+  const defaultAgent = useUiStore((s) => s.defaultAgent);
+  const setDefaultAgent = useUiStore((s) => s.setDefaultAgent);
   const sidebarOpen = useUiStore((s) => s.sidebarOpen);
   const setSidebarOpen = useUiStore((s) => s.setSidebarOpen);
   const inspectorOpen = useUiStore((s) => s.inspectorOpen);
@@ -144,6 +178,46 @@ export function SettingsPage() {
 
   const allForkEnabled = FLAG_LABELS.every((f) => featureFlags[f.key]);
   const enabledForkCount = FLAG_LABELS.filter((f) => featureFlags[f.key]).length;
+
+  useEffect(() => {
+    if (section !== 'notifications') return;
+    void nativeBridge.getPushStatus().then(setNativePushStatus);
+  }, [section]);
+
+  const applyPushPrefs = async (next: PushNotificationPrefs) => {
+    setPushPrefs(next);
+    savePushPrefs(next);
+    setTestPushResult(null);
+    setPushBusy(true);
+    try {
+      if (next.enabled) {
+        const outcome = await syncPushRegistrationWithHost(next);
+        setPushSyncOutcome(outcome);
+      } else {
+        await unregisterPushFromHost();
+        setPushSyncOutcome({
+          ok: true,
+          message: 'Unregistered push notifications from remote host.',
+        });
+      }
+      const latest = await nativeBridge.getPushStatus();
+      setNativePushStatus(latest);
+    } finally {
+      setPushBusy(false);
+    }
+  };
+
+  const handleSendTestPush = async () => {
+    setTestPushBusy(true);
+    setTestPushResult(null);
+    try {
+      const res = await sendTestPushNotification();
+      setTestPushResult(res);
+      nativeBridge.haptic(res.ok ? 'success' : 'warning');
+    } finally {
+      setTestPushBusy(false);
+    }
+  };
 
   useEffect(() => {
     if (section !== 'providers') return;
@@ -295,6 +369,194 @@ export function SettingsPage() {
               </>
             )}
 
+            {section === 'notifications' && (
+              <>
+                <h2 className="text-sm font-semibold tracking-tight text-foreground">
+                  iPadOS Push Notifications (APNs)
+                </h2>
+
+                {pushSyncOutcome && !pushSyncOutcome.ok && (
+                  <ErrorBanner message={pushSyncOutcome.message} />
+                )}
+
+                {pushSyncOutcome?.ok && (
+                  <div className="rounded-xl border border-success/30 bg-success/10 px-3.5 py-2.5 text-xs text-success flex items-center gap-2">
+                    <CheckCircle2 className="w-4 h-4 shrink-0" />
+                    <span>{pushSyncOutcome.message}</span>
+                  </div>
+                )}
+
+                {testPushResult && (
+                  <div
+                    className={cn(
+                      'rounded-xl border px-3.5 py-2.5 text-xs flex items-center gap-2',
+                      testPushResult.ok
+                        ? 'border-success/30 bg-success/10 text-success'
+                        : 'border-warning/30 bg-warning/10 text-warning'
+                    )}
+                  >
+                    <Bell className="w-4 h-4 shrink-0" />
+                    <span>{testPushResult.message}</span>
+                  </div>
+                )}
+
+                <div className="orca-card rounded-2xl p-5 space-y-4">
+                  <div className="flex items-center justify-between gap-4">
+                    <div>
+                      <div className="text-xs font-medium text-foreground">
+                        Enable APNs Push Notifications
+                      </div>
+                      <div className="text-[11px] text-muted-foreground">
+                        Receive alerts on iPad when agents need input, finish, or ring the bell
+                      </div>
+                    </div>
+                    <ToggleSwitch
+                      checked={pushPrefs.enabled}
+                      onChange={(enabled) =>
+                        void applyPushPrefs({ ...pushPrefs, enabled })
+                      }
+                      label="Enable Push Notifications"
+                    />
+                  </div>
+
+                  <div className="flex items-center justify-between gap-4 pt-3.5 border-t border-border">
+                    <div>
+                      <div className="text-xs font-medium text-foreground">
+                        Only When Desktop Is Away
+                      </div>
+                      <div className="text-[11px] text-muted-foreground">
+                        Suppress iPad pushes while your Mac desktop Orca window is active
+                      </div>
+                    </div>
+                    <ToggleSwitch
+                      checked={pushPrefs.onlyWhenDesktopAway}
+                      onChange={(onlyWhenDesktopAway) =>
+                        void applyPushPrefs({ ...pushPrefs, onlyWhenDesktopAway })
+                      }
+                      label="Only when desktop away"
+                    />
+                  </div>
+
+                  <div className="flex items-center justify-between gap-4 pt-3.5 border-t border-border">
+                    <div>
+                      <div className="text-xs font-medium text-foreground">
+                        Only When Agent Needs Input
+                      </div>
+                      <div className="text-[11px] text-muted-foreground">
+                        Notify only for approvals, questions, or blocked workers
+                      </div>
+                    </div>
+                    <ToggleSwitch
+                      checked={pushPrefs.onlyWhenAgentNeedsInput}
+                      onChange={(onlyWhenAgentNeedsInput) =>
+                        void applyPushPrefs({ ...pushPrefs, onlyWhenAgentNeedsInput })
+                      }
+                      label="Only when agent needs input"
+                    />
+                  </div>
+
+                  <div className="flex items-center justify-between gap-4 pt-3.5 border-t border-border">
+                    <div>
+                      <div className="text-xs font-medium text-foreground">
+                        Notification Sound
+                      </div>
+                      <div className="text-[11px] text-muted-foreground">
+                        Play default iPadOS alert sound on arrival
+                      </div>
+                    </div>
+                    <ToggleSwitch
+                      checked={pushPrefs.sound}
+                      onChange={(sound) =>
+                        void applyPushPrefs({ ...pushPrefs, sound })
+                      }
+                      label="Notification sound"
+                    />
+                  </div>
+                </div>
+
+                {/* Live APNs Diagnostic Card */}
+                <div className="orca-card rounded-2xl p-5 space-y-3 text-xs">
+                  <div className="flex items-center justify-between">
+                    <span className="text-muted-foreground">iPadOS Permission</span>
+                    <Badge
+                      variant={
+                        nativePushStatus?.authorizationStatus === 'authorized'
+                          ? 'success'
+                          : nativePushStatus?.authorizationStatus === 'denied'
+                            ? 'danger'
+                            : 'neutral'
+                      }
+                    >
+                      {nativePushStatus?.authorizationStatus ?? 'checking…'}
+                    </Badge>
+                  </div>
+                  <div className="flex items-center justify-between">
+                    <span className="text-muted-foreground">APNs Environment</span>
+                    <span className="font-mono text-foreground">
+                      {nativePushStatus?.apnsEnvironment ?? 'sandbox'}
+                    </span>
+                  </div>
+                  <div className="flex items-center justify-between">
+                    <span className="text-muted-foreground">Bundle Topic</span>
+                    <span className="font-mono text-foreground">
+                      {nativePushStatus?.bundleId ?? 'com.orca.ipad.workstation'}
+                    </span>
+                  </div>
+                  <div className="flex items-center justify-between">
+                    <span className="text-muted-foreground">Device Token</span>
+                    <span className="font-mono text-foreground">
+                      {nativePushStatus?.tokenPreview ??
+                        (nativePushStatus?.hasToken ? 'Registered' : 'Not registered yet')}
+                    </span>
+                  </div>
+                  {nativePushStatus?.lastError && (
+                    <div className="text-[11px] text-warning pt-2 border-t border-border">
+                      {nativePushStatus.lastError}
+                    </div>
+                  )}
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2">
+                  <Button
+                    size="sm"
+                    variant="primary"
+                    loading={pushBusy}
+                    icon={<RefreshCw className="w-3.5 h-3.5" />}
+                    onClick={() => void applyPushPrefs({ ...pushPrefs, enabled: true })}
+                  >
+                    Register &amp; Sync APNs
+                  </Button>
+                  <Button
+                    size="sm"
+                    variant="secondary"
+                    loading={testPushBusy}
+                    icon={<Send className="w-3.5 h-3.5" />}
+                    onClick={() => void handleSendTestPush()}
+                  >
+                    Send Test Push
+                  </Button>
+                </div>
+
+                <div className="orca-card rounded-2xl p-4 space-y-2 text-[11.5px] text-muted-foreground">
+                  <div className="font-medium text-foreground">
+                    Host APNs Push Gateway Setup (Apple Developer Account)
+                  </div>
+                  <p className="leading-relaxed">
+                    On your Mac running <code className="font-mono text-foreground">orca-new</code>,
+                    configure the local iPad push gateway with your Apple Developer APNs <code className="font-mono text-foreground">.p8</code> key and bundle ID:
+                  </p>
+                  <pre className="p-2.5 rounded-lg bg-surface border border-border font-mono text-[10.5px] text-foreground overflow-x-auto whitespace-pre-wrap break-all">
+{`# 1. Store your Apple APNs .p8 key in macOS Keychain (once)
+bash /Volumes/dev/orca-new/fork/scripts/local-push-gateway.sh store-key <AuthKey_KEYID.p8>
+
+# 2. Install & start the iPad APNs gateway (bundle-id must end in .ipad)
+bash /Volumes/dev/orca-new/fork/scripts/local-push-gateway.sh install \\
+  --app ipad --team-id 76Y3RA785B --key-id <APNS_KEY_ID> --bundle-id <your.bundle.id.ipad>`}
+                  </pre>
+                </div>
+              </>
+            )}
+
             {section === 'appearance' && (
               <>
                 <h2 className="text-sm font-semibold tracking-tight text-foreground">
@@ -407,6 +669,34 @@ export function SettingsPage() {
                 <h2 className="text-sm font-semibold tracking-tight text-foreground">
                   Agents &amp; Terminal
                 </h2>
+                <div className="orca-card rounded-2xl p-5 space-y-4">
+                  <div className="flex flex-wrap items-center justify-between gap-4">
+                    <div>
+                      <div className="text-xs font-medium text-foreground flex items-center gap-1.5">
+                        <Bot className="w-3.5 h-3.5 text-ai-action" />
+                        <span>Default AI Coding Agent</span>
+                      </div>
+                      <div className="text-[11px] text-muted-foreground mt-0.5">
+                        Used automatically when launching new AI Agent sessions, tasks, and plans
+                      </div>
+                    </div>
+                    <select
+                      aria-label="Default AI Coding Agent"
+                      value={defaultAgent}
+                      onChange={(e) => {
+                        nativeBridge.haptic('light');
+                        setDefaultAgent(e.target.value);
+                      }}
+                      className="h-9 px-3 rounded-[9px] bg-surface border border-border text-xs font-medium text-foreground focus:outline-none focus:ring-2 focus:ring-ring/40"
+                    >
+                      {DEFAULT_AGENT_OPTIONS.map((a) => (
+                        <option key={a.id} value={a.id}>
+                          {a.label}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                </div>
                 <div className="orca-card rounded-2xl p-5 space-y-2.5 text-xs text-muted-foreground">
                   <div className="flex items-center gap-2 text-foreground font-medium">
                     <Monitor className="w-4 h-4" />
@@ -414,10 +704,10 @@ export function SettingsPage() {
                   </div>
                   <p className="leading-relaxed">
                     All terminals run inside your remote host PTY daemon and
-                    stream over Binary TerminalStreamFrame v1. Use the terminal
-                    accessory bar for one-shot Ctrl/Alt chords, arrow keys, font
-                    sizing, or TUI AI agents. Switching views or tabs keeps all
-                    live PTYs and editor drafts mounted.
+                    stream over Binary TerminalStreamFrame v1. Long-press anywhere
+                    on a terminal to select text in place with iPad drag handles,
+                    or use the accessory bar for Ctrl/Alt chords, Copy/Paste, and
+                    TUI agents.
                   </p>
                 </div>
               </>

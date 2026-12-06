@@ -103,6 +103,37 @@ final class NativeBridge: NSObject, WKScriptMessageHandler {
                 resolveJS(requestId: requestId, result: true, error: nil)
             }
 
+        case "push.register":
+            PushNotificationManager.shared.registerForPush { [weak self] outcome in
+                guard let self, let requestId else { return }
+                switch outcome {
+                case .success(let res):
+                    self.resolveJS(
+                        requestId: requestId,
+                        result: [
+                            "token": res.token,
+                            "apnsEnvironment": res.apnsEnvironment,
+                            "bundleId": res.bundleId
+                        ],
+                        error: nil
+                    )
+                case .failure(let err):
+                    self.resolveJS(requestId: requestId, result: nil, error: err.localizedDescription)
+                }
+            }
+
+        case "push.status":
+            PushNotificationManager.shared.getStatus { [weak self] statusDict in
+                guard let self, let requestId else { return }
+                self.resolveJS(requestId: requestId, result: statusDict, error: nil)
+            }
+
+        case "push.clearBadge":
+            PushNotificationManager.shared.clearBadge()
+            if let requestId {
+                resolveJS(requestId: requestId, result: true, error: nil)
+            }
+
         default:
             if let requestId {
                 resolveJS(requestId: requestId, result: nil, error: "Unknown bridge action: \(action)")
@@ -133,6 +164,29 @@ final class NativeBridge: NSObject, WKScriptMessageHandler {
         window.__orcaNative && window.__orcaNative.dispatchShortcut && window.__orcaNative.dispatchShortcut(\(json));
         """
         webView.evaluateJavaScript(js, completionHandler: nil)
+    }
+
+    func dispatchPushTapped(_ userInfo: [AnyHashable: Any]) {
+        guard let webView, let url = webView.url, AppSchemeHandler.isAppURL(url) else { return }
+        var dict: [String: Any] = [:]
+        if let orca = userInfo["orca"] as? [String: Any] {
+            for (k, v) in orca {
+                if v is String || v is Int || v is Double || v is Bool {
+                    dict[k] = v
+                }
+            }
+        }
+        if let aps = userInfo["aps"] as? [String: Any],
+           let alert = aps["alert"] as? [String: Any] {
+            if let title = alert["title"] as? String { dict["title"] = title }
+            if let body = alert["body"] as? String { dict["body"] = body }
+        }
+        guard let data = try? JSONSerialization.data(withJSONObject: dict),
+              let json = String(data: data, encoding: .utf8) else { return }
+        let js = "window.__orcaNativeEvent && window.__orcaNativeEvent('pushTapped', \(json));"
+        DispatchQueue.main.async {
+            webView.evaluateJavaScript(js, completionHandler: nil)
+        }
     }
 
     private func resolveJS(requestId: String, result: Any?, error: String?) {

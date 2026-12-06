@@ -37,8 +37,10 @@ export interface UiStoreState {
   commandPaletteOpen: boolean
   forkGroupsOpen: Record<ForkGroupId, boolean>
   featureFlags: ForkFeatureFlags
+  defaultAgent: string
 
   setTheme: (theme: ThemePreference) => void
+  setDefaultAgent: (agentId: string) => void
   setActiveView: (view: TopLevelViewId) => void
   setSidebarOpen: (open: boolean) => void
   toggleSidebar: () => void
@@ -54,6 +56,13 @@ export interface UiStoreState {
 const THEME_STORAGE_KEY = 'orca.ipad.theme.v1'
 const FEATURE_FLAGS_STORAGE_KEY = 'orca.ipad.forkFlags.v1'
 const FORK_GROUPS_STORAGE_KEY = 'orca.ipad.forkGroups.v1'
+const DEFAULT_AGENT_STORAGE_KEY = 'orca.ipad.defaultAgent.v1'
+
+function loadInitialDefaultAgent(): string {
+  if (typeof localStorage === 'undefined') return 'claude'
+  const stored = localStorage.getItem(DEFAULT_AGENT_STORAGE_KEY)
+  return stored && stored.trim() ? stored.trim() : 'claude'
+}
 
 const FORK_FLAG_TO_VIEW: Record<keyof ForkFeatureFlags, TopLevelViewId> = {
   gitControl: 'fork:git-control',
@@ -141,6 +150,7 @@ export const useUiStore = create<UiStoreState>((set) => ({
   commandPaletteOpen: false,
   forkGroupsOpen: loadInitialForkGroups(),
   featureFlags: loadInitialFeatureFlags(),
+  defaultAgent: loadInitialDefaultAgent(),
 
   setTheme: (theme) => {
     if (typeof localStorage !== 'undefined') {
@@ -148,6 +158,18 @@ export const useUiStore = create<UiStoreState>((set) => ({
     }
     applyThemeToDocument(theme)
     set({ theme })
+  },
+
+  setDefaultAgent: (agentId) => {
+    const clean = agentId.trim() || 'claude'
+    if (typeof localStorage !== 'undefined') {
+      try {
+        localStorage.setItem(DEFAULT_AGENT_STORAGE_KEY, clean)
+      } catch {
+        // ignore quota errors
+      }
+    }
+    set({ defaultAgent: clean })
   },
 
   setActiveView: (activeView) => set({ activeView }),

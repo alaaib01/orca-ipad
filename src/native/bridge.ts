@@ -15,6 +15,31 @@ export interface HardwareShortcutEvent {
   command?: string
 }
 
+export interface NativePushRegistration {
+  token: string
+  apnsEnvironment: 'sandbox' | 'production'
+  bundleId: string
+}
+
+export interface NativePushStatus {
+  authorizationStatus: 'authorized' | 'provisional' | 'ephemeral' | 'denied' | 'notDetermined' | 'unknown' | 'unsupported'
+  apnsEnvironment?: 'sandbox' | 'production'
+  bundleId?: string
+  hasToken: boolean
+  tokenPreview?: string
+  lastError?: string
+}
+
+export interface PushTappedPayload {
+  worktreeId?: string
+  paneKey?: string
+  notificationId?: string
+  source?: string
+  title?: string
+  body?: string
+  [key: string]: unknown
+}
+
 interface WebKitMessageHandler {
   postMessage: (message: unknown) => void
 }
@@ -37,6 +62,7 @@ const pendingNativeCalls = new Map<
 >()
 const lifecycleListeners = new Set<(event: AppLifecycleEvent) => void>()
 const shortcutListeners = new Set<(event: HardwareShortcutEvent) => void>()
+const pushTapListeners = new Set<(payload: PushTappedPayload) => void>()
 
 let nativeCallCounter = 0
 let browserListenersInstalled = false
@@ -76,6 +102,10 @@ function installGlobalCallbacks(): void {
       } else if (eventName === 'hardwareShortcut' && payload && typeof payload === 'object') {
         for (const cb of shortcutListeners) {
           cb(payload as HardwareShortcutEvent)
+        }
+      } else if (eventName === 'pushTapped' && payload && typeof payload === 'object') {
+        for (const cb of pushTapListeners) {
+          cb(payload as PushTappedPayload)
         }
       }
     }
@@ -254,6 +284,55 @@ export const nativeBridge = {
     shortcutListeners.add(cb)
     return () => {
       shortcutListeners.delete(cb)
+    }
+  },
+
+  async registerPush(): Promise<NativePushRegistration> {
+    if (!this.isNativeIPad) {
+      throw new Error('APNs push registration requires the native Orca for iPad app.')
+    }
+    const res = await invokeNative<NativePushRegistration>('push.register')
+    if (!res || typeof res.token !== 'string' || res.token.length < 64) {
+      throw new Error('APNs did not return a valid device token.')
+    }
+    return {
+      token: res.token.toLowerCase(),
+      apnsEnvironment: res.apnsEnvironment === 'production' ? 'production' : 'sandbox',
+      bundleId: typeof res.bundleId === 'string' ? res.bundleId : 'com.orca.ipad.workstation'
+    }
+  },
+
+  async getPushStatus(): Promise<NativePushStatus> {
+    if (!this.isNativeIPad) {
+      return {
+        authorizationStatus: 'unsupported',
+        hasToken: false,
+        lastError: 'Open in the native iPadOS app to enable APNs push notifications.'
+      }
+    }
+    try {
+      return await invokeNative<NativePushStatus>('push.status')
+    } catch (err) {
+      return {
+        authorizationStatus: 'unknown',
+        hasToken: false,
+        lastError: err instanceof Error ? err.message : 'Unable to query APNs status'
+      }
+    }
+  },
+
+  clearPushBadge(): void {
+    const handler = getMessageHandler()
+    if (handler) {
+      handler.postMessage({ action: 'push.clearBadge' })
+    }
+  },
+
+  onPushTapped(cb: (payload: PushTappedPayload) => void): () => void {
+    installGlobalCallbacks()
+    pushTapListeners.add(cb)
+    return () => {
+      pushTapListeners.delete(cb)
     }
   }
 }

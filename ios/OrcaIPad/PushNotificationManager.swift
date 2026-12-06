@@ -1,0 +1,191 @@
+import Foundation
+import UIKit
+import UserNotifications
+
+struct PushRegistrationResult {
+    let token: String
+    let apnsEnvironment: String
+    let bundleId: String
+}
+
+/// Manages iPadOS APNs authorization, remote device token registration,
+/// foreground banner presentation, and notification tap routing.
+final class PushNotificationManager: NSObject, UNUserNotificationCenterDelegate {
+    static let shared = PushNotificationManager()
+
+    weak var bridge: NativeBridge?
+
+    private var pendingCallbacks: [(Result<PushRegistrationResult, Error>) -> Void] = []
+    private var timeoutWorkItem: DispatchWorkItem?
+    private(set) var cachedToken: String?
+    private(set) var lastError: String?
+
+    var apnsEnvironment: String {
+        #if DEBUG
+        return "sandbox"
+        #else
+        return "production"
+        #endif
+    }
+
+    var bundleId: String {
+        Bundle.main.bundleIdentifier ?? "com.orca.ipad.workstation"
+    }
+
+    private override init() {
+        super.init()
+    }
+
+    func configure() {
+        UNUserNotificationCenter.current().delegate = self
+    }
+
+    func registerForPush(completion: @escaping (Result<PushRegistrationResult, Error>) -> Void) {
+        let center = UNUserNotificationCenter.current()
+        center.requestAuthorization(options: [.alert, .sound, .badge]) { [weak self] granted, error in
+            guard let self else { return }
+            if let error {
+                self.lastError = error.localizedDescription
+                DispatchQueue.main.async {
+                    completion(.failure(error))
+                }
+                return
+            }
+            guard granted else {
+                let err = NSError(
+                    domain: "OrcaPush",
+                    code: 1,
+                    userInfo: [NSLocalizedDescriptionKey: "push_denied: Notifications permission denied in iPad Settings."]
+                )
+                self.lastError = err.localizedDescription
+                DispatchQueue.main.async {
+                    completion(.failure(err))
+                }
+                return
+            }
+
+            DispatchQueue.main.async {
+                if let cached = self.cachedToken, !cached.isEmpty {
+                    completion(.success(PushRegistrationResult(
+                        token: cached,
+                        apnsEnvironment: self.apnsEnvironment,
+                        bundleId: self.bundleId
+                    )))
+                    // Still refresh token in the background in case APNs rotated it
+                    UIApplication.shared.registerForRemoteNotifications()
+                    return
+                }
+
+                self.pendingCallbacks.append(completion)
+                if self.timeoutWorkItem == nil {
+                    let work = DispatchWorkItem { [weak self] in
+                        guard let self else { return }
+                        let err = NSError(
+                            domain: "OrcaPush",
+                            code: 2,
+                            userInfo: [NSLocalizedDescriptionKey: "push_timeout: APNs did not return a device token (requires physical iPad or signed Simulator with Push Notifications capability)."]
+                        )
+                        self.lastError = err.localizedDescription
+                        self.flushPending(.failure(err))
+                    }
+                    self.timeoutWorkItem = work
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 15.0, execute: work)
+                }
+                UIApplication.shared.registerForRemoteNotifications()
+            }
+        }
+    }
+
+    func didRegister(deviceToken: Data) {
+        let hex = deviceToken.map { String(format: "%02x", $0) }.joined()
+        DispatchQueue.main.async {
+            self.cachedToken = hex
+            self.lastError = nil
+            let res = PushRegistrationResult(
+                token: hex,
+                apnsEnvironment: self.apnsEnvironment,
+                bundleId: self.bundleId
+            )
+            self.flushPending(.success(res))
+        }
+    }
+
+    func didFailToRegister(error: Error) {
+        DispatchQueue.main.async {
+            self.lastError = error.localizedDescription
+            self.flushPending(.failure(error))
+        }
+    }
+
+    func getStatus(completion: @escaping ([String: Any]) -> Void) {
+        UNUserNotificationCenter.current().getNotificationSettings { [weak self] settings in
+            guard let self else { return }
+            let authStr: String
+            switch settings.authorizationStatus {
+            case .authorized: authStr = "authorized"
+            case .provisional: authStr = "provisional"
+            case .ephemeral: authStr = "ephemeral"
+            case .denied: authStr = "denied"
+            case .notDetermined: authStr = "notDetermined"
+            @unknown default: authStr = "unknown"
+            }
+
+            var payload: [String: Any] = [
+                "authorizationStatus": authStr,
+                "apnsEnvironment": self.apnsEnvironment,
+                "bundleId": self.bundleId,
+                "hasToken": self.cachedToken != nil,
+            ]
+            if let tok = self.cachedToken, tok.count >= 12 {
+                payload["tokenPreview"] = "\(tok.prefix(6))…\(tok.suffix(6))"
+            }
+            if let err = self.lastError {
+                payload["lastError"] = err
+            }
+            DispatchQueue.main.async {
+                completion(payload)
+            }
+        }
+    }
+
+    func clearBadge() {
+        DispatchQueue.main.async {
+            if #available(iOS 17.0, *) {
+                UNUserNotificationCenter.current().setBadgeCount(0, withCompletionHandler: nil)
+            } else {
+                UIApplication.shared.applicationIconBadgeNumber = 0
+            }
+        }
+    }
+
+    private func flushPending(_ result: Result<PushRegistrationResult, Error>) {
+        timeoutWorkItem?.cancel()
+        timeoutWorkItem = nil
+        let callbacks = pendingCallbacks
+        pendingCallbacks.removeAll()
+        for cb in callbacks {
+            cb(result)
+        }
+    }
+
+    // MARK: - UNUserNotificationCenterDelegate
+
+    func userNotificationCenter(
+        _ center: UNUserNotificationCenter,
+        willPresent notification: UNNotification,
+        withCompletionHandler completionHandler: @escaping (UNNotificationPresentationOptions) -> Void
+    ) {
+        completionHandler([.banner, .list, .sound, .badge])
+    }
+
+    func userNotificationCenter(
+        _ center: UNUserNotificationCenter,
+        didReceive response: UNNotificationResponse,
+        withCompletionHandler completionHandler: @escaping () -> Void
+    ) {
+        let userInfo = response.notification.request.content.userInfo
+        bridge?.dispatchPushTapped(userInfo)
+        clearBadge()
+        completionHandler()
+    }
+}

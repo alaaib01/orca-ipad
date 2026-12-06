@@ -1393,18 +1393,32 @@ export const forkApi = {
       })
   },
 
-  /** 2. Plans (`fork.plans.call`) */
+  /** 2. Plans (`fork.plans.call` — all 20 store + sidecar ops) */
   plans: {
     call: <T = unknown>(params: Record<string, unknown>) => forkCall<T>('fork.plans.call', params),
-    listProjects: () => forkCall<unknown>('fork.plans.call', { op: 'listProjects' }),
-    list: (cwd: string, includeArchived?: boolean) =>
+    listProjects: () =>
+      forkCall<{ items: Array<{ path: string; name: string }> }>('fork.plans.call', {
+        op: 'listProjects'
+      }),
+    sharedProjects: (cwd: string) =>
+      forkCall<{
+        current?: { name: string; path: string }
+        items: Array<{ name: string; path: string }>
+      }>('fork.plans.call', { op: 'sharedProjects', cwd }),
+    list: (cwd: string, opts?: { includeArchived?: boolean; project?: string }) =>
       forkCall<unknown>('fork.plans.call', {
         op: 'list',
         cwd,
-        ...(includeArchived !== undefined ? { includeArchived } : {})
+        ...(opts?.includeArchived !== undefined ? { includeArchived: opts.includeArchived } : {}),
+        ...(opts?.project ? { project: opts.project } : {})
       }),
-    show: (cwd: string, planId: string) =>
-      forkCall<unknown>('fork.plans.call', { op: 'show', cwd, planId }),
+    show: (cwd: string, planId: string, project?: string) =>
+      forkCall<unknown>('fork.plans.call', {
+        op: 'show',
+        cwd,
+        planId,
+        ...(project ? { project } : {})
+      }),
     create: (params: {
       cwd: string
       title: string
@@ -1413,8 +1427,30 @@ export const forkApi = {
       description?: string
       status?: 'draft' | 'approved'
     }) => forkCall<unknown>('fork.plans.call', { op: 'createPlan', ...params }),
-    addTask: (cwd: string, planId: string, title: string, extra?: Record<string, unknown>) =>
-      forkCall<unknown>('fork.plans.call', { op: 'addTask', cwd, planId, title, ...(extra ?? {}) }),
+    update: (params: {
+      cwd: string
+      planId: string
+      expectVersion: number
+      title?: string
+      summary?: string
+      keywords?: string
+      description?: string
+      status?: 'draft' | 'approved' | 'done' | 'abandoned'
+    }) => forkCall<unknown>('fork.plans.call', { op: 'updatePlan', ...params }),
+    archive: (cwd: string, planId: string, expectVersion: number) =>
+      forkCall<unknown>('fork.plans.call', { op: 'archivePlan', cwd, planId, expectVersion }),
+    addTask: (
+      cwd: string,
+      planId: string,
+      title: string,
+      extra?: {
+        description?: string
+        phase?: string
+        dependsOn?: string[]
+        priority?: number
+        labels?: string[]
+      }
+    ) => forkCall<unknown>('fork.plans.call', { op: 'addTask', cwd, planId, title, ...(extra ?? {}) }),
     updateTask: (params: {
       cwd: string
       planId: string
@@ -1423,36 +1459,166 @@ export const forkApi = {
       status?: 'open' | 'in-progress' | 'blocked' | 'done'
       title?: string
       description?: string
-    }) => forkCall<unknown>('fork.plans.call', { op: 'updateTask', ...params })
+      phase?: string
+      priority?: number | null
+      labels?: string[]
+      dependsOn?: string[]
+      result?: string
+      evidence?: string[]
+    }) => forkCall<unknown>('fork.plans.call', { op: 'updateTask', ...params }),
+    deleteTask: (cwd: string, planId: string, taskId: string, expectVersion: number) =>
+      forkCall<unknown>('fork.plans.call', {
+        op: 'deleteTask',
+        cwd,
+        planId,
+        taskId,
+        expectVersion
+      }),
+
+    // Sidecar ops (presets, plan/task repo & preset bindings, run history)
+    presetsList: () => forkCall<{ items: unknown[] }>('fork.plans.call', { op: 'presetsList' }),
+    presetSave: (preset: Record<string, unknown>) =>
+      forkCall<unknown>('fork.plans.call', { op: 'presetSave', preset }),
+    presetDelete: (presetId: string) =>
+      forkCall<{ id: string; deleted: true }>('fork.plans.call', { op: 'presetDelete', presetId }),
+    sidecarGet: (planId: string) =>
+      forkCall<unknown>('fork.plans.call', { op: 'planSidecarGet', planId }),
+    planPresetSet: (planId: string, presetId: string | null) =>
+      forkCall<unknown>('fork.plans.call', { op: 'planPresetSet', planId, presetId }),
+    taskPresetSet: (planId: string, taskId: string, presetId: string | null) =>
+      forkCall<unknown>('fork.plans.call', { op: 'taskPresetSet', planId, taskId, presetId }),
+    planReposSet: (planId: string, repoIds: string[]) =>
+      forkCall<unknown>('fork.plans.call', { op: 'planReposSet', planId, repoIds }),
+    taskRepoSet: (planId: string, taskId: string, repoId: string | null) =>
+      forkCall<unknown>('fork.plans.call', { op: 'taskRepoSet', planId, taskId, repoId }),
+    runAdd: (planId: string, run: Record<string, unknown>) =>
+      forkCall<unknown>('fork.plans.call', { op: 'runAdd', planId, run }),
+    runUpdate: (
+      planId: string,
+      runId: string,
+      patch: Record<string, unknown>,
+      attempt?: number
+    ) =>
+      forkCall<unknown>('fork.plans.call', {
+        op: 'runUpdate',
+        planId,
+        runId,
+        ...(attempt !== undefined ? { attempt } : {}),
+        patch
+      })
   },
 
   /** 3. Reports — agent-store records served through `fork.plans.call` record ops */
   reports: {
     call: <T = unknown>(params: Record<string, unknown>) => forkCall<T>('fork.plans.call', params),
-    recordsList: (cwd: string, kind?: string) =>
-      forkCall<unknown>('fork.plans.call', {
+    recordsList: (
+      cwd: string,
+      opts?: { kind?: string; includeArchived?: boolean; cursor?: number; project?: string }
+    ) =>
+      forkCall<{ items: unknown[]; nextCursor?: string | number }>('fork.plans.call', {
         op: 'recordsList',
         cwd,
-        ...(kind ? { kind } : {})
+        ...(opts?.kind ? { kind: opts.kind } : {}),
+        ...(opts?.includeArchived !== undefined ? { includeArchived: opts.includeArchived } : {}),
+        ...(opts?.cursor !== undefined ? { cursor: opts.cursor } : {}),
+        ...(opts?.project ? { project: opts.project } : {})
       }),
-    recordsShow: (cwd: string, recordId: string) =>
-      forkCall<unknown>('fork.plans.call', { op: 'recordsShow', cwd, recordId })
+    recordsShow: (cwd: string, recordId: string, project?: string) =>
+      forkCall<unknown>('fork.plans.call', {
+        op: 'recordsShow',
+        cwd,
+        recordId,
+        ...(project ? { project } : {})
+      }),
+    recordsArchive: (cwd: string, recordId: string, expectVersion: number, archived: boolean) =>
+      forkCall<unknown>('fork.plans.call', {
+        op: 'recordsArchive',
+        cwd,
+        recordId,
+        expectVersion,
+        archived
+      }),
+    recordsUpdate: (cwd: string, recordId: string, expectVersion: number, body: string) =>
+      forkCall<unknown>('fork.plans.call', {
+        op: 'recordsUpdate',
+        cwd,
+        recordId,
+        expectVersion,
+        body
+      })
   },
 
-  /** 4. Orchestra (`fork.orchestra.call`) */
+  /** 4. Orchestra (`fork.orchestra.call` — all 11 ops + server orchestration RPC proxy) */
   orchestra: {
     call: <T = unknown>(params: Record<string, unknown>) =>
       forkCall<T>('fork.orchestra.call', params),
-    listRuns: (params?: Record<string, unknown>) =>
-      forkCall<unknown>('fork.orchestra.call', { op: 'runs.list', ...(params ?? {}) }),
-    listTemplates: (params?: Record<string, unknown>) =>
-      forkCall<unknown>('fork.orchestra.call', { op: 'templates.list', ...(params ?? {}) }),
-    startRun: (params: Record<string, unknown>) =>
-      forkCall<unknown>('fork.orchestra.call', { op: 'runs.start', ...params }),
-    decide: (params: Record<string, unknown>) =>
-      forkCall<unknown>('fork.orchestra.call', { op: 'runs.decide', ...params }),
-    cancelRun: (params: Record<string, unknown>) =>
-      forkCall<unknown>('fork.orchestra.call', { op: 'runs.cancel', ...params })
+    rpc: async <T = unknown>(
+      method: string,
+      params?: Record<string, unknown>,
+      mutation = false
+    ): Promise<{ result: T; requestId?: string }> => {
+      const unwrapped = await forkCall<Record<string, unknown>>('fork.orchestra.call', {
+        op: 'rpc',
+        method,
+        ...(params !== undefined ? { params } : {}),
+        mutation
+      })
+      if (
+        unwrapped &&
+        typeof unwrapped === 'object' &&
+        'result' in unwrapped
+      ) {
+        return {
+          result: unwrapped.result as T,
+          requestId: typeof unwrapped.requestId === 'string' ? unwrapped.requestId : undefined
+        }
+      }
+      return { result: unwrapped as T }
+    },
+    listTerminals: () =>
+      forkCall<Array<{ handle: string; title: string; branch: string; worktreePath: string }>>(
+        'fork.orchestra.call',
+        { op: 'terminals.list' }
+      ),
+    listRuns: () => forkCall<unknown[]>('fork.orchestra.call', { op: 'runs.list' }),
+    listTemplates: () => forkCall<unknown[]>('fork.orchestra.call', { op: 'templates.list' }),
+    saveTemplate: (template: Record<string, unknown>) =>
+      forkCall<unknown>('fork.orchestra.call', { op: 'templates.save', template }),
+    deleteTemplate: (id: string) =>
+      forkCall<null>('fork.orchestra.call', { op: 'templates.delete', id }),
+    templateVersions: (id: string) =>
+      forkCall<Array<{ savedAt: number; template: Record<string, unknown> }>>(
+        'fork.orchestra.call',
+        { op: 'templates.versions', id }
+      ),
+    startRun: (params: {
+      templateId: string
+      environmentId?: string
+      coordinator?: string
+      objective?: string
+      inputs?: Record<string, string>
+      projectId?: string
+      resumeFromRunId?: string
+    }) =>
+      forkCall<unknown>('fork.orchestra.call', {
+        op: 'runs.start',
+        environmentId: params.environmentId ?? 'fork-local-host',
+        coordinator: params.coordinator ?? '',
+        templateId: params.templateId,
+        ...(params.objective ? { objective: params.objective } : {}),
+        ...(params.inputs && Object.keys(params.inputs).length > 0 ? { inputs: params.inputs } : {}),
+        ...(params.projectId ? { projectId: params.projectId } : {}),
+        ...(params.resumeFromRunId ? { resumeFromRunId: params.resumeFromRunId } : {})
+      }),
+    decide: (params: {
+      id: string
+      nodeId: string
+      decision: 'approve' | 'reject'
+      answer?: string
+    }) => forkCall<unknown>('fork.orchestra.call', { op: 'runs.decide', ...params }),
+    cancelRun: (id: string) => forkCall<unknown>('fork.orchestra.call', { op: 'runs.cancel', id }),
+    clearFinishedRuns: () =>
+      forkCall<null>('fork.orchestra.call', { op: 'runs.clearFinished' })
   },
 
   /** 5. Skills & Agent Context (`fork.skills-context.call` — always wrapped in `{ request, confirmToken? }`) */
@@ -1611,9 +1777,39 @@ export const forkApi = {
       forkCall<T>('fork.ipadParity.pet', params),
     ephemeralVm: <T = unknown>(op: string, params?: Record<string, unknown>) =>
       forkCall<T>(`fork.ipadParity.ephemeralVm.${op}`, params ?? {}),
-    registerPush: (params: Record<string, unknown>) =>
-      orcaRpc.call<unknown>('fork.ipad.push.register', params),
-    unregisterPush: () => orcaRpc.call<void>('fork.ipad.push.unregister', undefined),
-    testPush: () => orcaRpc.call<unknown>('fork.ipad.push.test', undefined)
+    registerPush: (params: {
+      token: string
+      apnsEnvironment: 'sandbox' | 'production'
+      filter: {
+        onlyWhenDesktopAway?: boolean
+        onlyWhenAgentNeedsInput?: boolean
+        sound?: boolean
+      }
+    }) =>
+      orcaRpc.call<{ registered: boolean; reason?: string }>('fork.ipad.push.register', {
+        token: params.token.toLowerCase(),
+        apnsEnvironment: params.apnsEnvironment,
+        filter: params.filter
+      }),
+    registerMobilePush: (params: {
+      token: string
+      apnsEnvironment: 'sandbox' | 'production'
+      filter: {
+        onlyWhenDesktopAway?: boolean
+        onlyWhenAgentNeedsInput?: boolean
+        sound?: boolean
+      }
+    }) =>
+      orcaRpc.call<unknown>('notifications.registerPush', {
+        platform: 'ios',
+        token: params.token.toLowerCase(),
+        apnsEnvironment: params.apnsEnvironment,
+        filter: params.filter
+      }),
+    unregisterPush: () =>
+      orcaRpc.call<{ unregistered?: boolean }>('fork.ipad.push.unregister', null),
+    unregisterMobilePush: () => orcaRpc.call<void>('notifications.unregisterPush', null),
+    testPush: () =>
+      orcaRpc.call<{ accepted: boolean; reason?: string }>('fork.ipad.push.test', null)
   }
 }

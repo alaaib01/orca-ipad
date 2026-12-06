@@ -475,10 +475,12 @@ export function TerminalPane({ paneId, tab }: TerminalPaneProps) {
       if (!trimmed) return;
       nativeBridge.haptic('medium');
       clearSelection();
+      const defaultAgent = useUiStore.getState().defaultAgent || 'claude';
       openTab(
         {
           kind: 'agent-session',
-          title: 'Agent · Terminal Context',
+          title: `${defaultAgent === 'claude' ? 'Claude' : defaultAgent} · Terminal Context`,
+          agentId: defaultAgent,
           worktreeId: tab.worktreeId,
           cwd: tab.cwd,
           metadata: {

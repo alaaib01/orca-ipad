@@ -19,6 +19,7 @@ import { useUiStore, useWorkbenchStore, useWorkspaceStore } from '@/state';
 import type { PaneTab, SplitNode } from '@/state';
 import { nativeBridge } from '@/native/bridge';
 import { Badge, IconButton, cn } from '@/components/ui';
+import { OrcaLogo } from '@/components/OrcaLogo';
 import { AgentChatPane } from '@/workbench/AgentChatPane';
 import { DiffPane } from '@/workbench/DiffPane';
 import { EditorPane } from '@/workbench/EditorPane';
@@ -161,8 +162,8 @@ function WorkbenchLauncher({
     <div className="flex-1 min-h-0 overflow-y-auto orca-scroll bg-editor-surface orca-hero-glow flex items-center justify-center p-5 sm:p-8">
       <div className="w-full max-w-2xl space-y-6">
         <div className="flex flex-col items-center text-center space-y-2.5">
-          <div className="w-11 h-11 rounded-[13px] bg-card border border-border [box-shadow:var(--shadow-card),var(--highlight-rim)] flex items-center justify-center">
-            <img src="/logo.svg" alt="Orca" className="w-6 h-6 dark:invert" />
+          <div className="w-11 h-11 rounded-[13px] bg-card border border-border [box-shadow:var(--shadow-card),var(--highlight-rim)] flex items-center justify-center text-foreground">
+            <OrcaLogo className="w-6 h-6" />
           </div>
           <div className="space-y-1">
             <h2 className="text-[15px] font-semibold tracking-tight text-foreground">
@@ -260,10 +261,12 @@ function LeafPane({ paneId, canClosePane }: LeafPaneProps) {
 
   const handleNewAgent = () => {
     nativeBridge.haptic('light');
+    const defaultAgent = useUiStore.getState().defaultAgent || 'claude';
     openTab(
       {
         kind: 'agent-session',
-        title: 'AI Agent',
+        title: defaultAgent === 'claude' ? 'Claude' : defaultAgent,
+        agentId: defaultAgent,
         worktreeId: activeWorktreeId ?? undefined,
         cwd: activeWorktreePath ?? undefined,
       },

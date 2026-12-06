@@ -7,22 +7,16 @@ import {
   type WorktreeSummary
 } from '../rpc'
 
-const COLLAPSED_STORAGE_KEY = 'orca.ipad.collapsedProjects.v1'
+const EXPANDED_STORAGE_KEY = 'orca.ipad.expandedProjects.v1'
 
-function loadCollapsedProjects(): Record<string, boolean> {
-  try {
-    const raw = window.localStorage.getItem(COLLAPSED_STORAGE_KEY)
-    if (!raw) return {}
-    const parsed = JSON.parse(raw)
-    return typeof parsed === 'object' && parsed !== null ? parsed : {}
-  } catch {
-    return {}
-  }
+function loadExpandedProjects(): Record<string, boolean> {
+  // Projects open collapsed by default for a clean, uncluttered iPad sidebar.
+  return {}
 }
 
-function saveCollapsedProjects(map: Record<string, boolean>): void {
+function saveExpandedProjects(map: Record<string, boolean>): void {
   try {
-    window.localStorage.setItem(COLLAPSED_STORAGE_KEY, JSON.stringify(map))
+    window.localStorage.setItem(EXPANDED_STORAGE_KEY, JSON.stringify(map))
   } catch {
     // Ignore storage quota errors
   }
@@ -208,15 +202,15 @@ export interface WorkspaceStoreState {
   activeWorktreeId: string | null
   activeWorktreePath: string | null
   activeRepoId: string | null
-  collapsedProjects: Record<string, boolean>
+  expandedProjects: Record<string, boolean>
   loading: boolean
   error: string | null
 
   refresh: () => Promise<void>
   selectWorktree: (id: string) => void
   selectProject: (repoId: string) => void
-  toggleProjectCollapsed: (repoId: string) => void
-  setAllProjectsCollapsed: (collapsed: boolean) => void
+  toggleProjectExpanded: (repoId: string) => void
+  setAllProjectsExpanded: (expanded: boolean) => void
   createWorktree: (
     repoId: string,
     branch?: string,
@@ -233,7 +227,7 @@ export const useWorkspaceStore = create<WorkspaceStoreState>((set, get) => ({
   activeWorktreeId: null,
   activeWorktreePath: null,
   activeRepoId: null,
-  collapsedProjects: loadCollapsedProjects(),
+  expandedProjects: loadExpandedProjects(),
   loading: false,
   error: null,
 
@@ -352,7 +346,7 @@ export const useWorkspaceStore = create<WorkspaceStoreState>((set, get) => ({
   },
 
   selectProject: (repoId: string) => {
-    const { worktrees, collapsedProjects } = get()
+    const { worktrees, expandedProjects } = get()
     const repoWorktrees = worktrees.filter((w) => w.repoId === repoId && !w.archived)
     const target =
       repoWorktrees.find((w) => w.isMain) ??
@@ -360,39 +354,40 @@ export const useWorkspaceStore = create<WorkspaceStoreState>((set, get) => ({
       worktrees.find((w) => w.repoId === repoId) ??
       null
 
-    // Ensure project is expanded when selected
-    const nextCollapsed = { ...collapsedProjects, [repoId]: false }
-    saveCollapsedProjects(nextCollapsed)
+    const nextExpanded = { ...expandedProjects, [repoId]: true }
+    saveExpandedProjects(nextExpanded)
 
     if (target) {
       set({
-        collapsedProjects: nextCollapsed,
+        expandedProjects: nextExpanded,
         activeWorktreeId: target.id,
         activeWorktreePath: target.path,
         activeRepoId: repoId
       })
       void workspacesApi.activateWorktree(target.id).catch(() => {})
     } else {
-      set({ collapsedProjects: nextCollapsed, activeRepoId: repoId })
+      set({ expandedProjects: nextExpanded, activeRepoId: repoId })
     }
   },
 
-  toggleProjectCollapsed: (repoId: string) => {
+  toggleProjectExpanded: (repoId: string) => {
     const next = {
-      ...get().collapsedProjects,
-      [repoId]: !get().collapsedProjects[repoId]
+      ...get().expandedProjects,
+      [repoId]: !get().expandedProjects[repoId]
     }
-    saveCollapsedProjects(next)
-    set({ collapsedProjects: next })
+    saveExpandedProjects(next)
+    set({ expandedProjects: next })
   },
 
-  setAllProjectsCollapsed: (collapsed: boolean) => {
+  setAllProjectsExpanded: (expanded: boolean) => {
     const next: Record<string, boolean> = {}
-    for (const r of get().repos) {
-      next[r.id] = collapsed
+    if (expanded) {
+      for (const r of get().repos) {
+        next[r.id] = true
+      }
     }
-    saveCollapsedProjects(next)
-    set({ collapsedProjects: next })
+    saveExpandedProjects(next)
+    set({ expandedProjects: next })
   },
 
   createWorktree: async (repoId: string, branch?: string, baseBranch?: string) => {

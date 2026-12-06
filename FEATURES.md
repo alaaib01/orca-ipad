@@ -36,7 +36,7 @@ Complete inventory of features discovered in `/Volumes/dev/orca-new` (upstream c
 - [x] Native iPadOS Share Sheet export (`UIActivityViewController`)
 - [x] Touch-safe hover guards (`@media (hover: hover)`) and safe-area / `keyboardLayoutGuide` avoidance
 - [ ] Multiple simultaneous iPadOS app windows (multi-scene)
-- [ ] Native APNs push notifications via local fork push gateway (`ORCA_FORK_IPAD_PUSH_GATEWAY_URL`)
+- [x] Native APNs push notifications via local fork push gateway (`PushNotificationManager.swift`, `OrcaIPad.entitlements`, `fork.ipad.push.*` + `notifications.registerPush` fallback, tap-to-worktree routing, Settings → Push Notifications)
 - [ ] Native PDF export bridge (`IpadPdfExportBridge`)
 
 ---
@@ -101,9 +101,9 @@ Organized in the 3 collapsible sidebar groups (**Workflows**, **Agent tools**, *
 
 ### Workflows
 - [x] **Git Control** (`fork.git-control.call` + `gitApi` fallback): 9-tab Git workbench (Graph, Commit, Branches, Worktrees, Stash, Reflog, Conflicts, PR / MR, Pipelines)
-- [x] **Plans** (`fork.plans.call`): Plan list, List/Board/Focus views, task CRUD & status cycling, Run in Agent, Create Worktree, Linear & Markdown export
-- [x] **Reports** (`fork.plans.call` record ops): Filterable project records/reports list + Markdown document reader with text-scale, copy, and Share Sheet
-- [x] **Orchestra** (`fork.orchestra.call`): Runs tab (All/Active/Failed filter, Task Board, SVG dependency DAG, Worker Output, Decision/Gate approve & reject, model ceiling badge) + Workflows tab
+- [x] **Plans** (`fork.plans.call` — all 20 store + sidecar ops): Project & read-only shared-project switcher, status tabs, Overview/Board/Dependencies DAG/Tasks views, full task CRUD + dependencies/labels/evidence/presets/repo bindings, version-conflict handling, Run Plan/Task modal, Worktree creation, and Markdown export
+- [x] **Reports** (`fork.plans.call` — all 4 record ops): Project & shared-project switcher, all 8 record kinds with counts, Linked Plan filter + plan navigation, cursor pagination, reading zoom & Preview/Source toggle, inline Markdown body editor (`recordsUpdate` + `⌘S`), Archive/Unarchive (`recordsArchive`), Copy MD, and Share Sheet
+- [x] **Orchestra** (`fork.orchestra.call` — all 11 ops + server RPC proxy): Merged Server + Workflow Runs view (live 3s observation, Coordinator picker, confirmed writes + Receipt Inspector, 5 tabs: Workflow + Approvals/Resume/Re-run/Cancel, Interactive Live DAG, 4-column Task Board + Dispatch, Workers & Live `workerRead` Output, Decisions/Gates) + full Visual Workflow Designer (15 step types, 5 built-in templates gallery, Import/Export JSON, Version History restore, Schedule cron, Event Triggers, Inputs, Limits)
 
 ### Agent tools
 - [x] **Skills & Agent Context** (`fork.skills-context.call`): Projects, Catalog & Groups, Status, and Sources tabs with Preview/Apply flow

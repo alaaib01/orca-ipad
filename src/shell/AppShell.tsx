@@ -9,6 +9,7 @@ import {
 import type { TopLevelViewId } from '@/state';
 import { nativeBridge } from '@/native/bridge';
 import type { HardwareShortcutEvent } from '@/native/bridge';
+import { loadPushPrefs, syncPushRegistrationWithHost } from '@/native/push';
 import { CommandPalette } from '@/components/CommandPalette';
 import { ErrorBoundary } from '@/components/ErrorBoundary';
 import { Button, LoadingState, StatusDot } from '@/components/ui';
@@ -112,12 +113,50 @@ export function AppShell() {
     }
   }, [tier, setSidebarOpen]);
 
-  // Refresh remote workspaces whenever the connection becomes active
+  // Refresh remote workspaces and sync APNs push registration whenever the connection becomes active
   useEffect(() => {
     if (status === 'connected') {
       void useWorkspaceStore.getState().refresh();
+      const prefs = loadPushPrefs();
+      if (prefs.enabled && nativeBridge.isNativeIPad) {
+        void syncPushRegistrationWithHost(prefs).catch(() => {});
+      }
     }
   }, [status]);
+
+  // Route tapped iPadOS push notifications directly to the relevant worktree or Activity inbox
+  useEffect(() => {
+    const unsubTap = nativeBridge.onPushTapped((payload) => {
+      const ui = useUiStore.getState();
+      const ws = useWorkspaceStore.getState();
+      if (typeof payload.worktreeId === 'string' && payload.worktreeId) {
+        const match = ws.worktrees.find(
+          (w) => w.id === payload.worktreeId || w.path === payload.worktreeId
+        );
+        if (match) {
+          ws.selectWorktree(match.id);
+          ui.setActiveView('workbench');
+          return;
+        }
+      }
+      ui.setActiveView('activity');
+    });
+
+    const unsubLifecycle = nativeBridge.onLifecycle((ev) => {
+      if (ev === 'foreground' && useConnectionStore.getState().status === 'connected') {
+        nativeBridge.clearPushBadge();
+        const prefs = loadPushPrefs();
+        if (prefs.enabled && nativeBridge.isNativeIPad) {
+          void syncPushRegistrationWithHost(prefs).catch(() => {});
+        }
+      }
+    });
+
+    return () => {
+      unsubTap();
+      unsubLifecycle();
+    };
+  }, []);
 
   // Shared shortcut handler for Command (⌘) shortcuts — never hijacks Ctrl keys used in terminals
   useEffect(() => {

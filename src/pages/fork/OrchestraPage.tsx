@@ -1,12 +1,18 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
-  CheckCircle2,
+  Activity,
+  Check,
+  Copy,
+  Eye,
+  EyeOff,
+  GitBranch,
   GitFork,
-  Play,
-  ShieldAlert,
-  Square,
-  Terminal,
-  XCircle,
+  MessageSquare,
+  Network,
+  Plus,
+  RefreshCw,
+  ShieldCheck,
+  Workflow,
 } from 'lucide-react';
 import { forkApi } from '@/rpc';
 import { useConnectionStore } from '@/state';
@@ -16,435 +22,999 @@ import {
   EmptyState,
   LoadingState,
   SegmentedControl,
+  StatusDot,
   cn,
 } from '@/components/ui';
 import { PageFrame } from '../PageShell';
+import type { OrchestraActionRequest, OrchestraMutationDraft } from './orchestra/actions';
+import { DecisionsTab } from './orchestra/DecisionsTab';
+import { LiveDagTab } from './orchestra/LiveDagTab';
+import { RunListSidebar } from './orchestra/RunListSidebar';
+import { TaskBoardTab } from './orchestra/TaskBoardTab';
+import {
+  asRecord,
+  asString,
+  buildRunEntries,
+  extractErrorMessage,
+  extractRequestId,
+  parseServerGates,
+  parseServerRuns,
+  parseServerTasks,
+  parseServerWorkers,
+  parseTerminals,
+  parseWorkflowRuns,
+  parseWorkflowTemplates,
+  workflowRunKey,
+  type ForkWorkflowRun,
+  type ForkWorkflowTemplate,
+  type OrchestraRun,
+  type OrchestraSnapshot,
+  type OrchestraTerminal,
+} from './orchestra/types';
+import { WorkersOutputTab } from './orchestra/WorkersOutputTab';
+import { WorkflowDesignerMode } from './orchestra/WorkflowDesignerMode';
+import { WorkflowRunTab } from './orchestra/WorkflowRunTab';
+import {
+  ReceiptInspectorBanner,
+  WriteActionModal,
+} from './orchestra/WriteConfirmationModal';
 
-type OrchestraTab = 'dag' | 'tasks' | 'output' | 'gates';
+type OrchestraMode = 'runs' | 'workflows';
+type RunDetailTab = 'workflow' | 'dag' | 'tasks' | 'workers' | 'decisions';
 
-interface ForkNodeRunState {
-  id?: string;
-  name?: string;
-  status?: string;
-  output?: string;
-  gatePrompt?: string;
-  dependsOn?: string[];
+const COORDINATOR_STORAGE_KEY = 'orca.ipad.orchestra.coordinator.v1';
+
+function readRememberedCoordinator(): string {
+  try {
+    return window.localStorage.getItem(COORDINATOR_STORAGE_KEY) ?? '';
+  } catch {
+    return '';
+  }
 }
 
-interface ForkWorkflowRun {
-  id: string;
-  templateId?: string;
-  templateName?: string;
-  objective?: string;
-  status?: string;
-  startedAt?: string;
-  nodes?: Record<string, ForkNodeRunState>;
-  template?: {
-    nodes?: Array<{ id: string; name?: string; dependsOn?: string[] }>;
-  };
-}
-
-interface ForkWorkflowTemplate {
-  id: string;
-  name: string;
-  description?: string;
+function saveRememberedCoordinator(handle: string): void {
+  try {
+    if (handle) window.localStorage.setItem(COORDINATOR_STORAGE_KEY, handle);
+    else window.localStorage.removeItem(COORDINATOR_STORAGE_KEY);
+  } catch {
+    // ignore storage errors
+  }
 }
 
 export function OrchestraPage() {
   const connStatus = useConnectionStore((s) => s.status);
 
-  const [tab, setTab] = useState<OrchestraTab>('dag');
-  const [runs, setRuns] = useState<ForkWorkflowRun[]>([]);
+  const [mode, setMode] = useState<OrchestraMode>('runs');
+  const [runTab, setRunTab] = useState<RunDetailTab>('dag');
+
+  // Data collections
+  const [serverRuns, setServerRuns] = useState<OrchestraRun[]>([]);
+  const [runCursor, setRunCursor] = useState<string | null>(null);
+  const [workflowRuns, setWorkflowRuns] = useState<ForkWorkflowRun[]>([]);
   const [templates, setTemplates] = useState<ForkWorkflowTemplate[]>([]);
-  const [selectedId, setSelectedId] = useState<string | null>(null);
-  const [selectedTemplateId, setSelectedTemplateId] = useState('');
-  const [objective, setObjective] = useState('');
-  const [gateAnswer, setGateAnswer] = useState('');
+  const [terminals, setTerminals] = useState<OrchestraTerminal[]>([]);
+
+  // Selection & UI state
+  const [selectedKey, setSelectedKey] = useState<string | null>(null);
+  const [showLegacy, setShowLegacy] = useState(false);
+  const [coordinator, setCoordinator] = useState<string>(readRememberedCoordinator);
+  const [observing, setObserving] = useState(true);
+  const [copiedId, setCopiedId] = useState(false);
+
+  // Selected server run snapshot
+  const [snapshot, setSnapshot] = useState<OrchestraSnapshot | null>(null);
+  const [snapshotLoading, setSnapshotLoading] = useState(false);
+  const [snapshotError, setSnapshotError] = useState<string | null>(null);
+
+  // Loading & Mutation state
   const [loading, setLoading] = useState(false);
+  const [loadingMoreRuns, setLoadingMoreRuns] = useState(false);
+  const [loadingMoreWorkers, setLoadingMoreWorkers] = useState(false);
+  const [loadingTerminals, setLoadingTerminals] = useState(false);
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [pageError, setPageError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
 
-  const selectedIdRef = useRef(selectedId);
-  selectedIdRef.current = selectedId;
+  // Two-step write confirmation + receipt recovery
+  const [actionRequest, setActionRequest] = useState<OrchestraActionRequest | null>(null);
+  const [mutationError, setMutationError] = useState<string | null>(null);
+  const [recoveryRequestId, setRecoveryRequestId] = useState('');
+  const [recoveryRequired, setRecoveryRequired] = useState(false);
 
-  const load = useCallback(async () => {
+  // Refs to avoid refetch loops on row selection
+  const selectedKeyRef = useRef<string | null>(selectedKey);
+  selectedKeyRef.current = selectedKey;
+  const runCursorRef = useRef<string | null>(runCursor);
+  runCursorRef.current = runCursor;
+  const showLegacyRef = useRef<boolean>(showLegacy);
+  showLegacyRef.current = showLegacy;
+  const snapshotGenRef = useRef(0);
+
+  /* ----------------------------- Data Fetchers ----------------------------- */
+
+  const loadTerminals = useCallback(async () => {
     if (connStatus !== 'connected') return;
-    setLoading(true);
-    setError(null);
+    setLoadingTerminals(true);
     try {
-      const [runsRes, tplRes] = await Promise.all([
-        forkApi.orchestra.listRuns(),
-        forkApi.orchestra.listTemplates(),
-      ]);
-      const runList = Array.isArray(runsRes)
-        ? (runsRes as ForkWorkflowRun[])
-        : Array.isArray((runsRes as { runs?: ForkWorkflowRun[] })?.runs)
-          ? (runsRes as { runs: ForkWorkflowRun[] }).runs
-          : [];
-      const tplList = Array.isArray(tplRes)
-        ? (tplRes as ForkWorkflowTemplate[])
-        : Array.isArray((tplRes as { templates?: ForkWorkflowTemplate[] })?.templates)
-          ? (tplRes as { templates: ForkWorkflowTemplate[] }).templates
-          : [];
-
-      setRuns(runList);
-      setTemplates(tplList);
-      if (!selectedTemplateId && tplList[0]?.id) {
-        setSelectedTemplateId(tplList[0].id);
-      }
-      const cur = selectedIdRef.current;
-      const next = cur && runList.some((r) => r.id === cur) ? cur : (runList[0]?.id ?? null);
-      setSelectedId(next);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to load Orchestra runs');
+      const res = await forkApi.orchestra.listTerminals();
+      setTerminals(parseTerminals(res));
+    } catch {
+      // Non-fatal: terminals list may be empty
     } finally {
-      setLoading(false);
+      setLoadingTerminals(false);
     }
-  }, [connStatus, selectedTemplateId]);
+  }, [connStatus]);
 
-  useEffect(() => {
-    void load();
-  }, [load]);
-
-  const selectedRun = runs.find((r) => r.id === selectedId) ?? null;
-
-  const nodeEntries = useMemo(() => {
-    if (!selectedRun) return [];
-    const map = selectedRun.nodes ?? {};
-    const tplNodes = selectedRun.template?.nodes ?? [];
-    if (tplNodes.length > 0) {
-      return tplNodes.map((n) => ({
-        id: n.id,
-        name: n.name ?? n.id,
-        dependsOn: n.dependsOn ?? [],
-        ...(map[n.id] ?? {}),
-      }));
+  const loadTemplates = useCallback(async () => {
+    if (connStatus !== 'connected') return;
+    try {
+      const res = await forkApi.orchestra.listTemplates();
+      setTemplates(parseWorkflowTemplates(res));
+    } catch {
+      // Handled in main load
     }
-    return Object.entries(map).map(([id, state]) => ({
-      id,
-      name: state.name ?? id,
-      dependsOn: state.dependsOn ?? [],
-      ...state,
-    }));
-  }, [selectedRun]);
+  }, [connStatus]);
 
-  const pendingGates = useMemo(
-    () => nodeEntries.filter((n) => n.status === 'waiting_gate' || n.status === 'gate' || n.gatePrompt),
-    [nodeEntries],
+  const loadSnapshotForRun = useCallback(
+    async (serverRunId: string, serverRunObj?: OrchestraRun | null) => {
+      if (connStatus !== 'connected' || !serverRunId) return;
+      const gen = ++snapshotGenRef.current;
+      setSnapshotLoading(true);
+      try {
+        const [taskRes, gateRes, workerRes] = await Promise.all([
+          forkApi.orchestra.rpc('orchestration.taskList', { run: serverRunId }, false),
+          forkApi.orchestra.rpc('orchestration.gateList', { run: serverRunId }, false),
+          forkApi.orchestra.rpc(
+            'orchestration.workerList',
+            { run: serverRunId, limit: 100, paginate: true, includeRemote: true },
+            false
+          ),
+        ]);
+        if (snapshotGenRef.current !== gen) return;
+        const parsedTasks = parseServerTasks(taskRes.result, serverRunId);
+        const parsedGates = parseServerGates(gateRes.result, serverRunId);
+        const parsedWorkers = parseServerWorkers(workerRes.result);
+        setSnapshot({
+          runId: serverRunId,
+          tasks: parsedTasks.tasks,
+          gates: parsedGates,
+          workers: parsedWorkers.workers,
+          legacyReadOnly: (serverRunObj?.legacy ?? 0) !== 0 || parsedTasks.legacyReadOnly,
+          workerTotal: parsedWorkers.total,
+          hasMoreWorkers: parsedWorkers.hasMore,
+          workerCursor: parsedWorkers.nextCursor,
+          warnings: parsedWorkers.warnings,
+        });
+        setSnapshotError(null);
+      } catch (err) {
+        if (snapshotGenRef.current !== gen) return;
+        setSnapshotError(extractErrorMessage(err, 'Could not read run snapshot'));
+      } finally {
+        if (snapshotGenRef.current === gen) {
+          setSnapshotLoading(false);
+        }
+      }
+    },
+    [connStatus]
   );
 
-  const handleStartRun = async () => {
-    if (!selectedTemplateId || !objective.trim()) return;
-    setBusy(true);
-    setError(null);
+  const loadAll = useCallback(
+    async (silent = false) => {
+      if (connStatus !== 'connected') return;
+      if (!silent) setLoading(true);
+      try {
+        const [wfRunsRes, srvRunsRes, tplRes] = await Promise.allSettled([
+          forkApi.orchestra.listRuns(),
+          forkApi.orchestra.rpc('orchestration.runList', { limit: 100 }, false),
+          forkApi.orchestra.listTemplates(),
+        ]);
+
+        let nextWf: ForkWorkflowRun[] = [];
+        let nextSrv: OrchestraRun[] = [];
+        const errors: string[] = [];
+
+        if (wfRunsRes.status === 'fulfilled') {
+          nextWf = parseWorkflowRuns(wfRunsRes.value);
+          setWorkflowRuns(nextWf);
+        } else {
+          errors.push(extractErrorMessage(wfRunsRes.reason, 'Failed to load workflow runs'));
+        }
+
+        if (srvRunsRes.status === 'fulfilled') {
+          const parsed = parseServerRuns(srvRunsRes.value.result);
+          nextSrv = parsed.runs;
+          setServerRuns(parsed.runs);
+          setRunCursor(parsed.nextCursor);
+        } else {
+          errors.push(extractErrorMessage(srvRunsRes.reason, 'Failed to load server runs'));
+        }
+
+        if (tplRes.status === 'fulfilled') {
+          setTemplates(parseWorkflowTemplates(tplRes.value));
+        }
+
+        setPageError(errors.length > 0 ? errors.join(' · ') : null);
+
+        const merged = buildRunEntries(nextSrv, nextWf, showLegacyRef.current);
+        const curKey = selectedKeyRef.current;
+        const stillValid = curKey && merged.entries.some((e) => e.key === curKey);
+        if (!stillValid) {
+          const first = merged.entries[0] ?? null;
+          setSelectedKey(first?.key ?? null);
+          if (first) {
+            setRunTab(first.workflow ? 'workflow' : 'dag');
+          }
+        }
+      } finally {
+        if (!silent) setLoading(false);
+      }
+    },
+    [connStatus]
+  );
+
+  // Initial load on connection
+  useEffect(() => {
+    if (connStatus !== 'connected') return;
+    void loadAll();
+    void loadTerminals();
+  }, [connStatus, loadAll, loadTerminals]);
+
+  const { entries, legacyCount } = useMemo(
+    () => buildRunEntries(serverRuns, workflowRuns, showLegacy),
+    [serverRuns, workflowRuns, showLegacy]
+  );
+
+  const selectedEntry = useMemo(
+    () => entries.find((e) => e.key === selectedKey) ?? entries[0] ?? null,
+    [entries, selectedKey]
+  );
+
+  // Load snapshot when selected server run changes
+  const activeServerRunId = selectedEntry?.serverRunId ?? null;
+  const activeServerRunObj = selectedEntry?.serverRun ?? null;
+
+  useEffect(() => {
+    if (!activeServerRunId) {
+      setSnapshot(null);
+      setSnapshotError(null);
+      return;
+    }
+    void loadSnapshotForRun(activeServerRunId, activeServerRunObj);
+  }, [activeServerRunId, activeServerRunObj, loadSnapshotForRun]);
+
+  // Live 3-second observation polling while in Runs mode
+  useEffect(() => {
+    if (connStatus !== 'connected' || mode !== 'runs' || !observing) return;
+    const timer = window.setInterval(() => {
+      void loadAll(true);
+      if (activeServerRunId) {
+        void loadSnapshotForRun(activeServerRunId, activeServerRunObj);
+      }
+    }, 3000);
+    return () => window.clearInterval(timer);
+  }, [connStatus, mode, observing, activeServerRunId, activeServerRunObj, loadAll, loadSnapshotForRun]);
+
+  /* ---------------------------- Handlers ----------------------------------- */
+
+  const handleSelectRun = (key: string) => {
+    const entry = entries.find((e) => e.key === key);
+    setSelectedKey(key);
+    setNotice(null);
+    if (entry) {
+      setRunTab(entry.workflow ? 'workflow' : 'dag');
+    }
+  };
+
+  const handleCoordinatorChange = (handle: string) => {
+    setCoordinator(handle);
+    saveRememberedCoordinator(handle);
+  };
+
+  const handleLoadMoreRuns = async () => {
+    const cursor = runCursorRef.current;
+    if (!cursor || loadingMoreRuns) return;
+    setLoadingMoreRuns(true);
     try {
-      await forkApi.orchestra.startRun({
-        templateId: selectedTemplateId,
-        environmentId: 'fork-local-host',
-        coordinator: '',
-        objective: objective.trim(),
+      const res = await forkApi.orchestra.rpc(
+        'orchestration.runList',
+        { limit: 100, cursor },
+        false
+      );
+      const page = parseServerRuns(res.result);
+      setServerRuns((prev) => {
+        const seen = new Set(prev.map((r) => r.id));
+        return [...prev, ...page.runs.filter((r) => !seen.has(r.id))];
       });
-      setObjective('');
-      await load();
+      setRunCursor(page.nextCursor);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to start Orchestra run');
+      setPageError(extractErrorMessage(err, 'Failed to load more runs'));
     } finally {
-      setBusy(false);
+      setLoadingMoreRuns(false);
     }
   };
 
-  const handleCancelRun = async (id: string) => {
-    setBusy(true);
+  const handleLoadMoreWorkers = async () => {
+    if (!snapshot?.workerCursor || !activeServerRunId || loadingMoreWorkers) return;
+    setLoadingMoreWorkers(true);
     try {
-      await forkApi.orchestra.cancelRun({ id });
-      await load();
+      const res = await forkApi.orchestra.rpc(
+        'orchestration.workerList',
+        {
+          run: activeServerRunId,
+          limit: 100,
+          paginate: true,
+          includeRemote: true,
+          cursor: snapshot.workerCursor,
+        },
+        false
+      );
+      const page = parseServerWorkers(res.result);
+      setSnapshot((prev) => {
+        if (!prev || prev.runId !== activeServerRunId) return prev;
+        const seen = new Set(prev.workers.map((w) => w.dispatchId));
+        return {
+          ...prev,
+          workers: [...prev.workers, ...page.workers.filter((w) => !seen.has(w.dispatchId))],
+          workerTotal: page.total,
+          hasMoreWorkers: page.hasMore,
+          workerCursor: page.nextCursor,
+        };
+      });
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to cancel run');
+      setSnapshotError(extractErrorMessage(err, 'Failed to load more workers'));
+    } finally {
+      setLoadingMoreWorkers(false);
+    }
+  };
+
+  const handleClearFinished = async () => {
+    setBusy(true);
+    setPageError(null);
+    try {
+      await forkApi.orchestra.clearFinishedRuns();
+      await loadAll();
+    } catch (err) {
+      setPageError(extractErrorMessage(err, 'Failed to clear finished runs'));
     } finally {
       setBusy(false);
     }
   };
 
-  const handleDecide = async (nodeId: string, decision: 'approve' | 'reject') => {
-    if (!selectedRun) return;
+  const handleCancelWorkflow = async (workflowRunId: string) => {
     setBusy(true);
+    setPageError(null);
+    try {
+      await forkApi.orchestra.cancelRun(workflowRunId);
+      await loadAll();
+    } catch (err) {
+      setPageError(extractErrorMessage(err, 'Failed to cancel workflow run'));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleDecideApproval = async (
+    workflowRunId: string,
+    nodeId: string,
+    decision: 'approve' | 'reject',
+    answer?: string
+  ) => {
+    setBusy(true);
+    setPageError(null);
     try {
       await forkApi.orchestra.decide({
-        id: selectedRun.id,
+        id: workflowRunId,
         nodeId,
         decision,
-        answer: gateAnswer.trim(),
+        ...(answer ? { answer } : {}),
       });
-      setGateAnswer('');
-      await load();
+      setNotice(`Approval ${decision === 'approve' ? 'approved' : 'rejected'}.`);
+      await loadAll();
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Decision failed');
+      setPageError(extractErrorMessage(err, 'Failed to submit decision'));
     } finally {
       setBusy(false);
     }
   };
+
+  const handleRestartWorkflow = async (run: ForkWorkflowRun, restartMode: 'resume' | 'rerun') => {
+    setBusy(true);
+    setPageError(null);
+    try {
+      const started = await forkApi.orchestra.startRun({
+        templateId: run.templateId,
+        environmentId: run.environmentId,
+        coordinator: coordinator || run.coordinator || '',
+        objective: run.objective || undefined,
+        inputs: run.inputs,
+        projectId: run.targetProjectId ?? run.projectIds?.[0],
+        ...(restartMode === 'resume' ? { resumeFromRunId: run.id } : {}),
+      });
+      await handleWorkflowRunStarted(started);
+    } catch (err) {
+      setPageError(extractErrorMessage(err, `Failed to ${restartMode} workflow run`));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleWorkflowRunStarted = async (startedRaw: unknown) => {
+    await loadAll();
+    setMode('runs');
+    const rec = asRecord(startedRaw);
+    const runObj = asRecord(rec?.run) ?? rec;
+    const orchId = typeof runObj?.orchestrationRunId === 'string' ? runObj.orchestrationRunId : null;
+    const wfId = asString(runObj?.id);
+    if (orchId) {
+      setSelectedKey(orchId);
+      setRunTab('workflow');
+    } else if (wfId) {
+      setSelectedKey(`workflow:${wfId}`);
+      setRunTab('workflow');
+    }
+    setNotice('Workflow run started.');
+  };
+
+  const handleConfirmMutation = async (draft: OrchestraMutationDraft) => {
+    setBusy(true);
+    setMutationError(null);
+    setNotice(null);
+    try {
+      const res = await forkApi.orchestra.rpc(draft.method, draft.params, true);
+      setActionRequest(null);
+
+      // If runCreate succeeded, select newly created server run
+      if (draft.method === 'orchestration.runCreate') {
+        const resultRec = asRecord(res.result);
+        const createdRun = asRecord(resultRec?.run);
+        const createdId = asString(createdRun?.id || resultRec?.id);
+        if (createdId) {
+          setSelectedKey(createdId);
+          setRunTab('dag');
+        }
+      }
+
+      setNotice(`${draft.label} succeeded.`);
+      await loadAll();
+      if (activeServerRunId) {
+        await loadSnapshotForRun(activeServerRunId, activeServerRunObj);
+      }
+    } catch (err) {
+      setActionRequest(null);
+      setMutationError(extractErrorMessage(err, 'Write operation failed or unconfirmed.'));
+      setRecoveryRequestId(extractRequestId(err));
+      setRecoveryRequired(true);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleCopyRunId = () => {
+    const id = selectedEntry?.serverRunId || selectedEntry?.workflow?.id;
+    if (!id) return;
+    void navigator.clipboard?.writeText(id).catch(() => {});
+    setCopiedId(true);
+    window.setTimeout(() => setCopiedId(false), 1800);
+  };
+
+  /* --------------------------- Computed Run Stats -------------------------- */
+
+  const activeSnapshot =
+    activeServerRunId && snapshot?.runId === activeServerRunId ? snapshot : null;
+
+  const stats = useMemo(() => {
+    const tasks = activeSnapshot?.tasks ?? [];
+    const gates = activeSnapshot?.gates ?? [];
+    const total = tasks.length;
+    const completed = tasks.filter((t) => t.status === 'completed').length;
+    const inProgress = tasks.filter((t) => t.status === 'dispatched').length;
+    const failed = tasks.filter((t) => t.status === 'failed').length;
+    const blocked = tasks.filter((t) => t.status === 'blocked').length;
+    const pendingDecisions = gates.filter((g) => g.status === 'pending').length;
+    return {
+      total,
+      completed,
+      inProgress,
+      failed,
+      blocked,
+      pendingDecisions,
+      pct: total > 0 ? Math.round((completed / total) * 100) : 0,
+    };
+  }, [activeSnapshot]);
+
+  const finishedWorkflowRunsCount = useMemo(
+    () =>
+      workflowRuns.filter(
+        (r) => r.status === 'completed' || r.status === 'failed' || r.status === 'cancelled'
+      ).length,
+    [workflowRuns]
+  );
+
+  const readOnly = Boolean(selectedEntry?.legacy || activeSnapshot?.legacyReadOnly);
+  const writesDisabled =
+    busy || recoveryRequired || !coordinator.trim() || readOnly || !activeServerRunId;
+
+  const hasWorkflow = Boolean(selectedEntry?.workflow);
+  const effectiveTab: RunDetailTab = !hasWorkflow && runTab === 'workflow' ? 'dag' : runTab;
+
+  /* -------------------------------- Render --------------------------------- */
 
   return (
     <PageFrame
       title="Orchestra"
-      subtitle="Multi-agent workflow DAGs, worker streams, and decision gates"
+      subtitle="Multi-agent runs, live task DAGs, worker streams, decision gates & visual workflow designer"
       icon={<GitFork className="w-4 h-4" />}
-      loading={loading}
-      error={error}
-      onRefresh={() => void load()}
-      onClearError={() => setError(null)}
+      loading={loading || snapshotLoading}
+      error={pageError}
+      onRefresh={() => {
+        void loadAll();
+        void loadTerminals();
+        if (activeServerRunId) void loadSnapshotForRun(activeServerRunId, activeServerRunObj);
+      }}
+      onClearError={() => setPageError(null)}
       actions={
-        <Badge variant="ai" className="font-mono">
-          Ceiling: claude-sonnet-5-5 · medium
-        </Badge>
+        <div className="flex items-center gap-2">
+          {mode === 'runs' && (
+            <Button
+              size="xs"
+              variant={observing ? 'secondary' : 'ghost'}
+              onClick={() => setObserving((v) => !v)}
+              icon={
+                observing ? (
+                  <Eye className="w-3.5 h-3.5 text-success" />
+                ) : (
+                  <EyeOff className="w-3.5 h-3.5" />
+                )
+              }
+            >
+              {observing ? 'Live Observe' : 'Paused'}
+            </Button>
+          )}
+          <Badge variant="ai" className="font-mono hidden md:inline-flex">
+            claude-sonnet-5-5 · medium
+          </Badge>
+        </div>
       }
       toolbar={
-        <SegmentedControl<OrchestraTab>
-          size="sm"
-          value={tab}
-          onChange={setTab}
-          options={[
-            { value: 'dag', label: 'DAG Canvas' },
-            { value: 'tasks', label: `Nodes (${nodeEntries.length})` },
-            { value: 'output', label: 'Worker Output' },
-            { value: 'gates', label: `Gates (${pendingGates.length})` },
-          ]}
-        />
-      }
-    >
-      <div className="flex-1 min-h-0 grid grid-cols-1 lg:grid-cols-[320px_1fr] divide-y lg:divide-y-0 lg:divide-x divide-border overflow-hidden">
-        {/* Left: Start run + Run list */}
-        <div className="flex flex-col min-h-0 bg-sidebar/20 overflow-hidden">
-          <div className="p-3.5 border-b border-border bg-card/60 space-y-2">
-            <select
-              value={selectedTemplateId}
-              onChange={(e) => setSelectedTemplateId(e.target.value)}
-              className="w-full rounded-lg bg-input border border-border px-2.5 py-2 text-xs text-foreground focus:outline-none"
-            >
-              {templates.length === 0 && <option value="">No templates available</option>}
-              {templates.map((t) => (
-                <option key={t.id} value={t.id}>
-                  {t.name}
-                </option>
-              ))}
-            </select>
-            <input
-              value={objective}
-              onChange={(e) => setObjective(e.target.value)}
-              onKeyDown={(e) => e.key === 'Enter' && void handleStartRun()}
-              placeholder="Workflow objective…"
-              className="w-full rounded-lg bg-input border border-border px-2.5 py-2 text-xs text-foreground placeholder:text-muted-foreground focus:outline-none"
-            />
-            <Button
-              size="sm"
-              variant="primary"
-              className="w-full"
-              disabled={busy || !selectedTemplateId || !objective.trim()}
-              onClick={() => void handleStartRun()}
-            >
-              <Play className="w-3.5 h-3.5" />
-              Start Workflow Run
-            </Button>
-          </div>
-
-          <div className="flex-1 min-h-0 overflow-y-auto orca-scroll p-3 space-y-2">
-            {loading && runs.length === 0 ? (
-              <LoadingState compact label="Loading runs…" />
-            ) : runs.length === 0 ? (
-              <EmptyState compact icon={<GitFork className="w-5 h-5" />} title="No Orchestra runs" />
-            ) : (
-              runs.map((run) => {
-                const active = run.id === selectedId;
-                return (
-                  <button
-                    key={run.id}
-                    type="button"
-                    onClick={() => setSelectedId(run.id)}
-                    className={cn(
-                      'w-full text-left rounded-xl border p-3 transition-colors space-y-1',
-                      active ? 'bg-card border-ring/50 shadow-sm' : 'bg-card/50 border-border hover:bg-card',
-                    )}
-                  >
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="text-xs font-semibold text-foreground truncate">
-                        {run.templateName ?? run.templateId ?? run.id}
-                      </span>
-                      <Badge
-                        variant={
-                          run.status === 'completed'
-                            ? 'success'
-                            : run.status === 'failed'
-                              ? 'danger'
-                              : run.status === 'running'
-                                ? 'warning'
-                                : 'neutral'
-                        }
-                      >
-                        {run.status ?? 'pending'}
-                      </Badge>
-                    </div>
-                    {run.objective && (
-                      <p className="text-[11px] text-muted-foreground line-clamp-2">{run.objective}</p>
-                    )}
-                  </button>
-                );
-              })
-            )}
-          </div>
-        </div>
-
-        {/* Right: Active run inspector */}
-        <div className="flex-1 min-h-0 overflow-y-auto orca-scroll p-5 space-y-4">
-          {!selectedRun ? (
-            <EmptyState icon={<GitFork className="w-6 h-6" />} title="Select or start a workflow run" />
-          ) : (
-            <>
-              <div className="bg-card border border-border rounded-xl p-4 flex items-center justify-between gap-3">
-                <div className="min-w-0">
-                  <h2 className="text-sm font-semibold text-foreground truncate">
-                    {selectedRun.templateName ?? selectedRun.id}
-                  </h2>
-                  {selectedRun.objective && (
-                    <p className="text-xs text-muted-foreground mt-0.5">{selectedRun.objective}</p>
-                  )}
-                </div>
-                {selectedRun.status === 'running' && (
-                  <Button size="xs" variant="danger" disabled={busy} onClick={() => void handleCancelRun(selectedRun.id)}>
-                    <Square className="w-3 h-3" />
-                    Cancel
-                  </Button>
-                )}
-              </div>
-
-              {tab === 'dag' ? (
-                <div className="bg-card border border-border rounded-xl p-4 overflow-x-auto">
-                  {nodeEntries.length === 0 ? (
-                    <EmptyState compact icon={<GitFork className="w-5 h-5" />} title="No nodes in run" />
-                  ) : (
-                    <svg
-                      width={Math.max(520, nodeEntries.length * 190)}
-                      height={180}
-                      className="block"
-                    >
-                      {nodeEntries.map((node, idx) => {
-                        const x = 20 + idx * 180;
-                        const y = 52;
-                        const fill =
-                          node.status === 'completed'
-                            ? 'rgba(34,197,94,0.16)'
-                            : node.status === 'running'
-                              ? 'rgba(245,158,11,0.18)'
-                              : node.status === 'failed'
-                                ? 'rgba(239,68,68,0.18)'
-                                : 'rgba(148,163,184,0.12)';
-                        const stroke =
-                          node.status === 'completed'
-                            ? '#22c55e'
-                            : node.status === 'running'
-                              ? '#f59e0b'
-                              : node.status === 'failed'
-                                ? '#ef4444'
-                                : '#64748b';
-                        return (
-                          <g key={node.id}>
-                            {idx > 0 && (
-                              <line
-                                x1={x - 30}
-                                y1={y + 34}
-                                x2={x}
-                                y2={y + 34}
-                                stroke="#64748b"
-                                strokeWidth={1.5}
-                                strokeDasharray="3 3"
-                              />
-                            )}
-                            <rect
-                              x={x}
-                              y={y}
-                              width={150}
-                              height={68}
-                              rx={12}
-                              fill={fill}
-                              stroke={stroke}
-                              strokeWidth={1.5}
-                            />
-                            <text x={x + 12} y={y + 28} fill="currentColor" fontSize={12} fontWeight={600}>
-                              {(node.name ?? node.id).slice(0, 18)}
-                            </text>
-                            <text x={x + 12} y={y + 48} fill="#94a3b8" fontSize={10}>
-                              {node.status ?? 'pending'}
-                            </text>
-                          </g>
-                        );
-                      })}
-                    </svg>
-                  )}
-                </div>
-              ) : tab === 'tasks' ? (
-                <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-                  {nodeEntries.map((node) => (
-                    <div key={node.id} className="bg-card border border-border rounded-xl p-4 space-y-1.5">
-                      <div className="flex items-center justify-between gap-2">
-                        <span className="text-xs font-semibold text-foreground">{node.name}</span>
-                        <Badge variant={node.status === 'completed' ? 'success' : node.status === 'failed' ? 'danger' : 'neutral'}>
-                          {node.status ?? 'pending'}
-                        </Badge>
-                      </div>
-                      <div className="text-[11px] font-mono text-muted-foreground">{node.id}</div>
-                    </div>
-                  ))}
-                </div>
-              ) : tab === 'output' ? (
-                <div className="space-y-3">
-                  {nodeEntries.map((node) => (
-                    <div key={node.id} className="bg-card border border-border rounded-xl p-4 space-y-2">
-                      <div className="flex items-center gap-2 text-xs font-semibold text-foreground">
-                        <Terminal className="w-3.5 h-3.5 text-muted-foreground" />
-                        <span>{node.name}</span>
-                      </div>
-                      <pre className="text-[11px] font-mono text-muted-foreground whitespace-pre-wrap bg-background/70 rounded-lg p-3 border border-border overflow-x-auto">
-                        {node.output || 'No output recorded yet.'}
-                      </pre>
-                    </div>
-                  ))}
-                </div>
-              ) : pendingGates.length === 0 ? (
-                <EmptyState icon={<ShieldAlert className="w-6 h-6" />} title="No pending decision gates" />
-              ) : (
-                <div className="space-y-3">
-                  {pendingGates.map((gate) => (
-                    <div key={gate.id} className="bg-card border border-warning/40 rounded-xl p-5 space-y-3">
-                      <div className="flex items-center justify-between">
-                        <span className="text-xs font-semibold text-foreground">{gate.name}</span>
-                        <Badge variant="warning">Decision Gate</Badge>
-                      </div>
-                      {gate.gatePrompt && (
-                        <p className="text-xs text-muted-foreground">{gate.gatePrompt}</p>
-                      )}
-                      <input
-                        value={gateAnswer}
-                        onChange={(e) => setGateAnswer(e.target.value)}
-                        placeholder="Optional guidance or reason…"
-                        className="w-full rounded-lg bg-input border border-border px-3 py-2 text-xs text-foreground focus:outline-none"
-                      />
-                      <div className="flex items-center gap-2">
-                        <Button size="sm" variant="primary" disabled={busy} onClick={() => void handleDecide(gate.id, 'approve')}>
-                          <CheckCircle2 className="w-3.5 h-3.5" />
-                          Approve
-                        </Button>
-                        <Button size="sm" variant="danger" disabled={busy} onClick={() => void handleDecide(gate.id, 'reject')}>
-                          <XCircle className="w-3.5 h-3.5" />
-                          Reject
-                        </Button>
-                      </div>
-                    </div>
-                  ))}
-                </div>
-              )}
-            </>
+        <div className="flex items-center justify-between gap-3">
+          <SegmentedControl<OrchestraMode>
+            size="sm"
+            value={mode}
+            onChange={setMode}
+            options={[
+              {
+                value: 'runs',
+                label: 'Runs',
+                icon: <Activity className="w-3.5 h-3.5" />,
+                badge: entries.length,
+              },
+              {
+                value: 'workflows',
+                label: 'Workflows',
+                icon: <Workflow className="w-3.5 h-3.5" />,
+                badge: templates.length,
+              },
+            ]}
+          />
+          {mode === 'runs' && coordinator && (
+            <span className="text-[11px] font-mono text-muted-foreground hidden sm:inline truncate">
+              coord: {coordinator}
+            </span>
           )}
         </div>
-      </div>
+      }
+    >
+      {mode === 'workflows' ? (
+        <WorkflowDesignerMode
+          templates={templates}
+          terminals={terminals}
+          coordinator={coordinator}
+          onTemplatesChanged={loadTemplates}
+          onRunStarted={handleWorkflowRunStarted}
+        />
+      ) : (
+        <div className="flex-1 min-h-0 grid grid-cols-1 lg:grid-cols-[310px_1fr] divide-y lg:divide-y-0 lg:divide-x divide-border overflow-hidden">
+          {/* Left Run List Sidebar */}
+          <RunListSidebar
+            entries={entries}
+            selectedKey={selectedEntry?.key ?? null}
+            legacyCount={legacyCount}
+            showLegacy={showLegacy}
+            hasMoreRuns={Boolean(runCursor)}
+            loading={loading}
+            loadingMore={loadingMoreRuns}
+            busy={busy}
+            finishedWorkflowRunsCount={finishedWorkflowRunsCount}
+            coordinator={coordinator}
+            terminals={terminals}
+            loadingTerminals={loadingTerminals}
+            canCreateRun={Boolean(coordinator.trim()) && !recoveryRequired}
+            onSelect={handleSelectRun}
+            onToggleLegacy={() => setShowLegacy((v) => !v)}
+            onLoadMore={() => void handleLoadMoreRuns()}
+            onCreateRun={() => setActionRequest({ kind: 'run' })}
+            onClearFinished={() => void handleClearFinished()}
+            onCoordinatorChange={handleCoordinatorChange}
+            onRefreshTerminals={() => void loadTerminals()}
+          />
+
+          {/* Right Run Detail Area */}
+          <main className="flex-1 min-h-0 overflow-y-auto orca-scroll p-4 sm:p-5 space-y-4">
+            {/* Inline Receipt Inspector Banner on Write Failure */}
+            {mutationError && (
+              <ReceiptInspectorBanner
+                mutationError={mutationError}
+                initialRequestId={recoveryRequestId}
+                loading={loading || snapshotLoading}
+                busy={busy}
+                onRefresh={() => {
+                  void loadAll();
+                  if (activeServerRunId) {
+                    void loadSnapshotForRun(activeServerRunId, activeServerRunObj);
+                  }
+                }}
+                onUnlock={() => {
+                  setRecoveryRequired(false);
+                  setMutationError(null);
+                  setRecoveryRequestId('');
+                }}
+              />
+            )}
+
+            {notice && (
+              <div className="flex items-center justify-between gap-2 rounded-xl border border-success/30 bg-success/10 px-3.5 py-2 text-xs text-success">
+                <span>{notice}</span>
+                <button
+                  type="button"
+                  onClick={() => setNotice(null)}
+                  className="text-[11px] underline cursor-pointer"
+                >
+                  Dismiss
+                </button>
+              </div>
+            )}
+
+            {!selectedEntry ? (
+              <EmptyState
+                icon={<GitFork className="w-6 h-6" />}
+                title="Select a run or start a workflow"
+                description="Choose any orchestration or workflow run on the left, create a new server run, or open the Workflows tab to design and launch one."
+                action={
+                  <div className="flex items-center gap-2">
+                    <Button
+                      size="sm"
+                      variant="primary"
+                      onClick={() => setMode('workflows')}
+                      icon={<Workflow className="w-3.5 h-3.5" />}
+                    >
+                      Open Workflows
+                    </Button>
+                    {coordinator.trim() && (
+                      <Button
+                        size="sm"
+                        variant="secondary"
+                        onClick={() => setActionRequest({ kind: 'run' })}
+                        icon={<Plus className="w-3.5 h-3.5" />}
+                      >
+                        New Server Run
+                      </Button>
+                    )}
+                  </div>
+                }
+              />
+            ) : (
+              <>
+                {/* Run Header Card */}
+                <div className="orca-card p-4 space-y-3">
+                  <div className="flex flex-wrap items-start justify-between gap-3">
+                    <div className="min-w-0 flex-1 space-y-1">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <h2 className="text-sm font-semibold text-foreground truncate">
+                          {selectedEntry.title}
+                        </h2>
+                        {selectedEntry.workflow && (
+                          <Badge
+                            variant={
+                              selectedEntry.workflow.status === 'completed'
+                                ? 'success'
+                                : selectedEntry.workflow.status === 'failed'
+                                  ? 'danger'
+                                  : selectedEntry.workflow.status === 'cancelled'
+                                    ? 'neutral'
+                                    : 'warning'
+                            }
+                          >
+                            {selectedEntry.workflow.status}
+                          </Badge>
+                        )}
+                        {readOnly && <Badge variant="outline">Legacy Read-Only</Badge>}
+                        {observing && (
+                          <span className="inline-flex items-center gap-1 text-[10.5px] text-success font-medium">
+                            <StatusDot kind="connected" pulse size="xs" /> Live 3s
+                          </span>
+                        )}
+                      </div>
+                      {selectedEntry.objective &&
+                        selectedEntry.objective !== selectedEntry.title && (
+                          <p className="text-xs text-muted-foreground leading-relaxed">
+                            {selectedEntry.objective}
+                          </p>
+                        )}
+                    </div>
+
+                    {/* Header Actions */}
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      {activeServerRunId && (
+                        <>
+                          <Button
+                            size="xs"
+                            variant="primary"
+                            disabled={writesDisabled}
+                            onClick={() => setActionRequest({ kind: 'task' })}
+                            icon={<Plus className="w-3.5 h-3.5" />}
+                            title={
+                              coordinator.trim()
+                                ? 'Add a task to this run'
+                                : 'Pick a coordinator terminal in the sidebar footer'
+                            }
+                          >
+                            Add Task
+                          </Button>
+                          <Button
+                            size="xs"
+                            variant="secondary"
+                            disabled={writesDisabled}
+                            onClick={() => setActionRequest({ kind: 'message' })}
+                            icon={<MessageSquare className="w-3.5 h-3.5" />}
+                          >
+                            Send Intervention
+                          </Button>
+                        </>
+                      )}
+                      <Button
+                        size="xs"
+                        variant="outline"
+                        onClick={handleCopyRunId}
+                        icon={
+                          copiedId ? (
+                            <Check className="w-3.5 h-3.5 text-success" />
+                          ) : (
+                            <Copy className="w-3.5 h-3.5" />
+                          )
+                        }
+                      >
+                        {copiedId ? 'Copied' : 'Copy Run ID'}
+                      </Button>
+                      <Button
+                        size="xs"
+                        variant="ghost"
+                        onClick={() => {
+                          void loadAll();
+                          if (activeServerRunId) {
+                            void loadSnapshotForRun(activeServerRunId, activeServerRunObj);
+                          }
+                        }}
+                        icon={
+                          <RefreshCw
+                            className={cn('w-3.5 h-3.5', snapshotLoading && 'animate-spin')}
+                          />
+                        }
+                      >
+                        Refresh
+                      </Button>
+                    </div>
+                  </div>
+
+                  {/* Server Task Completion Progress + Stat Pills */}
+                  {activeServerRunId && activeSnapshot && (
+                    <div className="space-y-2 pt-1">
+                      <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span className="text-muted-foreground">
+                            Tasks:{' '}
+                            <strong className="text-foreground orca-tabular">
+                              {stats.completed}/{stats.total}
+                            </strong>
+                          </span>
+                          {stats.inProgress > 0 && (
+                            <Badge variant="warning" className="orca-tabular">
+                              {stats.inProgress} in progress
+                            </Badge>
+                          )}
+                          {stats.failed > 0 && (
+                            <Badge variant="danger" className="orca-tabular">
+                              {stats.failed} failed
+                            </Badge>
+                          )}
+                          {stats.blocked > 0 && (
+                            <Badge variant="warning" className="orca-tabular">
+                              {stats.blocked} blocked
+                            </Badge>
+                          )}
+                          {stats.pendingDecisions > 0 && (
+                            <Badge variant="danger" className="orca-tabular">
+                              {stats.pendingDecisions} pending decisions
+                            </Badge>
+                          )}
+                        </div>
+                        <span className="font-mono text-muted-foreground orca-tabular">
+                          {stats.pct}%
+                        </span>
+                      </div>
+                      <div className="h-1.5 w-full rounded-full bg-surface overflow-hidden">
+                        <div
+                          className={cn(
+                            'h-full rounded-full transition-all duration-300',
+                            stats.failed > 0
+                              ? 'bg-destructive'
+                              : stats.pct === 100 && stats.total > 0
+                                ? 'bg-success'
+                                : 'bg-primary'
+                          )}
+                          style={{ width: `${stats.pct}%` }}
+                        />
+                      </div>
+                    </div>
+                  )}
+
+                  {activeSnapshot && activeSnapshot.warnings.length > 0 && (
+                    <div className="text-[11px] text-warning space-y-0.5">
+                      {[...new Set(activeSnapshot.warnings)].map((w) => (
+                        <p key={w}>{w}</p>
+                      ))}
+                    </div>
+                  )}
+
+                  {snapshotError && (
+                    <div className="rounded-lg bg-destructive/10 border border-destructive/25 px-3 py-2 text-xs text-destructive">
+                      {snapshotError}
+                    </div>
+                  )}
+                </div>
+
+                {/* If workflow-only run with no server run yet */}
+                {!activeServerRunId && selectedEntry.workflow ? (
+                  <WorkflowRunTab
+                    run={selectedEntry.workflow}
+                    busy={busy}
+                    onCancel={handleCancelWorkflow}
+                    onDecide={handleDecideApproval}
+                    onRestart={handleRestartWorkflow}
+                    onOpenChildRun={(childId) => {
+                      const target = workflowRuns.find((w) => w.id === childId);
+                      if (target) handleSelectRun(workflowRunKey(target));
+                    }}
+                  />
+                ) : (
+                  <>
+                    {/* 5 Run Detail Tabs */}
+                    <div className="overflow-x-auto orca-scroll pb-0.5">
+                      <SegmentedControl<RunDetailTab>
+                        size="sm"
+                        value={effectiveTab}
+                        onChange={setRunTab}
+                        options={[
+                          ...(hasWorkflow
+                            ? [
+                                {
+                                  value: 'workflow' as const,
+                                  label: 'Workflow',
+                                  icon: <Workflow className="w-3.5 h-3.5" />,
+                                },
+                              ]
+                            : []),
+                          {
+                            value: 'dag',
+                            label: 'Live DAG',
+                            icon: <Network className="w-3.5 h-3.5" />,
+                          },
+                          {
+                            value: 'tasks',
+                            label: 'Tasks',
+                            icon: <GitBranch className="w-3.5 h-3.5" />,
+                            badge: stats.total,
+                          },
+                          {
+                            value: 'workers',
+                            label: 'Workers & Output',
+                            icon: <Activity className="w-3.5 h-3.5" />,
+                            badge: activeSnapshot?.workers.length ?? 0,
+                          },
+                          {
+                            value: 'decisions',
+                            label: 'Decisions',
+                            icon: <ShieldCheck className="w-3.5 h-3.5" />,
+                            badge: stats.pendingDecisions > 0 ? stats.pendingDecisions : undefined,
+                          },
+                        ]}
+                      />
+                    </div>
+
+                    {/* Active Tab Content */}
+                    {effectiveTab === 'workflow' && selectedEntry.workflow ? (
+                      <WorkflowRunTab
+                        run={selectedEntry.workflow}
+                        busy={busy}
+                        onCancel={handleCancelWorkflow}
+                        onDecide={handleDecideApproval}
+                        onRestart={handleRestartWorkflow}
+                        onOpenChildRun={(childId) => {
+                          const target = workflowRuns.find((w) => w.id === childId);
+                          if (target) handleSelectRun(workflowRunKey(target));
+                        }}
+                      />
+                    ) : !activeSnapshot ? (
+                      snapshotLoading ? (
+                        <LoadingState label="Reading tasks, workers, and decision gates…" />
+                      ) : (
+                        <EmptyState
+                          icon={<Network className="w-6 h-6" />}
+                          title="No server snapshot loaded"
+                          description="Tap Refresh to fetch live tasks, workers, and decisions for this run."
+                          action={
+                            <Button
+                              size="sm"
+                              variant="secondary"
+                              onClick={() =>
+                                activeServerRunId &&
+                                void loadSnapshotForRun(activeServerRunId, activeServerRunObj)
+                              }
+                            >
+                              Refresh Snapshot
+                            </Button>
+                          }
+                        />
+                      )
+                    ) : effectiveTab === 'dag' ? (
+                      <LiveDagTab
+                        snapshot={activeSnapshot}
+                        observing={observing}
+                        disabled={writesDisabled}
+                        onAction={setActionRequest}
+                      />
+                    ) : effectiveTab === 'tasks' ? (
+                      <TaskBoardTab
+                        tasks={activeSnapshot.tasks}
+                        disabled={writesDisabled}
+                        onAction={setActionRequest}
+                      />
+                    ) : effectiveTab === 'workers' ? (
+                      <WorkersOutputTab
+                        workers={activeSnapshot.workers}
+                        total={activeSnapshot.workerTotal}
+                        hasMore={activeSnapshot.hasMoreWorkers}
+                        live={observing && !snapshotError}
+                        disabled={writesDisabled}
+                        loadingMore={loadingMoreWorkers}
+                        onLoadMore={() => void handleLoadMoreWorkers()}
+                        onAction={setActionRequest}
+                      />
+                    ) : (
+                      <DecisionsTab
+                        gates={activeSnapshot.gates}
+                        tasks={activeSnapshot.tasks}
+                        disabled={writesDisabled}
+                        onAction={setActionRequest}
+                      />
+                    )}
+                  </>
+                )}
+              </>
+            )}
+          </main>
+        </div>
+      )}
+
+      {/* Two-Step Confirmed Server Write Modal */}
+      <WriteActionModal
+        request={actionRequest}
+        runId={activeServerRunId}
+        coordinator={coordinator}
+        terminals={terminals}
+        busy={busy}
+        onClose={() => setActionRequest(null)}
+        onConfirm={handleConfirmMutation}
+      />
     </PageFrame>
   );
 }
