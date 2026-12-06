@@ -10,6 +10,7 @@ import type { TopLevelViewId } from '@/state';
 import { nativeBridge } from '@/native/bridge';
 import type { HardwareShortcutEvent } from '@/native/bridge';
 import { CommandPalette } from '@/components/CommandPalette';
+import { ErrorBoundary } from '@/components/ErrorBoundary';
 import { Button, LoadingState, StatusDot } from '@/components/ui';
 import { ContextSidebar } from './ContextSidebar';
 import { IconRail } from './IconRail';
@@ -266,9 +267,15 @@ export function AppShell() {
 
             {activeView !== 'workbench' && (
               <div className="h-full w-full overflow-hidden">
-                <Suspense fallback={<LoadingState label="Loading view…" />}>
-                  <ActivePageRouter viewId={activeView} />
-                </Suspense>
+                <ErrorBoundary
+                  resetKey={activeView}
+                  title="This page encountered an unexpected error"
+                  onResetToHome={() => useUiStore.getState().setActiveView('workbench')}
+                >
+                  <Suspense fallback={<LoadingState label="Loading view…" />}>
+                    <ActivePageRouter viewId={activeView} />
+                  </Suspense>
+                </ErrorBoundary>
               </div>
             )}
           </main>

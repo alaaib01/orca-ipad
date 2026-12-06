@@ -39,6 +39,8 @@ import {
   createMutationEnvelope,
   createUnifiedDiff,
   ForkRpcError,
+  normalizeGitHubTaskItem,
+  normalizeLinearTaskItem,
   unwrapForkEnvelope
 } from '../src/rpc'
 
@@ -397,5 +399,49 @@ describe('RPC helpers (unwrapForkEnvelope, createUnifiedDiff, createMutationEnve
     expect(env1.payloadFingerprint).toMatch(/^[a-f0-9]{64}$/)
     expect(env1.payloadFingerprint).toBe(env2.payloadFingerprint)
     expect(env1.clientOperationId).not.toBe(env2.clientOperationId)
+  })
+
+  it('normalizes Linear and GitHub task payloads into primitive-safe TaskItems (prevents React Error #31)', () => {
+    const linear = normalizeLinearTaskItem({
+      id: 'lin-1',
+      identifier: 'ENG-42',
+      title: 'Fix sidebar hierarchy',
+      url: 'https://linear.app/team/issue/ENG-42',
+      state: { name: 'In Progress', type: 'started', color: '#f2c94c' },
+      team: { id: 't1', name: 'Engineering', key: 'ENG' },
+      assignee: { id: 'u1', name: 'Alaa Ibrahim', email: 'alaa@example.com' },
+      labels: ['ipad', { id: 'l2', name: 'urgent' }],
+      branchName: 'alaa/eng-42-sidebar'
+    })
+    expect(linear.key).toBe('ENG-42')
+    expect(linear.state).toBe('In Progress')
+    expect(linear.stateColor).toBe('#f2c94c')
+    expect(linear.assignee).toBe('Alaa Ibrahim')
+    expect(linear.teamName).toBe('Engineering')
+    expect(linear.labels).toEqual(['ipad', 'urgent'])
+    expect(linear.branchName).toBe('alaa/eng-42-sidebar')
+
+    const github = normalizeGitHubTaskItem(
+      {
+        id: 'gh-99',
+        type: 'pr',
+        number: 128,
+        title: 'Add collapsible Projects tree',
+        state: 'open',
+        url: 'https://github.com/org/repo/pull/128',
+        author: 'octocat',
+        assignees: [{ login: 'dev1' }, { login: 'dev2', name: 'Dev Two' }],
+        labels: ['enhancement', { name: 'ui' }],
+        branchName: 'feat/projects-tree'
+      },
+      'repo-1'
+    )
+    expect(github.key).toBe('#128')
+    expect(github.type).toBe('pr')
+    expect(github.state).toBe('open')
+    expect(github.assignee).toBe('dev1, Dev Two')
+    expect(github.author).toBe('octocat')
+    expect(github.labels).toEqual(['enhancement', 'ui'])
+    expect(github.repoId).toBe('repo-1')
   })
 })

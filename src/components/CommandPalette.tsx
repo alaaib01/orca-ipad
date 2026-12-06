@@ -71,6 +71,7 @@ export function CommandPalette() {
   const toggleInspector = useUiStore((s) => s.toggleInspector);
   const featureFlags = useUiStore((s) => s.featureFlags);
 
+  const repos = useWorkspaceStore((s) => s.repos);
   const worktrees = useWorkspaceStore((s) => s.worktrees);
   const activeWorktreeId = useWorkspaceStore((s) => s.activeWorktreeId);
   const activeWorktreePath = useWorkspaceStore((s) => s.activeWorktreePath);
@@ -205,8 +206,13 @@ export function CommandPalette() {
       },
     ];
 
-    // Worktrees
+    // Projects & Worktrees
+    const repoNameById = new Map(
+      repos.map((r) => [r.id, r.displayName || r.name || r.id])
+    );
     for (const wt of worktrees) {
+      const projectName = wt.repoId ? repoNameById.get(wt.repoId) : undefined;
+      const wtLabel = wt.branch || wt.displayName || wt.name || wt.id;
       const statusDot =
         wt.agentStatus === 'working' || wt.agentStatus === 'question' || wt.agentStatus === 'unread'
           ? wt.agentStatus
@@ -214,9 +220,9 @@ export function CommandPalette() {
       items.push({
         id: `worktree:${wt.id}`,
         section: 'Worktrees',
-        label: wt.branch || wt.name || wt.id,
+        label: projectName ? `${projectName} / ${wtLabel}` : wtLabel,
         subtitle: wt.path,
-        keywords: `worktree branch repo ${wt.name ?? ''} ${wt.branch ?? ''} ${wt.path}`,
+        keywords: `project worktree branch repo ${projectName ?? ''} ${wt.displayName ?? ''} ${wt.name ?? ''} ${wt.branch ?? ''} ${wt.path}`,
         icon: <GitBranch className="w-4 h-4" />,
         statusDot,
         run: () => {
@@ -277,6 +283,7 @@ export function CommandPalette() {
     theme,
     toggleInspector,
     toggleSidebar,
+    repos,
     worktrees,
   ]);
 

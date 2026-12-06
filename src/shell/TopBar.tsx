@@ -191,8 +191,18 @@ export function TopBar({ tier }: TopBarProps) {
 
           {activeView === 'workbench' ? (
             <div className="flex items-center gap-1.5 min-w-0">
+              {activeRepo?.badgeColor && (
+                <span
+                  className="w-2 h-2 rounded-full shrink-0"
+                  style={{ backgroundColor: activeRepo.badgeColor }}
+                />
+              )}
               <span className="font-semibold tracking-tight text-foreground truncate">
-                {activeRepo?.name || activeWorktree?.name || 'Workbench'}
+                {activeRepo?.displayName ||
+                  activeRepo?.name ||
+                  activeWorktree?.displayName ||
+                  activeWorktree?.name ||
+                  'Workbench'}
               </span>
               {activeWorktree?.branch && (
                 <>

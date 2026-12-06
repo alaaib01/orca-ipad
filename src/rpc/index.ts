@@ -316,7 +316,10 @@ export const workspacesApi = {
     orcaRpc.call<RepoSummary>('repo.add', { path, ...(kind ? { kind } : {}) }),
   removeRepo: (repoId: string) => orcaRpc.call<void>('repo.rm', { repo: repoId }),
 
-  listFolderWorkspaces: () => orcaRpc.call<unknown>('folderWorkspace.list'),
+  listProjectGroups: (opts?: RpcCallOptions) =>
+    orcaRpc.call<unknown>('projectGroup.list', undefined, opts),
+  listFolderWorkspaces: (opts?: RpcCallOptions) =>
+    orcaRpc.call<unknown>('folderWorkspace.list', undefined, opts),
   createFolderWorkspace: (params: { path: string; name?: string; projectGroupId?: string }) =>
     orcaRpc.call<unknown>('folderWorkspace.create', params),
   deleteFolderWorkspace: (folderWorkspaceId: string) =>
@@ -328,6 +331,7 @@ export const workspacesApi = {
       repoId ? { repo: repoId } : {},
       opts
     ),
+  ps: (opts?: RpcCallOptions) => orcaRpc.call<unknown>('worktree.ps', {}, opts),
   showWorktree: (id: string) => orcaRpc.call<WorktreeSummary>('worktree.show', { worktree: id }),
   createWorktree: async (params: {
     repoId: string
@@ -1006,16 +1010,156 @@ export const filesApi = {
 // Core Top-Level Views: Tasks, Activity, Automations, Artifacts, Skills, Plugins, Space, Bots, Settings
 // ---------------------------------------------------------------------------
 
+function extractTaskArray(raw: unknown): Array<Record<string, unknown>> {
+  if (Array.isArray(raw)) {
+    return raw.filter((v): v is Record<string, unknown> => typeof v === 'object' && v !== null)
+  }
+  if (typeof raw === 'object' && raw !== null) {
+    const obj = raw as Record<string, unknown>
+    for (const key of ['items', 'issues', 'workItems', 'nodes', 'results']) {
+      if (Array.isArray(obj[key])) {
+        return (obj[key] as unknown[]).filter(
+          (v): v is Record<string, unknown> => typeof v === 'object' && v !== null
+        )
+      }
+    }
+  }
+  return []
+}
+
+function asTaskText(val: unknown): string {
+  if (typeof val === 'string') return val
+  if (typeof val === 'number' || typeof val === 'boolean') return String(val)
+  if (typeof val === 'object' && val !== null) {
+    const o = val as Record<string, unknown>
+    for (const k of ['name', 'displayName', 'login', 'title', 'label', 'key', 'identifier', 'email', 'id']) {
+      if (typeof o[k] === 'string' && o[k]) return o[k] as string
+    }
+  }
+  return ''
+}
+
+function asTaskLabels(val: unknown): string[] {
+  if (!Array.isArray(val)) return []
+  return val
+    .map((entry) => asTaskText(entry))
+    .map((s) => s.trim())
+    .filter(Boolean)
+}
+
+function asTaskAssignee(raw: Record<string, unknown>): string | undefined {
+  const direct = asTaskText(raw.assignee)
+  if (direct) return direct
+  if (Array.isArray(raw.assignees) && raw.assignees.length > 0) {
+    const names = raw.assignees.map((a) => asTaskText(a)).filter(Boolean)
+    if (names.length > 0) return names.join(', ')
+  }
+  return undefined
+}
+
+export function normalizeGitHubTaskItem(
+  raw: Record<string, unknown>,
+  repoId?: string,
+  idx = 0
+): TaskItem {
+  const num = typeof raw.number === 'number' ? raw.number : undefined
+  const type = raw.type === 'pr' ? 'pr' : 'issue'
+  const key =
+    asTaskText(raw.key) ||
+    asTaskText(raw.identifier) ||
+    (num !== undefined ? `#${num}` : String(raw.id ?? idx + 1))
+  const id = String(raw.id ?? `gh:${repoId ?? 'repo'}:${type}:${num ?? idx}`)
+  const stateObj =
+    typeof raw.state === 'object' && raw.state !== null
+      ? (raw.state as Record<string, unknown>)
+      : null
+  const state = asTaskText(raw.state) || 'open'
+  const stateColor = typeof stateObj?.color === 'string' ? stateObj.color : undefined
+  const assignee = asTaskAssignee(raw)
+  const author = asTaskText(raw.author) || undefined
+  const labels = asTaskLabels(raw.labels)
+  return {
+    id,
+    provider: 'github',
+    type,
+    key,
+    title: asTaskText(raw.title) || 'Untitled',
+    state,
+    ...(stateColor ? { stateColor } : {}),
+    ...(typeof raw.url === 'string' && raw.url ? { url: raw.url } : {}),
+    ...(assignee ? { assignee } : {}),
+    ...(author ? { author } : {}),
+    ...(typeof raw.branchName === 'string' && raw.branchName ? { branchName: raw.branchName } : {}),
+    ...(typeof raw.body === 'string' && raw.body
+      ? { description: raw.body }
+      : typeof raw.description === 'string' && raw.description
+        ? { description: raw.description }
+        : {}),
+    ...(repoId ? { repoId } : {}),
+    labels,
+    ...(typeof raw.updatedAt === 'string' ? { updatedAt: raw.updatedAt } : {})
+  }
+}
+
+export function normalizeLinearTaskItem(raw: Record<string, unknown>, idx = 0): TaskItem {
+  const key =
+    asTaskText(raw.identifier) ||
+    asTaskText(raw.key) ||
+    String(raw.id ?? `LIN-${idx + 1}`)
+  const id = String(raw.id ?? `linear:${key}:${idx}`)
+  const stateObj =
+    typeof raw.state === 'object' && raw.state !== null
+      ? (raw.state as Record<string, unknown>)
+      : null
+  const state = asTaskText(raw.state) || 'Unknown'
+  const stateColor = typeof stateObj?.color === 'string' ? stateObj.color : undefined
+  const assignee = asTaskAssignee(raw)
+  const teamName = asTaskText(raw.team) || undefined
+  const labels = asTaskLabels(raw.labels)
+  return {
+    id,
+    provider: 'linear',
+    type: 'issue',
+    key,
+    title: asTaskText(raw.title) || 'Untitled',
+    state,
+    ...(stateColor ? { stateColor } : {}),
+    ...(typeof raw.url === 'string' && raw.url ? { url: raw.url } : {}),
+    ...(assignee ? { assignee } : {}),
+    ...(teamName ? { teamName } : {}),
+    ...(typeof raw.branchName === 'string' && raw.branchName ? { branchName: raw.branchName } : {}),
+    ...(typeof raw.description === 'string' && raw.description
+      ? { description: raw.description }
+      : {}),
+    labels,
+    ...(typeof raw.updatedAt === 'string' ? { updatedAt: raw.updatedAt } : {})
+  }
+}
+
 export const tasksApi = {
-  listGitHub: (repo: string, opts?: Record<string, unknown>) =>
-    orcaRpc.call<TaskItem[]>('github.listWorkItems', { repo, ...(opts ?? {}) }),
+  listGitHub: async (repo: string, opts?: Record<string, unknown>): Promise<TaskItem[]> => {
+    const raw = await orcaRpc.call<unknown>('github.listWorkItems', {
+      repo,
+      limit: 50,
+      ...(opts ?? {})
+    })
+    return extractTaskArray(raw).map((item, idx) => normalizeGitHubTaskItem(item, repo, idx))
+  },
   prChecks: (repo: string, prNumber: number) =>
     orcaRpc.call<unknown>('github.prChecks', { repo, prNumber }),
   prForBranch: (repo: string, branch: string) =>
     orcaRpc.call<unknown>('github.prForBranch', { repo, branch }),
-  listLinear: (params?: Record<string, unknown>) =>
-    orcaRpc.call<TaskItem[]>('linear.listIssues', params ?? {}),
-  searchLinear: (query: string) => orcaRpc.call<TaskItem[]>('linear.searchIssues', { query }),
+  listLinear: async (params?: Record<string, unknown>): Promise<TaskItem[]> => {
+    const raw = await orcaRpc.call<unknown>('linear.listIssues', {
+      limit: 50,
+      ...(params ?? {})
+    })
+    return extractTaskArray(raw).map((item, idx) => normalizeLinearTaskItem(item, idx))
+  },
+  searchLinear: async (query: string): Promise<TaskItem[]> => {
+    const raw = await orcaRpc.call<unknown>('linear.searchIssues', { query })
+    return extractTaskArray(raw).map((item, idx) => normalizeLinearTaskItem(item, idx))
+  },
   linearStatus: () => orcaRpc.call<unknown>('linear.status', {})
 }
 

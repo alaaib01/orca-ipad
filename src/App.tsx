@@ -1,6 +1,7 @@
 import React, { useEffect } from 'react';
 import { applyThemeToDocument, useConnectionStore, useUiStore } from '@/state';
 import { LoadingState } from '@/components/ui';
+import { ErrorBoundary } from '@/components/ErrorBoundary';
 import { PairingView } from '@/pages/PairingView';
 import { AppShell } from '@/shell/AppShell';
 
@@ -27,11 +28,11 @@ export function App() {
     );
   }
 
-  if (!pairing) {
-    return <PairingView />;
-  }
-
-  return <AppShell />;
+  return (
+    <ErrorBoundary title="Orca for iPad encountered an error">
+      {!pairing ? <PairingView /> : <AppShell />}
+    </ErrorBoundary>
+  );
 }
 
 export default App;

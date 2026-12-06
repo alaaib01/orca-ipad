@@ -19,11 +19,40 @@ export interface HostInfo {
 export interface RepoSummary {
   id: string
   name: string
+  displayName?: string
   path: string
+  badgeColor?: string
   baseRef?: string
   hidden?: boolean
+  hiddenAt?: number
   kind?: 'git' | 'folder'
+  projectGroupId?: string | null
+  projectGroupOrder?: number
   remoteUrl?: string
+  [key: string]: unknown
+}
+
+export interface ProjectGroupSummary {
+  id: string
+  name: string
+  parentPath?: string | null
+  parentGroupId?: string | null
+  color?: string | null
+  isCollapsed?: boolean
+  tabOrder?: number
+  [key: string]: unknown
+}
+
+export interface FolderWorkspaceSummary {
+  id: string
+  projectGroupId?: string
+  name: string
+  folderPath: string
+  isArchived?: boolean
+  isPinned?: boolean
+  isUnread?: boolean
+  comment?: string
+  lastActivityAt?: number
   [key: string]: unknown
 }
 
@@ -31,11 +60,23 @@ export interface WorktreeSummary {
   id: string
   repoId: string
   name: string
+  displayName?: string
   branch: string
   path: string
   isMain?: boolean
+  isMainWorktree?: boolean
   archived?: boolean
+  isArchived?: boolean
+  isPinned?: boolean
+  isUnread?: boolean
+  parentWorktreeId?: string | null
+  childWorktreeIds?: string[]
+  workspaceKind?: 'git' | 'folder-workspace'
   agentStatus?: 'idle' | 'working' | 'question' | 'unread' | 'error'
+  liveTerminalCount?: number
+  linkedPRNumber?: number | null
+  linkedLinearIssue?: string | null
+  lastActivityAt?: number
   dirtyCount?: number
   ahead?: number
   behind?: number
@@ -177,11 +218,18 @@ export interface LocalBranchesResult {
 export interface TaskItem {
   id: string
   provider: 'github' | 'gitlab' | 'linear' | 'jira'
+  type?: 'issue' | 'pr' | 'mr'
   key: string
   title: string
   state: string
+  stateColor?: string
   url?: string
   assignee?: string
+  author?: string
+  teamName?: string
+  branchName?: string
+  description?: string
+  repoId?: string
   labels?: string[]
   updatedAt?: string
   [key: string]: unknown
