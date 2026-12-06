@@ -128,7 +128,7 @@ export function IconRail() {
       </button>
 
       {/* Scrollable Core + Flagship Fork Rail */}
-      <nav className="flex-1 w-full flex flex-col items-center gap-1 overflow-y-auto orca-scroll px-1.5 py-0.5">
+      <nav className="flex-1 w-full flex flex-col items-center gap-0.5 overflow-y-auto orca-scroll px-1.5 py-0.5">
         {primaryItems.map((item) => {
           const Icon = item.icon;
           const isActive = activeView === item.id;
@@ -145,16 +145,16 @@ export function IconRail() {
                 setForkMenuOpen(false);
               }}
               className={cn(
-                'relative w-10 h-9 rounded-[10px] flex items-center justify-center transition-all duration-150 cursor-pointer shrink-0 active:scale-[0.95]',
+                'relative w-10 h-8 rounded-[9px] flex items-center justify-center transition-all duration-150 cursor-pointer shrink-0 active:scale-[0.95]',
                 isActive
                   ? 'bg-surface text-foreground border border-border [box-shadow:var(--shadow-card),var(--highlight-rim)]'
                   : 'text-muted-foreground border border-transparent hover-surface hover-text-fg'
               )}
             >
               {isActive && (
-                <span className="absolute -left-[7px] top-2 bottom-2 w-[3px] rounded-r-full bg-foreground shadow-[0_0_8px_rgba(255,255,255,0.45)]" />
+                <span className="absolute -left-[7px] top-1.5 bottom-1.5 w-[3px] rounded-r-full bg-foreground shadow-[0_0_8px_rgba(255,255,255,0.45)]" />
               )}
-              <Icon className="w-[18px] h-[18px]" strokeWidth={isActive ? 2.1 : 1.75} />
+              <Icon className="w-[17px] h-[17px]" strokeWidth={isActive ? 2.1 : 1.75} />
             </button>
           );
         })}
@@ -162,12 +162,37 @@ export function IconRail() {
         {/* First-Class Private Fork Section Divider */}
         {totalForkCount > 0 && (
           <>
-            <div className="w-full flex flex-col items-center gap-1 pt-2 pb-1">
+            <div className="w-full flex flex-col items-center gap-1 pt-1.5 pb-0.5">
               <div className="w-7 h-px bg-border" />
               <span className="text-[8.5px] font-semibold uppercase tracking-[0.12em] text-ai-action/90">
                 FORK
               </span>
             </div>
+
+            {/* Fork Studio All-10 Popover Trigger (pinned prominently above shortcuts) */}
+            <button
+              ref={forkTriggerRef}
+              type="button"
+              title={`All ${totalForkCount} Fork Studio Pages`}
+              aria-label="Open Fork Studio Menu"
+              aria-expanded={forkMenuOpen}
+              onClick={() => {
+                nativeBridge.haptic('light');
+                setForkMenuOpen((o) => !o);
+              }}
+              className={cn(
+                'relative w-10 h-8 rounded-[9px] flex items-center justify-center transition-all duration-150 cursor-pointer shrink-0 active:scale-[0.95]',
+                forkMenuOpen || isAnyNonFlagshipForkActive
+                  ? 'bg-ai-action/16 text-ai-action border border-ai-action/35 [box-shadow:var(--highlight-rim)]'
+                  : 'text-ai-action/85 border border-transparent hover-surface hover:text-ai-action'
+              )}
+            >
+              {isAnyNonFlagshipForkActive && (
+                <span className="absolute -left-[7px] top-1.5 bottom-1.5 w-[3px] rounded-r-full bg-ai-action shadow-[0_0_8px_rgba(167,139,250,0.65)]" />
+              )}
+              <Layers className="w-[16px] h-[16px]" strokeWidth={2} />
+              <span className="absolute top-1 right-1.5 w-1.5 h-1.5 rounded-full bg-ai-action" />
+            </button>
 
             {/* 4 Flagship 1-Tap Fork Hubs */}
             {flagshipForkItems.map((item) => {
@@ -186,44 +211,19 @@ export function IconRail() {
                     setForkMenuOpen(false);
                   }}
                   className={cn(
-                    'relative w-10 h-9 rounded-[10px] flex items-center justify-center transition-all duration-150 cursor-pointer shrink-0 active:scale-[0.95]',
+                    'relative w-10 h-8 rounded-[9px] flex items-center justify-center transition-all duration-150 cursor-pointer shrink-0 active:scale-[0.95]',
                     isActive
                       ? 'bg-ai-action/14 text-ai-action border border-ai-action/30 [box-shadow:var(--highlight-rim)]'
                       : 'text-muted-foreground border border-transparent hover-surface hover-text-fg'
                   )}
                 >
                   {isActive && (
-                    <span className="absolute -left-[7px] top-2 bottom-2 w-[3px] rounded-r-full bg-ai-action shadow-[0_0_8px_rgba(167,139,250,0.65)]" />
+                    <span className="absolute -left-[7px] top-1.5 bottom-1.5 w-[3px] rounded-r-full bg-ai-action shadow-[0_0_8px_rgba(167,139,250,0.65)]" />
                   )}
-                  <Icon className="w-[17px] h-[17px]" strokeWidth={isActive ? 2.1 : 1.75} />
+                  <Icon className="w-[16px] h-[16px]" strokeWidth={isActive ? 2.1 : 1.75} />
                 </button>
               );
             })}
-
-            {/* Fork Studio All-10 Popover Trigger */}
-            <button
-              ref={forkTriggerRef}
-              type="button"
-              title={`All ${totalForkCount} Fork Studio Pages`}
-              aria-label="Open Fork Studio Menu"
-              aria-expanded={forkMenuOpen}
-              onClick={() => {
-                nativeBridge.haptic('light');
-                setForkMenuOpen((o) => !o);
-              }}
-              className={cn(
-                'relative w-10 h-9 rounded-[10px] flex items-center justify-center transition-all duration-150 cursor-pointer shrink-0 active:scale-[0.95]',
-                forkMenuOpen || isAnyNonFlagshipForkActive
-                  ? 'bg-ai-action/16 text-ai-action border border-ai-action/35 [box-shadow:var(--highlight-rim)]'
-                  : 'text-ai-action/80 border border-transparent hover-surface hover:text-ai-action'
-              )}
-            >
-              {isAnyNonFlagshipForkActive && (
-                <span className="absolute -left-[7px] top-2 bottom-2 w-[3px] rounded-r-full bg-ai-action shadow-[0_0_8px_rgba(167,139,250,0.65)]" />
-              )}
-              <Layers className="w-[17px] h-[17px]" strokeWidth={2} />
-              <span className="absolute top-1.5 right-1.5 w-1.5 h-1.5 rounded-full bg-ai-action" />
-            </button>
           </>
         )}
       </nav>
@@ -284,7 +284,7 @@ export function IconRail() {
           ref={forkMenuRef}
           role="dialog"
           aria-label="Private Fork Studio"
-          className="fixed left-[64px] bottom-4 top-14 sm:top-auto sm:bottom-12 w-[310px] max-h-[calc(100vh-80px)] rounded-2xl orca-popover z-50 flex flex-col overflow-hidden animate-orca-in"
+          className="fixed left-[64px] top-12 bottom-4 w-[316px] max-h-[calc(100vh-64px)] rounded-2xl orca-popover z-50 flex flex-col overflow-hidden animate-orca-in"
         >
           <div className="flex items-center justify-between gap-2 px-4 py-3 border-b border-border bg-sidebar/50 shrink-0">
             <div className="flex items-center gap-2 min-w-0">

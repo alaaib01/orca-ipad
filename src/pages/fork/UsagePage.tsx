@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { AlertTriangle, BarChart3, Clock, Cpu, Gauge } from 'lucide-react';
+import { AlertTriangle, BarChart3, ChevronDown, ChevronRight, Clock, Cpu, Gauge, UserCheck } from 'lucide-react';
 import { forkApi } from '@/rpc';
 import { useConnectionStore } from '@/state';
 import { Badge, EmptyState, LoadingState, cn } from '@/components/ui';
@@ -60,6 +60,7 @@ export function UsagePage() {
 
   const [providers, setProviders] = useState<ProviderCardData[]>([]);
   const [accountsSnapshot, setAccountsSnapshot] = useState<Record<string, unknown> | null>(null);
+  const [showRawAccounts, setShowRawAccounts] = useState(false);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -187,11 +188,11 @@ export function UsagePage() {
                       <div
                         className={cn(
                           'h-full rounded-full transition-all duration-500',
-                          pct >= 85
-                            ? 'bg-danger'
-                            : pct >= 65
-                              ? 'bg-warning'
-                              : 'bg-gradient-to-r from-ai to-unread',
+                            pct >= 85
+                              ? 'bg-destructive'
+                              : pct >= 65
+                                ? 'bg-warning'
+                                : 'bg-gradient-to-r from-ai-action to-unread',
                         )}
                         style={{ width: `${Math.min(100, Math.max(pct, p.raw ? 6 : 0))}%` }}
                       />
@@ -218,11 +219,60 @@ export function UsagePage() {
             </div>
 
             {accountsSnapshot && (
-              <div className="bg-card border border-border rounded-xl p-5 space-y-2.5">
-                <div className="text-xs font-semibold text-foreground">Configured Provider Accounts</div>
-                <pre className="text-[11px] font-mono text-muted-foreground bg-background/70 rounded-lg p-3 border border-border overflow-x-auto max-h-64">
-                  {JSON.stringify(accountsSnapshot, null, 2)}
-                </pre>
+              <div className="orca-card rounded-xl p-5 space-y-4">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <UserCheck className="w-4 h-4 text-muted-foreground" />
+                    <span className="text-xs font-semibold text-foreground">
+                      Configured Provider Accounts
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setShowRawAccounts((v) => !v)}
+                    className="inline-flex items-center gap-1 text-[11px] text-muted-foreground hover-text-fg cursor-pointer"
+                  >
+                    {showRawAccounts ? (
+                      <ChevronDown className="w-3.5 h-3.5" />
+                    ) : (
+                      <ChevronRight className="w-3.5 h-3.5" />
+                    )}
+                    <span>{showRawAccounts ? 'Hide raw JSON' : 'Raw JSON'}</span>
+                  </button>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
+                  {Object.entries(accountsSnapshot).map(([providerKey, val]) => {
+                    const rec = val && typeof val === 'object' ? (val as Record<string, unknown>) : null;
+                    const list = Array.isArray(rec?.accounts) ? rec.accounts : [];
+                    const activeId = typeof rec?.activeAccountId === 'string' ? rec.activeAccountId : null;
+                    const label = providerKey
+                      .replace(/Accounts$/i, '')
+                      .replace(/^./, (c) => c.toUpperCase());
+                    return (
+                      <div
+                        key={providerKey}
+                        className="rounded-[10px] bg-surface/65 border border-border px-3 py-2.5 flex items-center justify-between gap-2"
+                      >
+                        <div className="min-w-0">
+                          <div className="text-xs font-medium text-foreground truncate">{label}</div>
+                          <div className="text-[11px] text-muted-foreground truncate orca-tabular">
+                            {activeId ? `Active: ${activeId}` : list.length > 0 ? `${list.length} configured` : 'Not signed in'}
+                          </div>
+                        </div>
+                        <Badge variant={list.length > 0 || activeId ? 'success' : 'neutral'} className="orca-tabular shrink-0">
+                          {list.length}
+                        </Badge>
+                      </div>
+                    );
+                  })}
+                </div>
+
+                {showRawAccounts && (
+                  <pre className="text-[11px] font-mono text-muted-foreground bg-editor-surface rounded-lg p-3 border border-border overflow-x-auto max-h-64 orca-scroll">
+                    {JSON.stringify(accountsSnapshot, null, 2)}
+                  </pre>
+                )}
               </div>
             )}
           </>

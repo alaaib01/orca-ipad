@@ -81,10 +81,12 @@ A complete, production-quality, iPad-first engineering workstation connecting to
 
 ## 7. Verification Log
 - `pnpm typecheck` (`tsc --noEmit`): **0 errors**.
-- `pnpm test` (`vitest run`): **14/14 passed** (10 protocol/store unit tests + 4 live `orcad` E2E tests covering real E2EE v2 pairing, `status.get`/`repo.list`/`worktree.list`, `files.readDir`/`files.read`, real remote PTY execution `echo ORCA_IPAD_E2E_VERIFIED` over binary `TerminalStreamFrame` v1, resize, disconnect/reconnect PTY survival, `settings.get`, `agentSession.agents`, and `fork.plans.call`).
+- `pnpm test` (`vitest run`): **17/17 passed** (13 protocol/RPC/helper unit tests + 4 live `orcad` E2E tests covering real E2EE v2 pairing, `status.get`/`repo.list`/`worktree.list`, normalized `files.readDir`/`files.read`, real remote PTY execution `echo ORCA_IPAD_E2E_VERIFIED` over binary `TerminalStreamFrame` v1, resize, disconnect/reconnect PTY survival, `git.status`/`git.history`, `settings.get`, `agentSession.agents`, and `fork.plans.call`).
 - `pnpm build:web` (`vite build`): **Passed** (1,783 modules, 19 lazy page chunks).
-- `bash scripts/build-ipad.sh --sim` (`xcodebuild` for `iphonesimulator`): **BUILD SUCCEEDED** (0 warnings after removing redundant `UIDeviceFamily` from `Info.plist`).
-- **iPad Pro 13-inch (M5) Simulator**: Installed & launched `com.orca.ipad.workstation`; verified `orca-ipad://app/` CORS headers (`Access-Control-Allow-Origin`), native Keychain bridge (`SecItemCopyMatching_ios`), full-viewport WKWebView rendering (`1032x1324`), and dark-mode Orca logo contrast fix.
+- `bash scripts/build-ipad.sh --sim` (`xcodebuild` for `iphonesimulator`): **BUILD SUCCEEDED** (0 warnings).
+- **Live Browser & iPad Pro 13-inch (M5) Simulator QA**:
+  - Verified live E2EE v2 pairing against `orcad` at `1366×1024` (0 console errors, 0 HTTP errors).
+  - Verified Obsidian Studio (dark) & Paper Precision (light) themes (`@custom-variant dark` fixed manual dark-mode toggle), first-class Fork Studio navigation (IconRail pinned Fork Studio popover + 4 flagship shortcuts + ContextSidebar `FORK STUDIO (10)` + CommandPalette), structured AI Usage provider cards, full-height Orchestra layout, and persistent terminal/tab mounting.
 
 ## 8. Outstanding Issues
 - None. All core features, all 10 private fork pages, native iPadOS app shell, live E2EE v2 + binary PTY E2E tests, and iPad Simulator launch verified.
