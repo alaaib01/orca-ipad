@@ -4,7 +4,11 @@ export {
   type ConnectionStoreState
 } from './connectionStore'
 
-export { useWorkspaceStore, type WorkspaceStoreState } from './workspaceStore'
+export {
+  useWorkspaceStore,
+  resolveWorktreeSelector,
+  type WorkspaceStoreState
+} from './workspaceStore'
 
 export {
   useWorkbenchStore,

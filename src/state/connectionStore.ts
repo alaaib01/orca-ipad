@@ -59,11 +59,21 @@ function bindRpcListeners(): void {
         void workspacesApi
           .getStatus({ timeoutMs: 8_000 })
           .then((info) => {
+            const caps = Array.isArray(info?.capabilities)
+              ? info.capabilities
+              : Array.isArray((info as { runtimeCapabilities?: unknown[] })?.runtimeCapabilities)
+                ? ((info as { runtimeCapabilities: unknown[] }).runtimeCapabilities.filter(
+                    (c): c is string => typeof c === 'string'
+                  ))
+                : []
+            orcaRpc.setServerCapabilities(caps)
             useConnectionStore.setState({ hostInfo: info })
           })
           .catch(() => {
             // Host status is best-effort metadata; keep connected state.
           })
+      } else if (rpcState === 'disconnected' || rpcState === 'error') {
+        orcaRpc.setServerCapabilities([])
       }
     },
     onLatency: (latencyMs) => {

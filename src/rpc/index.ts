@@ -10,7 +10,16 @@ import {
 } from '../protocol/rpc-client'
 import type {
   ActivityNotification,
+  AgentJournalCursor,
+  AgentLaunchResult,
+  AgentSessionAttachResult,
+  AgentSessionHistoryPage,
+  AgentSessionMcpServer,
+  AgentSessionMutationResult,
+  AgentSessionOptionsResult,
+  AgentSessionQuestionAnswer,
   AgentSessionSummary,
+  AgentSessionWireRefusal,
   ArtifactSummary,
   AutomationSummary,
   FileEntry,
@@ -23,6 +32,7 @@ import type {
   LocalBranchesResult,
   MutationEnvelope,
   PluginSummary,
+  RegisteredStructuredAgent,
   RepoSummary,
   SearchMatch,
   SkillSummary,
@@ -134,21 +144,140 @@ async function sha256Hex(input: string): Promise<string> {
     .join('')
 }
 
+export class AgentSessionRefusalError extends Error {
+  readonly code: string
+  readonly details?: Record<string, unknown>
+  readonly refusal: AgentSessionWireRefusal
+
+  constructor(refusal: AgentSessionWireRefusal) {
+    super(refusal.message || `Agent session refused (${refusal.code})`)
+    this.name = 'AgentSessionRefusalError'
+    this.code = refusal.code
+    this.details = refusal.details
+    this.refusal = refusal
+  }
+}
+
 /**
- * Builds an Orca structured-agent `MutationEnvelope` with SHA-256 `payloadFingerprint`
- * and unique `clientOperationId`.
+ * Unwraps `{ ok: true, fence, cursor, value } | { ok: false, refusal }` returned by
+ * `agentSession.*` mutation RPCs, throwing `AgentSessionRefusalError` on refusal.
+ */
+export function unwrapAgentSessionMutation<T>(
+  res: unknown
+): { ok: true; replayed: boolean; fence: number; cursor?: AgentJournalCursor; value: T } {
+  if (typeof res === 'object' && res !== null) {
+    const obj = res as Record<string, unknown>
+    if (obj.ok === false && typeof obj.refusal === 'object' && obj.refusal !== null) {
+      const ref = obj.refusal as Record<string, unknown>
+      throw new AgentSessionRefusalError({
+        code: typeof ref.code === 'string' ? ref.code : 'agent_session_refused',
+        message:
+          typeof ref.message === 'string' && ref.message
+            ? ref.message
+            : `Agent session operation refused (${String(ref.code ?? 'unknown')})`,
+        ...(typeof ref.details === 'object' && ref.details !== null
+          ? { details: ref.details as Record<string, unknown> }
+          : {}),
+        ...(ref.createAttemptRefusedBeforeCommit === true
+          ? { createAttemptRefusedBeforeCommit: true }
+          : {})
+      })
+    }
+    if (obj.ok === true && 'value' in obj) {
+      return {
+        ok: true,
+        replayed: Boolean(obj.replayed),
+        fence: typeof obj.fence === 'number' && obj.fence >= 1 ? obj.fence : 1,
+        cursor:
+          typeof obj.cursor === 'object' && obj.cursor !== null
+            ? (obj.cursor as AgentJournalCursor)
+            : undefined,
+        value: obj.value as T
+      }
+    }
+  }
+  return { ok: true, replayed: false, fence: 1, value: res as T }
+}
+
+/**
+ * Canonical JSON serialization matching `orca-new`'s `agent-session-mutation-envelope.ts`:
+ * recursively sorts object keys lexicographically and omits keys with value `undefined`.
+ */
+export function canonicalizeAgentSessionValue(value: unknown): string {
+  if (value === null || typeof value !== 'object') {
+    return JSON.stringify(value ?? null)
+  }
+  if (Array.isArray(value)) {
+    return `[${value.map(canonicalizeAgentSessionValue).join(',')}]`
+  }
+  const entries = Object.entries(value as Record<string, unknown>)
+    .filter(([, entry]) => entry !== undefined)
+    .sort(([left], [right]) => (left < right ? -1 : left > right ? 1 : 0))
+  return `{${entries.map(([key, entry]) => `${JSON.stringify(key)}:${canonicalizeAgentSessionValue(entry)}`).join(',')}}`
+}
+
+/**
+ * Generates an Orca host-authority operation ID matching `/^(\d{13})-[0-9a-f]{32}$/`.
+ */
+export function generateAgentOperationId(): string {
+  const bytes = new Uint8Array(16)
+  if (globalThis.crypto?.getRandomValues) {
+    globalThis.crypto.getRandomValues(bytes)
+  } else {
+    for (let i = 0; i < 16; i++) bytes[i] = Math.floor(Math.random() * 256)
+  }
+  const hex32 = Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('')
+  return `${Math.trunc(Date.now())}-${hex32}`
+}
+
+/**
+ * Computes the exact SHA-256 `payloadFingerprint` expected by `orca-new` for every
+ * structured agent session mutation: `sha256(canonicalize({ method, sessionId, fields }))`.
+ */
+export async function computeAgentSessionPayloadFingerprint(input: {
+  method: string
+  sessionId: string
+  fields: Record<string, unknown>
+}): Promise<string> {
+  const canonical = canonicalizeAgentSessionValue({
+    method: input.method,
+    sessionId: input.sessionId,
+    fields: input.fields
+  })
+  return sha256Hex(canonical)
+}
+
+/**
+ * Builds an Orca structured-agent `MutationEnvelope` matching `orca-new`'s strict Zod &
+ * fingerprint contract:
+ * - `clientOperationId`: `${13-digit-ms}-${32-hex}`
+ * - `expectedRuntimeFence`: `null` ONLY on `agentSession.create`, positive integer (`>= 1`) otherwise
+ * - `payloadFingerprint`: SHA-256 of canonical `{ method, sessionId, fields }`
  */
 export async function createMutationEnvelope(
+  method: string,
   sessionId: string,
-  payload: unknown,
-  expectedRuntimeFence: string | null = null
+  fields: Record<string, unknown>,
+  expectedRuntimeFence: number | null = null,
+  clientOperationId?: string
 ): Promise<MutationEnvelope> {
-  const canonical = JSON.stringify(payload ?? {})
-  const payloadFingerprint = await sha256Hex(canonical)
-  return {
-    clientOperationId: generateUuid(),
+  const payloadFingerprint = await computeAgentSessionPayloadFingerprint({
+    method,
     sessionId,
-    expectedRuntimeFence,
+    fields
+  })
+  const normalizedFence =
+    method === 'agentSession.create'
+      ? null
+      : typeof expectedRuntimeFence === 'number' &&
+          Number.isInteger(expectedRuntimeFence) &&
+          expectedRuntimeFence >= 1
+        ? expectedRuntimeFence
+        : 1
+  return {
+    clientOperationId: clientOperationId ?? generateAgentOperationId(),
+    sessionId,
+    expectedRuntimeFence: normalizedFence,
     payloadFingerprint
   }
 }
@@ -380,19 +509,8 @@ export const workspacesApi = {
 }
 
 // ---------------------------------------------------------------------------
-// Terminals (PTY + Binary TerminalStreamFrame v1)
+// Terminals (PTY + Binary TerminalStreamFrame v1) & Agent Launch
 // ---------------------------------------------------------------------------
-
-function generateAgentOperationId(): string {
-  const bytes = new Uint8Array(16)
-  if (globalThis.crypto?.getRandomValues) {
-    globalThis.crypto.getRandomValues(bytes)
-  } else {
-    for (let i = 0; i < 16; i++) bytes[i] = Math.floor(Math.random() * 256)
-  }
-  const hex32 = Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('')
-  return `${Date.now()}-${hex32}`
-}
 
 export function normalizeTerminalSessionInfo(raw: unknown): TerminalSessionInfo {
   const root =
@@ -417,35 +535,93 @@ export function normalizeTerminalSessionInfo(raw: unknown): TerminalSessionInfo 
     (typeof root.id === 'string' && root.id) ||
     ''
 
+  const agentIdentity =
+    typeof inner.agentIdentity === 'object' && inner.agentIdentity !== null
+      ? (inner.agentIdentity as Record<string, unknown>)
+      : null
+
+  const launchAgent =
+    typeof inner.launchAgent === 'string'
+      ? inner.launchAgent
+      : typeof inner.agentId === 'string'
+        ? inner.agentId
+        : typeof agentIdentity?.agent === 'string'
+          ? agentIdentity.agent
+          : typeof agentIdentity?.id === 'string'
+            ? agentIdentity.id
+            : null
+
+  const connected =
+    typeof inner.connected === 'boolean'
+      ? inner.connected
+      : typeof inner.running === 'boolean'
+        ? inner.running
+        : undefined
+
   return {
     ...inner,
     id,
     handle: handle || undefined,
     terminal: handle || undefined,
+    ptyId: typeof inner.ptyId === 'string' ? inner.ptyId : undefined,
     title:
       typeof inner.title === 'string' && inner.title
         ? inner.title
         : typeof root.title === 'string' && root.title
           ? root.title
           : undefined,
-    cwd: typeof inner.cwd === 'string' ? inner.cwd : undefined,
+    paneTitle: typeof inner.paneTitle === 'string' ? inner.paneTitle : undefined,
+    cwd:
+      typeof inner.cwd === 'string'
+        ? inner.cwd
+        : typeof inner.worktreePath === 'string'
+          ? inner.worktreePath
+          : undefined,
     worktreeId: typeof inner.worktreeId === 'string' ? inner.worktreeId : undefined,
+    worktreePath: typeof inner.worktreePath === 'string' ? inner.worktreePath : undefined,
+    branch: typeof inner.branch === 'string' ? inner.branch : undefined,
+    tabId: typeof inner.tabId === 'string' ? inner.tabId : undefined,
+    leafId: typeof inner.leafId === 'string' ? inner.leafId : undefined,
+    paneKey: typeof inner.paneKey === 'string' ? inner.paneKey : undefined,
     cols: typeof inner.cols === 'number' ? inner.cols : undefined,
     rows: typeof inner.rows === 'number' ? inner.rows : undefined,
-    agentId:
-      typeof inner.agentId === 'string' || inner.agentId === null
-        ? (inner.agentId as string | null)
-        : undefined,
-    running: typeof inner.running === 'boolean' ? inner.running : undefined
+    agentId: launchAgent,
+    launchAgent,
+    agentIdentity,
+    running: connected,
+    connected,
+    writable: typeof inner.writable === 'boolean' ? inner.writable : undefined,
+    preview: typeof inner.preview === 'string' ? inner.preview : undefined,
+    lastOutputAt: typeof inner.lastOutputAt === 'number' ? inner.lastOutputAt : undefined,
+    exitCause: typeof inner.exitCause === 'string' ? inner.exitCause : null,
+    attention: inner.attention
   }
 }
 
 export const terminalApi = {
-  list: async (worktree?: string): Promise<TerminalSessionInfo[]> => {
-    const raw = await orcaRpc.call<unknown>('terminal.list', worktree ? { worktree } : {})
+  list: async (
+    worktreeOrParams?:
+      | string
+      | {
+          worktree?: string
+          limit?: number
+          handles?: string[]
+          includePreview?: boolean
+          includeAttention?: boolean
+        }
+  ): Promise<TerminalSessionInfo[]> => {
+    const params =
+      typeof worktreeOrParams === 'string'
+        ? { worktree: worktreeOrParams, includePreview: true, includeAttention: true }
+        : worktreeOrParams
+          ? { includePreview: true, includeAttention: true, ...worktreeOrParams }
+          : { includePreview: true, includeAttention: true }
+    const raw = await orcaRpc.call<unknown>('terminal.list', params)
     const list = Array.isArray(raw)
       ? raw
-      : typeof raw === 'object' && raw !== null && Array.isArray((raw as { terminals?: unknown[] }).terminals)
+      : typeof raw === 'object' &&
+          raw !== null &&
+          Array.isArray((raw as { terminals?: unknown[] }).terminals)
         ? (raw as { terminals: unknown[] }).terminals
         : []
     return list.map(normalizeTerminalSessionInfo).filter((t) => Boolean(t.handle || t.id))
@@ -471,9 +647,12 @@ export const terminalApi = {
     return normalizeTerminalSessionInfo(raw)
   },
   close: (terminal: string) => orcaRpc.call<void>('terminal.close', { terminal }),
+  closeTab: (terminal: string) => orcaRpc.call<void>('terminal.closeTab', { terminal }),
   stop: (worktree: string) => orcaRpc.call<void>('terminal.stop', { worktree }),
-  rename: (terminal: string, title: string) =>
+  rename: (terminal: string, title: string | null) =>
     orcaRpc.call<void>('terminal.rename', { terminal, title }),
+  setPaneTitle: (terminal: string, title: string) =>
+    orcaRpc.call<void>('terminal.setPaneTitle', { terminal, title }),
   send: (terminal: string, text: string, opts?: { enter?: boolean; interrupt?: boolean }) =>
     orcaRpc.call<void>('terminal.send', {
       terminal,
@@ -483,6 +662,20 @@ export const terminalApi = {
     }),
   read: (terminal: string) => orcaRpc.call<string>('terminal.read', { terminal }),
   clearBuffer: (terminal: string) => orcaRpc.call<void>('terminal.clearBuffer', { terminal }),
+  resetInputModes: (terminal: string) =>
+    orcaRpc.call<void>('terminal.resetInputModes', { terminal }),
+  agentStatus: (terminal: string) =>
+    orcaRpc.call<{
+      agentStatus?: {
+        handle: string
+        isRunningAgent: boolean
+        status: 'working' | 'permission' | 'idle' | null
+      }
+    }>('terminal.agentStatus', { terminal }),
+  isRunningAgent: (terminal: string) =>
+    orcaRpc.call<{ isRunningAgent?: boolean }>('terminal.isRunningAgent', { terminal }),
+  inspectProcess: (terminal: string, scanChildProcesses = false) =>
+    orcaRpc.call<unknown>('terminal.inspectProcess', { terminal, scanChildProcesses }),
   resizeForClient: (params: {
     terminal: string
     mode: 'mobile-fit' | 'restore'
@@ -490,17 +683,31 @@ export const terminalApi = {
     rows?: number
     clientId: string
   }) => orcaRpc.call<void>('terminal.resizeForClient', params),
-  updateViewport: async (terminal: string, cols: number, rows: number, clientId = 'ipad-client') => {
+  updateViewport: async (
+    terminal: string,
+    cols: number,
+    rows: number,
+    clientId = 'ipad-client',
+    claim = true
+  ) => {
     try {
-      await orcaRpc.call<void>('terminal.updateViewport', { terminal, cols, rows })
-    } catch {
-      await orcaRpc.call<void>('terminal.resizeForClient', {
+      await orcaRpc.call<void>('terminal.updateViewport', {
         terminal,
-        mode: 'mobile-fit',
-        cols,
-        rows,
-        clientId
+        client: { id: clientId, type: 'mobile' },
+        viewport: { cols, rows },
+        ...(claim ? { claim: true } : {})
       })
+    } catch {
+      // Older desktop hosts may only support resizeForClient
+      await orcaRpc
+        .call<void>('terminal.resizeForClient', {
+          terminal,
+          mode: 'mobile-fit',
+          cols,
+          rows,
+          clientId
+        })
+        .catch(() => {})
     }
   },
   ackOutput: (streamToken: string, units: number) =>
@@ -519,192 +726,905 @@ export const terminalApi = {
     },
     handlers: RpcSubscriptionHandlers<unknown>
   ): RpcSubscriptionHandle => orcaRpc.subscribe('terminal.subscribe', params, handlers),
-  unsubscribe: (terminal: string) => orcaRpc.call<void>('terminal.unsubscribe', { terminal }),
+  unsubscribe: (
+    requestIdOrParams:
+      | string
+      | { requestId?: string; subscriptionId?: string; client?: { id: string; type: 'mobile' | 'desktop' } }
+  ) => {
+    const params =
+      typeof requestIdOrParams === 'string'
+        ? { requestId: requestIdOrParams }
+        : requestIdOrParams
+    return orcaRpc.call<void>('terminal.unsubscribe', params)
+  },
   openMultiplex: (handlers: RpcSubscriptionHandlers<unknown>): RpcSubscriptionHandle =>
     orcaRpc.subscribe('terminal.multiplex', {}, handlers),
+  getQuickCommands: () => orcaRpc.call<unknown>('settings.getTerminalQuickCommands', undefined),
   ensureAgentSession: async (params: {
     worktree: string
     agent: string
+    providerSession: {
+      key: 'session_id' | 'conversation_id'
+      id: string
+      transcriptPath?: string
+      effort?: string
+    }
+    ompResumeFilePath?: string
+    agentArgs?: string | null
+    launchPreferences?: { model?: string; effort?: string; mode?: string }
+    presentation?: 'background' | 'focused'
   }): Promise<TerminalSessionInfo> => {
-    const raw = await orcaRpc.call<unknown>('terminal.ensureAgentSession', params)
+    const worktree = params.worktree.trim() || '__floating__'
+    const cleanPrefs =
+      params.launchPreferences &&
+      Object.values(params.launchPreferences).some((v) => typeof v === 'string' && v.trim())
+        ? {
+            ...(params.launchPreferences.model?.trim()
+              ? { model: params.launchPreferences.model.trim() }
+              : {}),
+            ...(params.launchPreferences.effort?.trim()
+              ? { effort: params.launchPreferences.effort.trim() }
+              : {}),
+            ...(params.launchPreferences.mode?.trim()
+              ? { mode: params.launchPreferences.mode.trim() }
+              : {})
+          }
+        : undefined
+    const raw = await orcaRpc.call<unknown>('terminal.ensureAgentSession', {
+      kind: 'explicit',
+      worktree,
+      agent: params.agent,
+      providerSession: params.providerSession,
+      ...(params.ompResumeFilePath ? { ompResumeFilePath: params.ompResumeFilePath } : {}),
+      ...(params.agentArgs !== undefined ? { agentArgs: params.agentArgs } : {}),
+      ...(cleanPrefs ? { launchPreferences: cleanPrefs } : {}),
+      presentation: params.presentation ?? 'background'
+    })
     return normalizeTerminalSessionInfo(raw)
   },
   createAgentSession: async (params: {
+    clientOperationId?: string
     worktree?: string
     worktreeId?: string
     cwd?: string
     agent?: string
     agentId?: string
+    prompt?: string
+    promptDelivery?: 'auto-submit' | 'draft'
+    agentArgs?: string | null
+    extraAgentArgs?: string
+    sessionOptions?: Record<string, string>
+    launchPreferences?: { model?: string; effort?: string; mode?: string }
+    startupCwd?: string
+    presentation?: 'background' | 'focused'
+    viewMode?: 'terminal' | 'chat'
   }): Promise<TerminalSessionInfo> => {
-    const worktree =
+    const rawWorktree =
       params.worktree ?? (params.worktreeId ? `id:${params.worktreeId}` : params.cwd ?? '')
-    const agent = params.agent ?? params.agentId ?? 'claude'
+    const worktree = rawWorktree.trim() || '__floating__'
+    const agent = (params.agent ?? params.agentId ?? 'claude').trim() || 'claude'
+    const trimmedPrompt = params.prompt?.trim()
+    const cleanPrefs =
+      params.launchPreferences &&
+      Object.values(params.launchPreferences).some((v) => typeof v === 'string' && v.trim())
+        ? {
+            ...(params.launchPreferences.model?.trim()
+              ? { model: params.launchPreferences.model.trim() }
+              : {}),
+            ...(params.launchPreferences.effort?.trim()
+              ? { effort: params.launchPreferences.effort.trim() }
+              : {}),
+            ...(params.launchPreferences.mode?.trim()
+              ? { mode: params.launchPreferences.mode.trim() }
+              : {})
+          }
+        : undefined
     const raw = await orcaRpc.call<unknown>('terminal.createAgentSession', {
-      clientOperationId: generateAgentOperationId(),
+      clientOperationId: params.clientOperationId ?? generateAgentOperationId(),
       worktree,
-      agent
+      agent,
+      ...(trimmedPrompt ? { prompt: trimmedPrompt } : {}),
+      ...(trimmedPrompt && params.promptDelivery ? { promptDelivery: params.promptDelivery } : {}),
+      ...(params.agentArgs !== undefined ? { agentArgs: params.agentArgs } : {}),
+      ...(params.extraAgentArgs?.trim() ? { extraAgentArgs: params.extraAgentArgs.trim() } : {}),
+      ...(params.sessionOptions && Object.keys(params.sessionOptions).length > 0
+        ? { sessionOptions: params.sessionOptions }
+        : {}),
+      ...(cleanPrefs ? { launchPreferences: cleanPrefs } : {}),
+      ...(params.startupCwd?.trim() ? { startupCwd: params.startupCwd.trim() } : {}),
+      presentation: params.presentation ?? 'background',
+      ...(params.viewMode ? { viewMode: params.viewMode } : {})
     })
     return normalizeTerminalSessionInfo(raw)
   }
 }
 
+export const agentLaunchApi = {
+  launch: async (params: {
+    agent: string
+    worktree: string
+    surface?: 'terminal' | 'chat'
+    operationId?: string
+    prompt?: { text: string; delivery: 'submit' | 'draft' }
+    sessionOptions?: Record<string, string>
+    chatOptions?: Record<string, string>
+    reuseTerminal?: { handle: string }
+    agentArgs?: string | null
+    cwd?: string
+    presentation?: 'focused' | 'background'
+  }): Promise<AgentLaunchResult> => {
+    const worktree = params.worktree.trim() || '__floating__'
+    const supportsSurface = orcaRpc.hasServerCapability('agent.launch.surface.v1')
+    const supportsDraft = orcaRpc.hasServerCapability('agent.launch.draft-prompt.v1')
+    const supportsChatOpts = orcaRpc.hasServerCapability('agent.launch.chat-options.v1')
+    const promptPayload =
+      params.prompt && params.prompt.text.trim()
+        ? {
+            text: params.prompt.text.trim(),
+            delivery:
+              params.prompt.delivery === 'draft' && !supportsDraft
+                ? ('submit' as const)
+                : params.prompt.delivery
+          }
+        : undefined
+    return orcaRpc.call<AgentLaunchResult>('agent.launch', {
+      agent: params.agent,
+      operationId: params.operationId ?? generateAgentOperationId(),
+      target: { kind: 'existing', worktree },
+      ...(promptPayload ? { prompt: promptPayload } : {}),
+      ...(params.sessionOptions && Object.keys(params.sessionOptions).length > 0
+        ? { sessionOptions: params.sessionOptions }
+        : {}),
+      ...(supportsChatOpts && params.chatOptions && Object.keys(params.chatOptions).length > 0
+        ? { chatOptions: params.chatOptions }
+        : {}),
+      ...(params.reuseTerminal ? { reuseTerminal: params.reuseTerminal } : {}),
+      ...(params.agentArgs !== undefined ? { agentArgs: params.agentArgs } : {}),
+      ...(params.cwd?.trim() ? { cwd: params.cwd.trim() } : {}),
+      presentation: params.presentation ?? 'background',
+      ...(params.surface && supportsSurface ? { surface: params.surface } : {})
+    })
+  },
+  launchReplay: (operationId: string) =>
+    orcaRpc.call<AgentLaunchResult>('agent.launchReplay', { operationId }),
+  listOpenAgents: () => orcaRpc.call<unknown>('agent.list', {}),
+  installedAgents: (params?: { worktreeId?: string; repoId?: string }) =>
+    orcaRpc.call<{
+      agents?: string[]
+      settings?: { disabledTuiAgents?: string[]; defaultTuiAgent?: string }
+    }>('preflight.installedAgents', params ?? {}),
+  detectAgents: (params?: { worktreeId?: string; repoId?: string }) =>
+    orcaRpc.call<string[]>('preflight.detectAgents', params ?? {}),
+  refreshAgents: (params?: { worktreeId?: string; repoId?: string; userInitiated?: boolean }) =>
+    orcaRpc.call<unknown>('preflight.refreshAgents', { userInitiated: true, ...(params ?? {}) }),
+  getAgentLaunchSettings: () =>
+    orcaRpc.call<{ settings?: Record<string, unknown> }>('settings.getAgentLaunch', undefined),
+  listSessionTabs: (worktree?: string) =>
+    orcaRpc.call<unknown>(worktree ? 'session.tabs.list' : 'session.tabs.listAll', worktree ? { worktree } : {}),
+  subscribeSessionTabs: (
+    handlers: RpcSubscriptionHandlers<unknown>,
+    worktree?: string
+  ): RpcSubscriptionHandle =>
+    orcaRpc.subscribe('session.tabs.subscribe', worktree ? { worktree } : {}, handlers)
+}
+
 // ---------------------------------------------------------------------------
-// Structured AI Agent Sessions + AI Vault
+// Structured AI Agent Sessions + Attachments + AI Vault
 // ---------------------------------------------------------------------------
 
+export interface SendMessageBlock {
+  type: 'text'
+  text: string
+}
+
+export interface SendImageRefBlock {
+  type: 'image-ref'
+  path?: string
+  url?: string
+  alt?: string
+}
+
+export type AgentSendBlock = SendMessageBlock | SendImageRefBlock
+
+export interface AgentSendSkillRef {
+  name: string
+  path: string
+}
+
 export const agentApi = {
-  listRegisteredAgents: () => orcaRpc.call<unknown>('agentSession.agents', {}),
-  modelCatalog: (agent: string, sessionId?: string, worktree?: string) =>
+  listRegisteredAgents: async (): Promise<RegisteredStructuredAgent[]> => {
+    const raw = await orcaRpc.call<unknown>('agentSession.agents', {})
+    if (Array.isArray(raw)) return raw as RegisteredStructuredAgent[]
+    if (
+      typeof raw === 'object' &&
+      raw !== null &&
+      Array.isArray((raw as { agents?: unknown[] }).agents)
+    ) {
+      return (raw as { agents: RegisteredStructuredAgent[] }).agents
+    }
+    return []
+  },
+
+  createSupport: (params: {
+    worktree: string
+    agent: string
+    resumeFrom?: { providerSessionId: string; closingPaneKeys?: string[] }
+  }) => {
+    const supportsResumeAdmission = orcaRpc.hasServerCapability(
+      'agent-session.structured.resume-writer-admission.v1'
+    )
+    return orcaRpc.call<{
+      supported: boolean
+      reason?: string
+      seedOptions?: Record<string, string>
+    }>('agentSession.createSupport', {
+      worktree: params.worktree,
+      agent: params.agent,
+      ...(params.resumeFrom && supportsResumeAdmission ? { resumeFrom: params.resumeFrom } : {})
+    })
+  },
+
+  options: (sessionId: string) =>
+    orcaRpc.call<AgentSessionOptionsResult>('agentSession.options', { sessionId }),
+
+  modelCatalog: (
+    agent: string,
+    sessionId?: string,
+    worktree?: string,
+    extra?: { waitForListing?: boolean; savedOnly?: boolean; relist?: true; selectedModel?: string }
+  ) =>
     orcaRpc.call<unknown>('agentSession.modelCatalog', {
       agent,
       ...(sessionId ? { sessionId } : {}),
-      ...(worktree ? { worktree } : {})
+      ...(worktree ? { worktree } : {}),
+      ...(extra?.waitForListing !== undefined ? { waitForListing: extra.waitForListing } : {}),
+      ...(extra?.savedOnly !== undefined &&
+      orcaRpc.hasServerCapability('agent-session.model-catalog.saved-only.v1')
+        ? { savedOnly: extra.savedOnly }
+        : {}),
+      ...(extra?.relist === true &&
+      orcaRpc.hasServerCapability('agent-session.model-catalog.relist.v1')
+        ? { relist: true }
+        : {}),
+      ...(extra?.selectedModel &&
+      orcaRpc.hasServerCapability('agent-session.model-catalog.model-efforts.v1')
+        ? { selectedModel: extra.selectedModel }
+        : {})
     }),
+
   create: async (params: {
     worktree?: string
     cwd?: string
     agent?: string
     agentId?: string
-    firstMessage?: unknown
     prompt?: string
+    blocks?: AgentSendBlock[]
+    skills?: AgentSendSkillRef[]
+    firstMessage?: {
+      clientMessageId: string
+      body: {
+        kind: 'message'
+        role: 'user'
+        blocks: AgentSendBlock[]
+        skills?: AgentSendSkillRef[]
+      }
+      selection?: Record<string, unknown>
+    }
+    resumeFrom?: { providerSessionId: string; cliSource?: { workspaceId: string; paneKey: string } }
+    forkFrom?: { sessionId: string; throughItemId: string }
     options?: Record<string, string>
-  }): Promise<AgentSessionSummary> => {
+    optionsMode?: 'replace-model-selection'
+    userConversationName?: string
+  }): Promise<AgentSessionSummary & { attach?: AgentSessionAttachResult }> => {
     const sessionId = generateUuid()
-    const worktree = params.worktree ?? params.cwd ?? ''
-    const agent = params.agent ?? params.agentId ?? 'claude'
-    const firstMessage =
-      params.firstMessage ??
-      (params.prompt
-        ? { kind: 'message', role: 'user', blocks: [{ type: 'text', text: params.prompt }] }
-        : undefined)
-    const body = {
+    const worktree = (params.worktree ?? params.cwd ?? '').trim()
+    const agent = (params.agent ?? params.agentId ?? 'claude').trim() || 'claude'
+
+    let firstMessage = params.firstMessage
+    if (!firstMessage && (params.blocks?.length || params.prompt?.trim())) {
+      const blocks: AgentSendBlock[] =
+        params.blocks && params.blocks.length > 0
+          ? params.blocks
+          : [{ type: 'text', text: params.prompt!.trim() }]
+      firstMessage = {
+        clientMessageId: generateUuid(),
+        body: {
+          kind: 'message',
+          role: 'user',
+          blocks,
+          ...(params.skills && params.skills.length > 0 ? { skills: params.skills } : {})
+        }
+      }
+    }
+
+    const cleanOptions =
+      !params.forkFrom && params.options && Object.keys(params.options).length > 0
+        ? params.options
+        : undefined
+
+    const fields: Record<string, unknown> = {
       worktree,
       agent,
+      ...(params.resumeFrom ? { resumeFrom: params.resumeFrom } : {}),
+      ...(params.forkFrom ? { forkFrom: params.forkFrom } : {}),
       ...(firstMessage ? { firstMessage } : {}),
-      ...(params.options ? { options: params.options } : {})
+      ...(cleanOptions ? { options: cleanOptions } : {}),
+      ...(params.optionsMode && !params.forkFrom ? { optionsMode: params.optionsMode } : {}),
+      ...(params.userConversationName?.trim()
+        ? { userConversationName: params.userConversationName.trim() }
+        : {})
     }
-    const envelope = await createMutationEnvelope(sessionId, body, null)
-    return orcaRpc.call<AgentSessionSummary>('agentSession.create', {
-      envelope,
-      ...body
-    })
+
+    const envelope = await createMutationEnvelope('agentSession.create', sessionId, fields, null)
+    const raw = await orcaRpc.call<AgentSessionMutationResult<AgentSessionAttachResult>>(
+      'agentSession.create',
+      {
+        envelope,
+        ...fields
+      }
+    )
+    const unwrapped = unwrapAgentSessionMutation<AgentSessionAttachResult>(raw)
+    const resolvedId = unwrapped.value?.sessionId || sessionId
+    const resolvedFence = unwrapped.value?.fence ?? unwrapped.fence ?? 1
+    return {
+      id: resolvedId,
+      sessionId: resolvedId,
+      fence: resolvedFence,
+      page: unwrapped.value?.page,
+      attach: unwrapped.value,
+      agentId: agent,
+      title: params.userConversationName?.trim() || `${agent} · chat`
+    }
   },
+
   ensure: (params: { worktree?: string; cwd?: string; agent?: string; sessionId?: string }) =>
     orcaRpc.call<AgentSessionSummary>('agentSession.ensure', params),
+
+  reveal: (sessionId: string) =>
+    orcaRpc.call<unknown>('agentSession.reveal', { sessionId, navigation: 'caller' }),
+
   history: (
     sessionId: string,
     direction: 'tail' | 'before' | 'after' = 'tail',
-    cursor?: string,
-    limit?: number
+    cursor?: AgentJournalCursor,
+    limit?: number,
+    fromSequence?: number
   ) =>
-    orcaRpc.call<unknown>('agentSession.history', {
+    orcaRpc.call<{
+      ok: boolean
+      reset?: string
+      page: AgentSessionHistoryPage
+      fence?: number
+      providerSession?: Record<string, unknown>
+    }>('agentSession.history', {
       sessionId,
       direction,
       ...(cursor ? { cursor } : {}),
-      ...(limit !== undefined ? { limit } : {})
+      ...(limit !== undefined ? { limit } : {}),
+      ...(fromSequence !== undefined ? { fromSequence } : {})
     }),
+
+  item: (sessionId: string, itemId: string) =>
+    orcaRpc.call<{ item: Record<string, unknown> | null }>('agentSession.item', {
+      sessionId,
+      itemId
+    }),
+
   send: async (params: {
     sessionId: string
-    text: string
+    text?: string
+    blocks?: AgentSendBlock[]
+    skills?: AgentSendSkillRef[]
+    delivery?: 'queue-if-active'
     options?: Record<string, string>
     selection?: Record<string, unknown>
-    expectedRuntimeFence?: string | null
+    expectedRuntimeFence?: number | null
   }) => {
+    const blocks: AgentSendBlock[] =
+      params.blocks && params.blocks.length > 0
+        ? params.blocks
+        : [{ type: 'text', text: params.text ?? '' }]
     const body = {
-      kind: 'message',
-      role: 'user',
-      blocks: [{ type: 'text', text: params.text }]
+      kind: 'message' as const,
+      role: 'user' as const,
+      blocks,
+      ...(params.skills && params.skills.length > 0 ? { skills: params.skills } : {})
     }
-    const payload = {
+    const cleanOptions =
+      !params.selection && params.options && Object.keys(params.options).length > 0
+        ? params.options
+        : undefined
+    const fields: Record<string, unknown> = {
       body,
-      ...(params.options ? { options: params.options } : {}),
+      ...(params.delivery ? { delivery: params.delivery } : {}),
+      ...(cleanOptions ? { options: cleanOptions } : {}),
       ...(params.selection ? { selection: params.selection } : {})
     }
     const envelope = await createMutationEnvelope(
+      'agentSession.send',
       params.sessionId,
-      payload,
-      params.expectedRuntimeFence ?? null
+      fields,
+      params.expectedRuntimeFence ?? 1
     )
-    return orcaRpc.call<unknown>('agentSession.send', {
-      envelope,
-      ...payload
-    })
+    const raw = await orcaRpc.call<AgentSessionMutationResult<Record<string, unknown>>>(
+      'agentSession.send',
+      { envelope, ...fields }
+    )
+    return unwrapAgentSessionMutation<Record<string, unknown>>(raw)
   },
-  cancel: async (sessionId: string, expectedRuntimeFence: string | null = null) => {
-    const envelope = await createMutationEnvelope(sessionId, { op: 'cancel' }, expectedRuntimeFence)
-    return orcaRpc.call<void>('agentSession.cancel', { envelope })
+
+  cancel: async (
+    sessionId: string,
+    expectedRuntimeFence: number | null = 1,
+    opts?: {
+      turnId?: string
+      scope?: 'background-tasks'
+      taskId?: string
+      prompt?: { itemId: string; expectedRevision: number }
+    }
+  ) => {
+    const fields: Record<string, unknown> = {
+      ...(opts?.turnId ? { turnId: opts.turnId } : {}),
+      ...(opts?.scope ? { scope: opts.scope } : {}),
+      ...(opts?.taskId ? { taskId: opts.taskId } : {}),
+      ...(opts?.prompt ? { prompt: opts.prompt } : {})
+    }
+    const envelope = await createMutationEnvelope(
+      'agentSession.cancel',
+      sessionId,
+      fields,
+      expectedRuntimeFence
+    )
+    const raw = await orcaRpc.call<AgentSessionMutationResult<Record<string, unknown>>>(
+      'agentSession.cancel',
+      { envelope, ...fields }
+    )
+    return unwrapAgentSessionMutation<Record<string, unknown>>(raw)
   },
+
   close: (sessionId: string) => orcaRpc.call<void>('agentSession.close', { sessionId }),
   delete: (sessionId: string) => orcaRpc.call<void>('agentSession.delete', { sessionId }),
   rename: (sessionId: string, name: string) =>
-    orcaRpc.call<void>('agentSession.rename', { sessionId, name }),
+    orcaRpc.call<{ name: string | null; applied: boolean }>('agentSession.rename', {
+      sessionId,
+      name
+    }),
+  regenerateName: (sessionId: string) =>
+    orcaRpc.call<{ accepted: boolean }>('agentSession.regenerateName', { sessionId }),
+
   setOption: async (
     sessionId: string,
     key: string,
     value: unknown,
-    expectedRuntimeFence: string | null = null
+    expectedRuntimeFence: number | null = 1
   ) => {
     const strVal = String(value)
+    const fields = { key, value: strVal }
     const envelope = await createMutationEnvelope(
+      'agentSession.setOption',
       sessionId,
-      { key, value: strVal },
+      fields,
       expectedRuntimeFence
     )
-    return orcaRpc.call<void>('agentSession.setOption', { envelope, key, value: strVal })
+    const raw = await orcaRpc.call<AgentSessionMutationResult<Record<string, unknown>>>(
+      'agentSession.setOption',
+      { envelope, ...fields }
+    )
+    return unwrapAgentSessionMutation<Record<string, unknown>>(raw)
   },
-  commands: (sessionId: string) => orcaRpc.call<unknown>('agentSession.commands', { sessionId }),
+
+  commands: (sessionId: string) =>
+    orcaRpc.call<{
+      commands?: Array<{
+        name: string
+        kind?: 'command' | 'skill'
+        description?: string
+        argumentHint?: string
+        builtin?: true
+        path?: string
+      }>
+      commandsPending?: boolean
+    }>('agentSession.commands', { sessionId }),
+
+  conversationCommand: async (params: {
+    sessionId: string
+    command: 'clear' | 'compact'
+    instructions?: string
+    delivery?: 'queue-if-active'
+    expectedRuntimeFence?: number | null
+  }) => {
+    const fields: Record<string, unknown> =
+      params.command === 'clear'
+        ? { command: 'clear' }
+        : {
+            command: 'compact',
+            ...(params.instructions?.trim() ? { instructions: params.instructions.trim() } : {}),
+            ...(params.delivery ? { delivery: params.delivery } : {})
+          }
+    const envelope = await createMutationEnvelope(
+      'agentSession.conversationCommand',
+      params.sessionId,
+      fields,
+      params.expectedRuntimeFence ?? 1
+    )
+    const raw = await orcaRpc.call<AgentSessionMutationResult<Record<string, unknown>>>(
+      'agentSession.conversationCommand',
+      { envelope, ...fields }
+    )
+    return unwrapAgentSessionMutation<Record<string, unknown>>(raw)
+  },
+
   respondToApproval: async (params: {
     sessionId: string
     itemId: string
     expectedRevision: number
     optionId: string
     feedback?: string
-    expectedRuntimeFence?: string | null
+    expectedRuntimeFence?: number | null
   }) => {
-    const payload = {
+    const fields: Record<string, unknown> = {
       itemId: params.itemId,
       expectedRevision: params.expectedRevision,
       optionId: params.optionId,
-      ...(params.feedback !== undefined ? { feedback: params.feedback } : {})
+      ...(params.feedback !== undefined && params.feedback.length > 0
+        ? { feedback: params.feedback }
+        : {})
     }
+    // CRITICAL: host computes fingerprint with method 'agentSession.respondTo:approval'
     const envelope = await createMutationEnvelope(
+      'agentSession.respondTo:approval',
       params.sessionId,
-      payload,
-      params.expectedRuntimeFence ?? null
+      fields,
+      params.expectedRuntimeFence ?? 1
     )
-    return orcaRpc.call<void>('agentSession.respondToApproval', { envelope, ...payload })
+    const raw = await orcaRpc.call<AgentSessionMutationResult<Record<string, unknown>>>(
+      'agentSession.respondToApproval',
+      { envelope, ...fields }
+    )
+    return unwrapAgentSessionMutation<Record<string, unknown>>(raw)
   },
+
   respondToQuestion: async (params: {
     sessionId: string
     itemId: string
     expectedRevision: number
     optionId?: string
-    answers?: Record<string, unknown> | string | string[]
-    expectedRuntimeFence?: string | null
+    answers?: AgentSessionQuestionAnswer[]
+    expectedRuntimeFence?: number | null
   }) => {
-    const payload = {
+    // Host enforces XOR between optionId and answers
+    const useAnswers = Array.isArray(params.answers) && params.answers.length > 0
+    const fields: Record<string, unknown> = {
       itemId: params.itemId,
       expectedRevision: params.expectedRevision,
-      ...(params.optionId !== undefined ? { optionId: params.optionId } : {}),
-      ...(params.answers !== undefined ? { answers: params.answers } : {})
+      ...(useAnswers
+        ? { answers: params.answers }
+        : params.optionId !== undefined
+          ? { optionId: params.optionId }
+          : {})
+    }
+    // CRITICAL: host computes fingerprint with method 'agentSession.respondTo:question'
+    const envelope = await createMutationEnvelope(
+      'agentSession.respondTo:question',
+      params.sessionId,
+      fields,
+      params.expectedRuntimeFence ?? 1
+    )
+    const raw = await orcaRpc.call<AgentSessionMutationResult<Record<string, unknown>>>(
+      'agentSession.respondToQuestion',
+      { envelope, ...fields }
+    )
+    return unwrapAgentSessionMutation<Record<string, unknown>>(raw)
+  },
+
+  skipAsyncQuestions: (sessionId: string, itemId: string) =>
+    orcaRpc.call<{ ok?: boolean }>('agentSession.skipAsyncQuestions', { sessionId, itemId }),
+
+  rewindCheckpoint: (sessionId: string, itemId: string) =>
+    orcaRpc.call<{ canRestoreFiles: boolean; reason?: string }>('agentSession.rewindCheckpoint', {
+      sessionId,
+      itemId
+    }),
+
+  rewind: async (params: {
+    sessionId: string
+    itemId: string
+    expectedEpoch: string
+    restoreFiles?: boolean
+    expectedRuntimeFence?: number | null
+  }) => {
+    const supportsRestoreFiles = orcaRpc.hasServerCapability('agent-session.rewind-files.v1')
+    const fields: Record<string, unknown> = {
+      itemId: params.itemId,
+      expectedEpoch: params.expectedEpoch,
+      ...(params.restoreFiles !== undefined && supportsRestoreFiles
+        ? { restoreFiles: params.restoreFiles }
+        : {})
     }
     const envelope = await createMutationEnvelope(
+      'agentSession.rewind',
       params.sessionId,
-      payload,
-      params.expectedRuntimeFence ?? null
+      fields,
+      params.expectedRuntimeFence ?? 1
     )
-    return orcaRpc.call<void>('agentSession.respondToQuestion', { envelope, ...payload })
+    const raw = await orcaRpc.call<AgentSessionMutationResult<Record<string, unknown>>>(
+      'agentSession.rewind',
+      { envelope, ...fields }
+    )
+    return unwrapAgentSessionMutation<Record<string, unknown>>(raw)
   },
-  rewind: (sessionId: string, checkpointId: string) =>
-    orcaRpc.call<void>('agentSession.rewind', { sessionId, checkpointId }),
+
+  threadGoal: async (params: {
+    sessionId: string
+    change:
+      | { kind: 'set'; objective: string }
+      | { kind: 'status'; status: 'active' | 'paused' }
+      | { kind: 'clear' }
+    expectedRuntimeFence?: number | null
+  }) => {
+    const fields = { change: params.change }
+    const envelope = await createMutationEnvelope(
+      'agentSession.threadGoal',
+      params.sessionId,
+      fields,
+      params.expectedRuntimeFence ?? 1
+    )
+    const raw = await orcaRpc.call<AgentSessionMutationResult<Record<string, unknown>>>(
+      'agentSession.threadGoal',
+      { envelope, ...fields }
+    )
+    return unwrapAgentSessionMutation<Record<string, unknown>>(raw)
+  },
+
+  switchProvider: async (params: {
+    sessionId: string
+    agent: string
+    options?: Record<string, string>
+    permissionMode?: string
+    expectedRuntimeFence?: number | null
+  }) => {
+    const cleanOptions =
+      params.options && Object.keys(params.options).length > 0 ? params.options : undefined
+    const fields: Record<string, unknown> = {
+      agent: params.agent,
+      ...(cleanOptions ? { options: cleanOptions } : {}),
+      ...(params.permissionMode ? { permissionMode: params.permissionMode } : {})
+    }
+    const envelope = await createMutationEnvelope(
+      'agentSession.switchProvider',
+      params.sessionId,
+      fields,
+      params.expectedRuntimeFence ?? 1
+    )
+    const raw = await orcaRpc.call<AgentSessionMutationResult<Record<string, unknown>>>(
+      'agentSession.switchProvider',
+      { envelope, ...fields }
+    )
+    return unwrapAgentSessionMutation<Record<string, unknown>>(raw)
+  },
+
+  // Queued message controls
+  queuedMessageSend: async (
+    sessionId: string,
+    messageId: string,
+    expectedRuntimeFence: number | null = 1
+  ) => {
+    const fields = { messageId }
+    const envelope = await createMutationEnvelope(
+      'agentSession.queuedMessageSend',
+      sessionId,
+      fields,
+      expectedRuntimeFence
+    )
+    const raw = await orcaRpc.call<AgentSessionMutationResult<Record<string, unknown>>>(
+      'agentSession.queuedMessageSend',
+      { envelope, ...fields }
+    )
+    return unwrapAgentSessionMutation<Record<string, unknown>>(raw)
+  },
+
+  queuedMessageDelete: async (
+    sessionId: string,
+    messageId: string,
+    expectedRuntimeFence: number | null = 1
+  ) => {
+    const fields = { messageId }
+    const envelope = await createMutationEnvelope(
+      'agentSession.queuedMessageDelete',
+      sessionId,
+      fields,
+      expectedRuntimeFence
+    )
+    const raw = await orcaRpc.call<AgentSessionMutationResult<Record<string, unknown>>>(
+      'agentSession.queuedMessageDelete',
+      { envelope, ...fields }
+    )
+    return unwrapAgentSessionMutation<Record<string, unknown>>(raw)
+  },
+
+  queuedMessageUpdate: async (params: {
+    sessionId: string
+    messageId: string
+    expectedBodyFingerprint: string
+    text: string
+    images?: SendImageRefBlock[]
+    skills?: AgentSendSkillRef[]
+    expectedRuntimeFence?: number | null
+  }) => {
+    const fields: Record<string, unknown> = {
+      messageId: params.messageId,
+      expectedBodyFingerprint: params.expectedBodyFingerprint,
+      text: params.text,
+      ...(params.images ? { images: params.images } : {}),
+      ...(params.skills ? { skills: params.skills } : {})
+    }
+    const envelope = await createMutationEnvelope(
+      'agentSession.queuedMessageUpdate',
+      params.sessionId,
+      fields,
+      params.expectedRuntimeFence ?? 1
+    )
+    const raw = await orcaRpc.call<AgentSessionMutationResult<Record<string, unknown>>>(
+      'agentSession.queuedMessageUpdate',
+      { envelope, ...fields }
+    )
+    return unwrapAgentSessionMutation<Record<string, unknown>>(raw)
+  },
+
+  queuedMessageEditHold: (params: {
+    sessionId: string
+    messageId: string
+    editId: string
+    action: 'acquire' | 'renew' | 'release'
+    expectedBodyFingerprint?: string
+  }) => orcaRpc.call<Record<string, unknown>>('agentSession.queuedMessageEditHold', params),
+
+  queuedMessageMove: async (params: {
+    sessionId: string
+    messageId: string
+    beforeMessageId?: string | null
+    afterMessageId?: string
+    expectedRuntimeFence?: number | null
+  }) => {
+    const fields: Record<string, unknown> =
+      params.afterMessageId !== undefined
+        ? { messageId: params.messageId, afterMessageId: params.afterMessageId }
+        : { messageId: params.messageId, beforeMessageId: params.beforeMessageId ?? null }
+    const envelope = await createMutationEnvelope(
+      'agentSession.queuedMessageMove',
+      params.sessionId,
+      fields,
+      params.expectedRuntimeFence ?? 1
+    )
+    const raw = await orcaRpc.call<AgentSessionMutationResult<Record<string, unknown>>>(
+      'agentSession.queuedMessageMove',
+      { envelope, ...fields }
+    )
+    return unwrapAgentSessionMutation<Record<string, unknown>>(raw)
+  },
+
+  queuedMessagesResume: async (sessionId: string, expectedRuntimeFence: number | null = 1) => {
+    const fields = {}
+    const envelope = await createMutationEnvelope(
+      'agentSession.queuedMessagesResume',
+      sessionId,
+      fields,
+      expectedRuntimeFence
+    )
+    const raw = await orcaRpc.call<AgentSessionMutationResult<Record<string, unknown>>>(
+      'agentSession.queuedMessagesResume',
+      { envelope }
+    )
+    return unwrapAgentSessionMutation<Record<string, unknown>>(raw)
+  },
+
+  queuedMessagesSendAll: async (
+    sessionId: string,
+    batch: { revision: string; messageIds: string[] },
+    expectedRuntimeFence: number | null = 1
+  ) => {
+    const fields = { batch }
+    const envelope = await createMutationEnvelope(
+      'agentSession.queuedMessagesSendAll',
+      sessionId,
+      fields,
+      expectedRuntimeFence
+    )
+    const raw = await orcaRpc.call<AgentSessionMutationResult<Record<string, unknown>>>(
+      'agentSession.queuedMessagesSendAll',
+      { envelope, ...fields }
+    )
+    return unwrapAgentSessionMutation<Record<string, unknown>>(raw)
+  },
+
+  accountUsage: (sessionId: string) =>
+    orcaRpc.call<Record<string, unknown>>('agentSession.accountUsage', { sessionId }),
+
+  mcp: (
+    sessionId: string,
+    operation:
+      | { action: 'status' }
+      | { action: 'signIn'; server: string }
+      | { action: 'finishSignIn'; server: string; callbackUrl: string }
+      | { action: 'reconnect'; server: string }
+      | { action: 'toggle'; server: string; enabled: boolean }
+  ) =>
+    orcaRpc.call<{
+      status: string
+      servers?: AgentSessionMcpServer[]
+      signIn?: { server: string; url: string; finish: 'callback' | 'external' }
+      message?: string | null
+    }>('agentSession.mcp', { sessionId, operation }),
+
+  uploadAttachment: async (
+    sessionId: string,
+    file: { name: string; bytes: Uint8Array }
+  ): Promise<{ path: string; name: string }> => {
+    const start = await orcaRpc.call<{ uploadId: string }>('agentSessionAttachment.uploadStart', {
+      sessionId,
+      name: file.name,
+      byteLength: file.bytes.byteLength
+    })
+    const chunkSize = 48 * 1024
+    let offset = 0
+    try {
+      while (offset < file.bytes.byteLength) {
+        const slice = file.bytes.subarray(offset, Math.min(file.bytes.byteLength, offset + chunkSize))
+        let bin = ''
+        for (let i = 0; i < slice.length; i++) {
+          bin += String.fromCharCode(slice[i]!)
+        }
+        const contentBase64 = btoa(bin)
+        await orcaRpc.call<void>('agentSessionAttachment.uploadAppend', {
+          uploadId: start.uploadId,
+          offset,
+          contentBase64
+        })
+        offset += slice.length
+      }
+      const committed = await orcaRpc.call<{ path: string }>('agentSessionAttachment.uploadCommit', {
+        uploadId: start.uploadId
+      })
+      return { path: committed.path, name: file.name }
+    } catch (err) {
+      await orcaRpc
+        .call<void>('agentSessionAttachment.uploadAbort', { uploadId: start.uploadId })
+        .catch(() => {})
+      throw err
+    }
+  },
+
   subscribe: (
     sessionId: string,
-    handlers: RpcSubscriptionHandlers<unknown>
-  ): RpcSubscriptionHandle => orcaRpc.subscribe('agentSession.subscribe', { sessionId }, handlers),
+    handlers: RpcSubscriptionHandlers<unknown>,
+    opts?: { cursor?: AgentJournalCursor; promptSuggestions?: boolean }
+  ): RpcSubscriptionHandle => {
+    const capabilities: Record<string, unknown> = {}
+    if (
+      opts?.promptSuggestions !== false &&
+      orcaRpc.hasServerCapability('agent-session.prompt-suggestions.v1')
+    ) {
+      capabilities.promptSuggestions = 1
+    }
+    return orcaRpc.subscribe(
+      'agentSession.subscribe',
+      {
+        sessionId,
+        ...(opts?.cursor ? { cursor: opts.cursor } : {}),
+        ...(Object.keys(capabilities).length > 0 ? { capabilities } : {})
+      },
+      handlers
+    )
+  },
+
   subscribeStatus: (handlers: RpcSubscriptionHandlers<unknown>): RpcSubscriptionHandle =>
     orcaRpc.subscribe('agentSession.subscribeStatus', {}, handlers),
-  unsubscribe: (sessionId: string) =>
-    orcaRpc.call<void>('agentSession.unsubscribe', { sessionId }),
+
+  unsubscribe: (sessionId: string, subscriptionId?: string) =>
+    orcaRpc.call<void>('agentSession.unsubscribe', {
+      sessionId,
+      ...(subscriptionId ? { subscriptionId } : {})
+    }),
 
   // AI Vault history
   listVaultSessions: (scopePaths?: string[], limit?: number) =>
@@ -717,6 +1637,8 @@ export const agentApi = {
       query,
       ...(scopePaths && scopePaths.length > 0 ? { scopePaths } : {})
     }),
+  prepareSessionResume: (params: Record<string, unknown>) =>
+    orcaRpc.call<Record<string, unknown>>('aiVault.prepareSessionResume', params),
   deleteVaultSession: (sessionId: string) =>
     orcaRpc.call<void>('aiVault.deleteSession', { sessionId })
 }

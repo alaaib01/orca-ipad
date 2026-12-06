@@ -416,3 +416,32 @@ export const useWorkspaceStore = create<WorkspaceStoreState>((set, get) => ({
     })
   }
 }))
+
+/**
+ * Formats a worktree / folder-workspace selector for `orca-new` RPCs (`terminal.createAgentSession`,
+ * `agent.launch`, `agentSession.create`, `terminal.create`, etc.).
+ *
+ * Folder workspaces require `id:folder:<rawId>` (or `folder:<rawId>`), whereas git worktrees
+ * use `id:<worktreeId>`. Falls back to `cwd` or `'__floating__'` when requested.
+ */
+export function resolveWorktreeSelector(opts: {
+  worktreeId?: string | null
+  cwd?: string | null
+  fallbackToFloating?: boolean
+}): string | undefined {
+  const rawId = opts.worktreeId?.trim()
+  if (rawId) {
+    if (rawId === '__floating__' || rawId.startsWith('id:') || rawId.startsWith('folder:')) {
+      return rawId
+    }
+    const { worktrees, folderWorkspaces } = useWorkspaceStore.getState()
+    const wt = worktrees.find((w) => w.id === rawId)
+    const isFolder =
+      wt?.workspaceKind === 'folder-workspace' ||
+      folderWorkspaces.some((fw) => fw.id === rawId)
+    return isFolder ? `id:folder:${rawId}` : `id:${rawId}`
+  }
+  const cwd = opts.cwd?.trim()
+  if (cwd) return cwd
+  return opts.fallbackToFloating ? '__floating__' : undefined
+}

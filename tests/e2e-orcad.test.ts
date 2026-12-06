@@ -21,6 +21,7 @@ import {
 } from '../src/protocol/terminal-stream'
 import {
   agentApi,
+  agentLaunchApi,
   filesApi,
   forkApi,
   gitApi,
@@ -237,16 +238,11 @@ describe.skipIf(!HAS_ORCAD)('live orcad E2E (E2EE v2 + RPC v3 + Binary Terminal 
     expect(capturedOutput).toContain(marker)
     expect(sawBinaryFrame || capturedOutput.includes(marker)).toBe(true)
 
-    // 4. Resize the terminal for mobile-fit
-    await terminalApi.resizeForClient({
-      terminal: terminalHandle!,
-      mode: 'mobile-fit',
-      cols: 120,
-      rows: 36,
-      clientId: 'ipad-e2e-client'
-    })
+    // 4. Resize viewport using canonical terminal.updateViewport and cleanly unsubscribe via requestId
+    await terminalApi.updateViewport(terminalHandle!, 120, 36, 'ipad-e2e-client', true)
 
     sub.unsubscribe()
+    await terminalApi.unsubscribe(sub.id).catch(() => {})
     offAnyBinary()
 
     // 5. Disconnect and reconnect — remote PTY MUST survive on orcad!
@@ -270,10 +266,46 @@ describe.skipIf(!HAS_ORCAD)('live orcad E2E (E2EE v2 + RPC v3 + Binary Terminal 
     expect(settings).toBeDefined()
 
     const agents = await agentApi.listRegisteredAgents()
-    expect(agents).toBeDefined()
+    expect(Array.isArray(agents)).toBe(true)
+    expect(agents.length).toBeGreaterThan(0)
+
+    const installed = await agentLaunchApi.installedAgents()
+    expect(installed).toBeDefined()
+    expect(Array.isArray(installed.agents)).toBe(true)
+
+    const launchSettings = await agentLaunchApi.getAgentLaunchSettings()
+    expect(launchSettings).toBeDefined()
 
     const projects = await forkApi.plans.listProjects()
     expect(projects).toBeDefined()
+
+    // Verify structured Agent Chat create -> options -> history -> setOption -> rename -> close against live orcad
+    const support = await agentApi.createSupport({
+      worktree: workspaceSelector,
+      agent: 'claude'
+    })
+    if (support.supported) {
+      const created = await agentApi.create({
+        worktree: workspaceSelector,
+        agent: 'claude',
+        userConversationName: 'E2E Chat Test'
+      })
+      expect(created.id).toBeTruthy()
+      expect(typeof created.fence).toBe('number')
+
+      const opts = await agentApi.options(created.id)
+      expect(opts).toBeDefined()
+
+      const hist = await agentApi.history(created.id, 'tail', undefined, 20)
+      expect(hist.ok).toBe(true)
+      expect(hist.page.sessionId).toBe(created.id)
+
+      const renamed = await agentApi.rename(created.id, 'E2E Renamed Chat')
+      expect(renamed.applied).toBe(true)
+
+      await agentApi.setOption(created.id, 'interactionMode', 'plan', created.fence ?? 1)
+      await agentApi.close(created.id)
+    }
 
     // Register orca-new (a real git repo) to verify git.status and git.history normalization
     const statusOrErr = await gitApi.status(workspaceSelector).catch(() => null)
@@ -284,7 +316,7 @@ describe.skipIf(!HAS_ORCAD)('live orcad E2E (E2EE v2 + RPC v3 + Binary Terminal 
       const commits = await gitApi.history(workspaceSelector, 5)
       expect(Array.isArray(commits)).toBe(true)
     }
-  })
+  }, 25_000)
 })
 
 async function waitForCondition(

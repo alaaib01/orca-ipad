@@ -219,8 +219,9 @@ const HEARTBEAT_INTERVAL_MS = 15_000
 const HEARTBEAT_TIMEOUT_MS = 6_000
 const RECONNECT_DELAYS_MS = [500, 1000, 2000, 4000, 8000, 15_000]
 
-/** Client capabilities advertised during E2EE v2 auth to enable structured agent sessions and full workbench features. */
+/** Client capabilities advertised during E2EE v2 auth to enable structured agent sessions, agent.launch, and full workbench features. */
 export const IPAD_CLIENT_CAPABILITIES = [
+  // Core structured Agent Chat
   'agent-session.structured.v1',
   'agent-session.structured.claude.v1',
   'agent-session.structured.registered-agents.v1',
@@ -228,15 +229,52 @@ export const IPAD_CLIENT_CAPABILITIES = [
   'agent-session.structured.client-launch-mode.v1',
   'agent-session.session-boundary.v1',
   'agent-session.commands-on-request.v1',
-  'agent-session.create-message.v1',
+  'agentSession.create.message.v1',
   'agent-session.pending-send-result.v1',
   'agent-session.accepted-send.v1',
   'agent-session.optional-model.v1',
   'agent-session.coherent-model-catalog.v1',
-  'agent-session.model-catalog-progress.v1',
-  'agent-session.current-requests.v1',
+  'agent-session.model-catalog.progress.v1',
+  'agent-session.model-catalog.saved-only.v1',
+  'agent-session.model-catalog.relist.v1',
+  'agent-session.model-catalog.model-efforts.v1',
   'agent-session.snapshot-catch-up.v1',
   'agent-session.turn-item.v1',
+  // Queued messages, prompt answers, rewind, MCP, naming, goals, usage, attachments, resume
+  'agent-session.queued-messages.v2',
+  'agent-session.queue-batch.v1',
+  'agent-session.queued-message-edit.v1',
+  'agent-session.queued-message-reorder.v1',
+  'agent-session.queued-commands.v1',
+  'agent-session.question-answers.v1',
+  'agent-session.skip-async-questions.v1',
+  'agent-session.item-detail.v1',
+  'agent-session.rewind.v1',
+  'agent-session.rewind-files.v1',
+  'agent-session.rewind.phone.v1',
+  'agent-session.mcp.v1',
+  'agent-session.structured.rename.v1',
+  'agent-session.rename.phone.v1',
+  'agent-session.thread-goal.phone.v1',
+  'agent-session.account-usage.phone.v1',
+  'agent-session.structured.hold.v1',
+  'agent-session.structured.reveal.v1',
+  'agent-session.structured.resume-history.v1',
+  'agent-session.structured.resume-writer-admission.v1',
+  'agent-session.permission-own.v1',
+  'agent-session.attachments.v1',
+  'agent-session.attachments.phone.v1',
+  'agent-session.background-task-stop.v1',
+  'agent-session.background-task-row-stop.v1',
+  'agent-session.background-task-child-views.v1',
+  // Unified Agent Launch (terminal + chat)
+  'agent.launch.v2',
+  'agent.launch.surface.v1',
+  'agent.launch.draft-prompt.v1',
+  'agent.launch.chat-options.v1',
+  'agent.launch.replay.v1',
+  'agent.launch.placement.v1',
+  // Workbench & account telemetry
   'git-graph-tab.v1',
   'account-usage-updates.v1'
 ] as const
@@ -265,11 +303,31 @@ export class OrcaRpcClient {
   private lastInboundAt = 0
   private inboundQueue: Promise<void> = Promise.resolve()
   private inboundQueueDepth = 0
+  private readonly _serverCapabilities = new Set<string>()
 
   readonly terminal: TerminalStreamManager
 
   constructor() {
     this.terminal = new TerminalStreamManager((bytes) => this.sendBinary(bytes))
+  }
+
+  get serverCapabilities(): ReadonlySet<string> {
+    return this._serverCapabilities
+  }
+
+  setServerCapabilities(capabilities: readonly string[] | null | undefined): void {
+    this._serverCapabilities.clear()
+    if (Array.isArray(capabilities)) {
+      for (const cap of capabilities) {
+        if (typeof cap === 'string' && cap) {
+          this._serverCapabilities.add(cap)
+        }
+      }
+    }
+  }
+
+  hasServerCapability(capability: string): boolean {
+    return this._serverCapabilities.has(capability)
   }
 
   get connectionState(): RpcConnectionState {

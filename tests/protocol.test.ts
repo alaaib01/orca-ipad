@@ -36,11 +36,16 @@ import {
 } from '../src/protocol/terminal-stream'
 import { useWorkbenchStore } from '../src/state/workbenchStore'
 import {
+  AgentSessionRefusalError,
+  canonicalizeAgentSessionValue,
+  computeAgentSessionPayloadFingerprint,
   createMutationEnvelope,
   createUnifiedDiff,
   ForkRpcError,
   normalizeGitHubTaskItem,
   normalizeLinearTaskItem,
+  normalizeTerminalSessionInfo,
+  unwrapAgentSessionMutation,
   unwrapForkEnvelope
 } from '../src/rpc'
 import {
@@ -396,14 +401,81 @@ describe('RPC helpers (unwrapForkEnvelope, createUnifiedDiff, createMutationEnve
     expect(createUnifiedDiff('src/same.ts', 'abc', 'abc')).toBe('')
   })
 
-  it('builds deterministic SHA-256 MutationEnvelope with unique clientOperationId', async () => {
-    const env1 = await createMutationEnvelope('sess-42', { text: 'hello' }, 'fence-1')
-    const env2 = await createMutationEnvelope('sess-42', { text: 'hello' }, 'fence-1')
+  it('builds canonical orca-new MutationEnvelope with sorted SHA-256 fingerprint and timestamp-hex operationId', async () => {
+    const env1 = await createMutationEnvelope(
+      'agentSession.send',
+      'sess-42',
+      { body: { role: 'user', kind: 'message', blocks: [{ text: 'hello', type: 'text' }] }, delivery: undefined },
+      3
+    )
+    const env2 = await createMutationEnvelope(
+      'agentSession.send',
+      'sess-42',
+      { body: { blocks: [{ type: 'text', text: 'hello' }], kind: 'message', role: 'user' } },
+      3
+    )
     expect(env1.sessionId).toBe('sess-42')
-    expect(env1.expectedRuntimeFence).toBe('fence-1')
+    expect(env1.expectedRuntimeFence).toBe(3)
     expect(env1.payloadFingerprint).toMatch(/^[a-f0-9]{64}$/)
     expect(env1.payloadFingerprint).toBe(env2.payloadFingerprint)
+    expect(env1.clientOperationId).toMatch(/^\d{13}-[0-9a-f]{32}$/)
     expect(env1.clientOperationId).not.toBe(env2.clientOperationId)
+
+    // agentSession.create MUST force expectedRuntimeFence === null
+    const createEnv = await createMutationEnvelope(
+      'agentSession.create',
+      'sess-99',
+      { worktree: 'id:wt-1', agent: 'claude' },
+      5
+    )
+    expect(createEnv.expectedRuntimeFence).toBeNull()
+
+    // Canonicalizer sorts keys and omits undefined
+    expect(canonicalizeAgentSessionValue({ b: 1, a: undefined, c: { z: true, a: false } })).toBe(
+      '{"b":1,"c":{"a":false,"z":true}}'
+    )
+    const fp = await computeAgentSessionPayloadFingerprint({
+      method: 'agentSession.setOption',
+      sessionId: 'sess-1',
+      fields: { value: 'medium', key: 'effort' }
+    })
+    expect(fp).toMatch(/^[a-f0-9]{64}$/)
+  })
+
+  it('unwraps AgentSessionMutationResult ok/refusal and normalizes terminal launchAgent/connected fields', () => {
+    const ok = unwrapAgentSessionMutation<{ sessionId: string }>({
+      ok: true,
+      replayed: false,
+      fence: 4,
+      cursor: { epoch: 'ep-1', sequence: 10 },
+      value: { sessionId: 'sess-1' }
+    })
+    expect(ok.fence).toBe(4)
+    expect(ok.value.sessionId).toBe('sess-1')
+
+    expect(() =>
+      unwrapAgentSessionMutation({
+        ok: false,
+        refusal: { code: 'agent_session_operation_conflict', message: 'Fingerprint mismatch' }
+      })
+    ).toThrow(AgentSessionRefusalError)
+
+    const norm = normalizeTerminalSessionInfo({
+      terminal: {
+        handle: 'term_abc',
+        launchAgent: 'claude',
+        connected: true,
+        worktreePath: '/repo/wt',
+        preview: 'Claude Code >'
+      },
+      disposition: 'created'
+    })
+    expect(norm.handle).toBe('term_abc')
+    expect(norm.agentId).toBe('claude')
+    expect(norm.launchAgent).toBe('claude')
+    expect(norm.running).toBe(true)
+    expect(norm.connected).toBe(true)
+    expect(norm.cwd).toBe('/repo/wt')
   })
 
   it('normalizes Linear and GitHub task payloads into primitive-safe TaskItems (prevents React Error #31)', () => {

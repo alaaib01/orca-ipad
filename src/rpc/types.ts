@@ -87,13 +87,28 @@ export interface TerminalSessionInfo {
   id: string
   handle?: string
   terminal?: string
+  ptyId?: string
   title?: string
+  paneTitle?: string
   cwd?: string
   worktreeId?: string
+  worktreePath?: string
+  branch?: string
+  tabId?: string
+  leafId?: string
+  paneKey?: string
   cols?: number
   rows?: number
   agentId?: string | null
+  launchAgent?: string | null
+  agentIdentity?: Record<string, unknown> | null
   running?: boolean
+  connected?: boolean
+  writable?: boolean
+  preview?: string
+  lastOutputAt?: number
+  exitCause?: string | null
+  attention?: unknown
   status?: 'running' | 'exited' | 'sleeping'
   [key: string]: unknown
 }
@@ -101,12 +116,318 @@ export interface TerminalSessionInfo {
 export interface MutationEnvelope {
   clientOperationId: string
   sessionId: string
-  expectedRuntimeFence: string | null
+  expectedRuntimeFence: number | null
   payloadFingerprint: string
+}
+
+export interface AgentSessionWireRefusal {
+  code: string
+  message: string
+  details?: Record<string, unknown>
+  createAttemptRefusedBeforeCommit?: true
+}
+
+export interface AgentJournalCursor {
+  epoch: string
+  sequence: number
+}
+
+export type AgentSessionMutationResult<T> =
+  | {
+      ok: true
+      replayed: boolean
+      fence: number
+      cursor: AgentJournalCursor
+      value: T
+    }
+  | {
+      ok: false
+      refusal: AgentSessionWireRefusal
+    }
+
+export interface AgentSessionOptionChoice {
+  id: string
+  label: string
+  description?: string
+  isDefault?: boolean
+}
+
+export interface AgentSessionModelOption {
+  id: string
+  label: string
+  description?: string
+  isDefault?: boolean
+  defaultEffort?: string
+  declaredDefaultEffort?: string
+  efforts?: AgentSessionOptionChoice[]
+  chatEfforts?: AgentSessionOptionChoice[]
+  supportsFastMode?: boolean
+  defaultFastMode?: boolean
+  supportsAutoMode?: boolean
+  serviceTiers?: AgentSessionOptionChoice[]
+  resolvedModel?: string
+  effortsKnown?: false
+}
+
+export interface AgentSessionContextUsage {
+  usedTokens?: number
+  windowTokens?: number
+  percentage?: number
+  autoCompactAtTokens?: number
+  categories?: Array<{ name: string; label?: string; tokens: number; percentage?: number }>
+  [key: string]: unknown
+}
+
+export interface AgentJournalThreadGoal {
+  objective: string
+  status: 'active' | 'paused'
+  updatedAt?: number
+}
+
+export interface AgentSessionOptionsResult {
+  models?: AgentSessionModelOption[]
+  modelsKnown?: false
+  listedModelIds?: string[]
+  fastModeSupport?: { supported: boolean; reason?: string }
+  current?: {
+    model?: string
+    reportedModel?: string
+    fallbackModel?: string
+    effort?: string
+    reportedEffort?: string
+    fastMode?: boolean
+    fastModeState?: 'off' | 'cooldown' | 'on'
+    serviceTier?: string
+    interactionMode?: 'default' | 'plan'
+    permissionMode?: string
+    reportedPermissionMode?: string | null
+    confirmed?: string[]
+    defaulted?: Array<'model' | 'effort'>
+  }
+  rewind?: { supported: true; portable?: true } | { supported: false; reason?: string }
+  forkSupport?: 'unknown' | 'supported' | 'unsupported'
+  conversationCommands?: Array<'clear' | 'compact'>
+  compactInstructions?: boolean
+  threadGoal?: { current: AgentJournalThreadGoal | null }
+  reportedThreadGoal?: AgentJournalThreadGoal | null
+  contextUsage?: { current: AgentSessionContextUsage }
+  acceptsImages?: boolean
+  steering?: 'inject' | 'queue'
+  sessionNeverStarted?: boolean
+  transcriptPath?: string
+  accountUsage?: true
+  canSwitchAccount?: boolean
+  canSwitchAntigravityAccount?: boolean
+  [key: string]: unknown
+}
+
+export interface AgentSessionSlashCommand {
+  name: string
+  kind?: 'command' | 'skill'
+  description?: string
+  argumentHint?: string
+  builtin?: true
+  path?: string
+}
+
+export interface AgentSessionQueuedMessage {
+  messageId: string
+  text: string
+  state?: string
+  position?: number
+  fingerprint?: string
+  bodyFingerprint?: string
+  held?: boolean
+  returnedReason?: string
+  returnedRejection?: string
+  skills?: Array<{ name: string; path: string }>
+  images?: Array<{ type: 'image-ref'; path?: string; url?: string; alt?: string }>
+  createdAt?: number
+  [key: string]: unknown
+}
+
+export interface AgentSessionQueuePause {
+  reason?: 'stopped' | 'failed' | string
+  message?: string
+  [key: string]: unknown
+}
+
+export interface AgentSessionBackgroundTask {
+  taskId: string
+  kind?: 'agent' | 'workflow' | 'command' | 'monitor' | 'unknown'
+  label: string
+  state: 'working' | 'monitoring' | 'waiting' | 'blocked' | 'done' | 'idle' | 'unverifiable' | string
+  summary?: string
+  error?: string
+  outputFile?: string
+  tokens?: number
+  startedAt?: number
+  settledAt?: number
+  stoppable?: boolean
+  turnId?: string
+  [key: string]: unknown
+}
+
+export interface AgentSessionMcpServer {
+  name: string
+  status?: string
+  enabled?: boolean
+  transport?: string
+  url?: string
+  error?: string
+  needsAuth?: boolean
+  toolsCount?: number
+  [key: string]: unknown
+}
+
+export interface AgentSessionPromptOption {
+  id: string
+  label: string
+  description?: string
+  preview?: string
+  intent?: 'allow_once' | 'allow_always' | 'reject_once' | 'reject_always'
+}
+
+export interface AgentSessionQuestionDef {
+  id: string
+  question: string
+  header?: string
+  multiSelect?: boolean
+  options: AgentSessionPromptOption[]
+  freeTextQuestionId?: string
+  freeTextInput?: {
+    allowEmpty?: boolean
+    multiline?: boolean
+    initialValue?: string
+    placeholder?: string
+    typedValue?: true
+  }
+  skippable?: true
+}
+
+export interface AgentSessionQuestionAnswer {
+  questionId: string
+  optionIds: string[]
+  other?: string
+  attachments?: string[]
+}
+
+export interface AgentJournalResolution {
+  state: 'pending' | 'resolved' | 'cancelled'
+  selectedOptionId: string | null
+  answers?: AgentSessionQuestionAnswer[]
+  feedback?: string
+  resolvedBy: string | null
+  resolvedByDevice?: { kind: 'current' } | { kind: 'named'; name: string }
+  resolvedAt: number | null
+}
+
+export interface AgentJournalRenderItem {
+  itemId: string
+  revision: number
+  body: Record<string, unknown>
+  sequence: number
+  sequenceIndex?: number
+  observedAt: number
+  recovered?: true
+  recoveredAt?: number
+  turnScope?: { kind: 'turn'; turnItemId: string } | { kind: 'thread' } | { kind: 'unknown' }
+  shortened?: true
+  agentId?: string
+  parentAgentId?: string
+  providerParentRef?: string
+  producerKind?: 'agent' | 'background'
+  attempt?: number
+  textAppend?: { from: number; text: string }
+}
+
+export interface AgentSessionHistoryPage {
+  sessionId: string
+  epoch: string
+  fence?: number
+  direction: 'tail' | 'before' | 'after'
+  items: AgentJournalRenderItem[]
+  removedItemIds: string[]
+  submissions: Array<Record<string, unknown>>
+  window: {
+    oldest: AgentJournalCursor | null
+    newest: AgentJournalCursor | null
+    nextCursor: AgentJournalCursor
+  }
+  liveCursor?: AgentJournalCursor
+  hasOlder: boolean
+  hasNewer: boolean
+  backgroundTasks?: {
+    tasks?: AgentSessionBackgroundTask[]
+    settledTasks?: AgentSessionBackgroundTask[]
+    [key: string]: unknown
+  } | null
+  queuedMessages?: AgentSessionQueuedMessage[] | null
+  queuePause?: AgentSessionQueuePause | null
+  nextQueuedMessageId?: string | null
+  hostNow?: number
+  subagentRoster?: Array<Record<string, unknown>>
+  latestTurn?: {
+    itemId: string
+    observedAt: number
+    turn: Record<string, unknown>
+  } | null
+  working?: boolean
+  [key: string]: unknown
+}
+
+export interface AgentSessionAttachResult {
+  sessionId: string
+  fence: number
+  page: AgentSessionHistoryPage
+  unconfirmedClientMessageIds?: string[]
+  tabId?: string
+  firstMessage?: Record<string, unknown>
+}
+
+export interface RegisteredStructuredAgent {
+  agent: string
+  managedRuntime?: true
+  capabilities?: {
+    rewind?: boolean
+    portableRewind?: true
+    compact?: boolean
+    threadGoal?: boolean
+    mcpServers?: true
+    contextUsage?: boolean
+    imagePrompts?: boolean
+    fork?: 'checkpoint' | 'tip' | 'portable'
+    portableFork?: true
+    steering?: 'inject' | 'queue'
+    approvalEnforcement?: 'provider' | 'orca'
+  }
+}
+
+export interface AgentLaunchResult {
+  outcome:
+    | { kind: 'terminal'; handle: string; paneKey?: string }
+    | { kind: 'structured'; sessionId: string; handle: string; tabId?: string }
+  worktreeId: string
+  warning?: string
+  receipt?: {
+    mode: 'structured' | 'terminal'
+    preferred: 'structured' | 'terminal'
+    reason?: string
+    detail?: string
+  }
+  prompt?: {
+    delivery: 'submit' | 'draft'
+    outcome: string
+    messageId?: string
+  }
+  [key: string]: unknown
 }
 
 export interface AgentSessionSummary {
   id: string
+  sessionId?: string
+  fence?: number
+  page?: AgentSessionHistoryPage
   title?: string
   agentId: string
   model?: string
@@ -126,6 +447,12 @@ export interface AgentToolCall {
   input?: unknown
   output?: unknown
   error?: string
+  callId?: string
+  exitCode?: number
+  durationMs?: number
+  truncated?: boolean
+  mcpIdentity?: { server: string; tool: string }
+  webSearchResults?: Array<{ title: string; url: string }>
 }
 
 export interface AgentTurn {
