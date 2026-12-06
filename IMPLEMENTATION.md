@@ -81,12 +81,13 @@ A complete, production-quality, iPad-first engineering workstation connecting to
 
 ## 7. Verification Log
 - `pnpm typecheck` (`tsc --noEmit`): **0 errors**.
-- `pnpm test` (`vitest run`): **18/18 passed** (14 protocol/RPC/helper/task-normalization unit tests + 4 live `orcad` E2E tests covering real E2EE v2 pairing, `status.get`/`repo.list`/`worktree.list`, normalized `files.readDir`/`files.read`, real remote PTY execution `echo ORCA_IPAD_E2E_VERIFIED` over binary `TerminalStreamFrame` v1, resize, disconnect/reconnect PTY survival, `git.status`/`git.history`, `settings.get`, `agentSession.agents`, and `fork.plans.call`).
+- `pnpm test` (`vitest run`): **19/19 passed** (15 protocol/RPC/task-normalization/terminal-selection unit tests + 4 live `orcad` E2E tests covering real E2EE v2 pairing, `status.get`/`repo.list`/`worktree.list`, normalized `files.readDir`/`files.read`, real remote PTY execution `echo ORCA_IPAD_E2E_VERIFIED` over binary `TerminalStreamFrame` v1, resize, disconnect/reconnect PTY survival, `git.status`/`git.history`, `settings.get`, `agentSession.agents`, and `fork.plans.call`).
 - `pnpm build:web` (`vite build`): **Passed** (19 lazy page chunks).
 - `bash scripts/build-ipad.sh --sim` (`xcodebuild` for `iphonesimulator`): **BUILD SUCCEEDED** (0 warnings).
 - **Latest Fixes**:
   - Fixed `TasksPage` crash-to-empty-screen (Linear `state`/`assignee`/`team` objects and GitHub `assignees`/`number` normalized to primitive-safe `TaskItem`s in `tasksApi`, plus root & per-view `ErrorBoundary`).
   - Rebuilt workspace sidebar as a collapsible **Projects -> Worktrees** hierarchy using `repo.displayName`/`badgeColor`, normalized worktree `displayName`/`branch`/`isMain`, `projectGroup.list`, `folderWorkspace.list`, `worktree.ps` live terminal/agent badges, per-project `+` worktree creation, and project/branch filtering.
+  - Fixed `terminal.create` / `createAgentSession` handle unwrapping + `clientOperationId` timestamp format, and implemented the **iPad hybrid terminal selection & keyboard architecture** (in-place word long-press + custom drag handles + edge auto-scroll over live colored xterm, floating `Copy / All / Send / Agent / Share` pill, native `UIPasteboard` read/write, focus-preserving taps/trackpad drag, and `WKContentView` `inputAccessoryView = nil` to strip WebKit's redundant `< > Done` bar).
 - **Live Browser & iPad Pro 13-inch (M5) Simulator QA**:
   - Verified live E2EE v2 pairing against `orcad` at `1366×1024` (0 console errors, 0 HTTP errors).
   - Verified Obsidian Studio (dark) & Paper Precision (light) themes (`@custom-variant dark` fixed manual dark-mode toggle), first-class Fork Studio navigation (IconRail pinned Fork Studio popover + 4 flagship shortcuts + ContextSidebar `FORK STUDIO (10)` + CommandPalette), structured AI Usage provider cards, full-height Orchestra layout, and persistent terminal/tab mounting.

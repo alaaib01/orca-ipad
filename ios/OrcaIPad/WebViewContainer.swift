@@ -1,3 +1,4 @@
+import ObjectiveC
 import SwiftUI
 import UIKit
 import WebKit
@@ -128,6 +129,7 @@ final class WebViewHostController: UIViewController {
         web.navigationDelegate = coordinator
         web.uiDelegate = coordinator
         web.translatesAutoresizingMaskIntoConstraints = false
+        Self.hideKeyboardAccessoryBar(of: web)
 
         view.addSubview(web)
         NSLayoutConstraint.activate([
@@ -142,6 +144,35 @@ final class WebViewHostController: UIViewController {
         coordinator.bridge.webView = web
 
         web.load(URLRequest(url: AppSchemeHandler.appURL))
+    }
+
+    /// Removes WebKit's redundant `< > Done` bar above the iPad software keyboard so
+    /// Orca's own TerminalAccessoryBar sits cleanly flush with the keyboard.
+    private static func hideKeyboardAccessoryBar(of webView: WKWebView) {
+        guard let contentView = webView.scrollView.subviews.first(where: {
+            String(describing: type(of: $0)).hasPrefix("WKContent")
+        }) else {
+            return
+        }
+        let baseClass: AnyClass = type(of: contentView)
+        let subclassName = "\(NSStringFromClass(baseClass))_OrcaIPadNoAccessory"
+        let subclass: AnyClass
+        if let existing = NSClassFromString(subclassName) {
+            subclass = existing
+        } else {
+            guard let created = objc_allocateClassPair(baseClass, subclassName, 0) else {
+                return
+            }
+            let nilAccessory: @convention(block) (AnyObject) -> UIView? = { _ in nil }
+            let selector = #selector(getter: UIResponder.inputAccessoryView)
+            if let method = class_getInstanceMethod(UIResponder.self, selector),
+               let typeEncoding = method_getTypeEncoding(method) {
+                class_addMethod(created, selector, imp_implementationWithBlock(nilAccessory), typeEncoding)
+            }
+            objc_registerClassPair(created)
+            subclass = created
+        }
+        object_setClass(contentView, subclass)
     }
 
     deinit {

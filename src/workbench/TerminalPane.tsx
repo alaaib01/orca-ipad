@@ -30,15 +30,25 @@ import {
   type TerminalStreamFrame,
 } from '@/protocol/terminal-stream';
 import { nativeBridge } from '@/native/bridge';
-import { Badge, Button, ErrorBanner, IconButton, StatusDot, cn } from '@/components/ui';
+import { Badge, ErrorBanner, IconButton, StatusDot, cn } from '@/components/ui';
 import { TerminalAccessoryBar } from './TerminalAccessoryBar';
+import {
+  applySelectionEndpoints,
+  cellToOverlayPosition,
+  extractVisibleScreenText,
+  normalizeSelectionEndpoints,
+  seedDefaultVisibleSelection,
+  seedWordSelectionAtCell,
+  viewportPointToCell,
+  type TerminalSelectionEndpoints,
+} from './terminalSelection';
 
 const DARK_XTERM_THEME: ITheme = {
   background: '#07080a',
   foreground: '#f4f5f8',
   cursor: '#f4f5f8',
   cursorAccent: '#07080a',
-  selectionBackground: 'rgba(124, 58, 237, 0.36)',
+  selectionBackground: 'rgba(124, 58, 237, 0.38)',
   black: '#181a20',
   red: '#ef4444',
   green: '#22c55e',
@@ -62,7 +72,7 @@ const LIGHT_XTERM_THEME: ITheme = {
   foreground: '#0c0e14',
   cursor: '#111318',
   cursorAccent: '#ffffff',
-  selectionBackground: 'rgba(124, 58, 237, 0.22)',
+  selectionBackground: 'rgba(124, 58, 237, 0.24)',
   black: '#18181b',
   red: '#dc2626',
   green: '#16a34a',
@@ -90,6 +100,24 @@ const TUI_AGENTS = [
   { id: 'cursor', label: 'Cursor Agent' },
 ];
 
+const LONG_PRESS_MS = 420;
+const MOVE_SLOP_PX = 10;
+const EDGE_SCROLL_PX = 40;
+const EDGE_SCROLL_MS = 60;
+
+interface OverlayLayout {
+  startX: number;
+  startY: number;
+  startVisible: boolean;
+  endX: number;
+  endY: number;
+  endVisible: boolean;
+  cellH: number;
+  menuLeft: number;
+  menuTop: number;
+  menuAbove: boolean;
+}
+
 function resolveDarkMode(pref: 'dark' | 'light' | 'system'): boolean {
   if (pref === 'dark') return true;
   if (pref === 'light') return false;
@@ -114,33 +142,6 @@ function applyOneShotModifier(data: string, ctrl: boolean, alt: boolean): string
   return data;
 }
 
-/** Extracts plain text lines from xterm's active buffer, joining soft-wrapped rows. */
-function extractTerminalText(term: XTerm, scope: 'visible' | 'all'): string {
-  const buf = term.buffer.active;
-  const start = scope === 'visible' ? buf.viewportY : 0;
-  const end =
-    scope === 'visible'
-      ? Math.min(buf.length, buf.viewportY + term.rows)
-      : buf.length;
-
-  const lines: string[] = [];
-  for (let i = start; i < end; i++) {
-    const line = buf.getLine(i);
-    if (!line) continue;
-    const text = line.translateToString(true);
-    if (line.isWrapped && lines.length > 0) {
-      lines[lines.length - 1] += text;
-    } else {
-      lines.push(text);
-    }
-  }
-  // Trim trailing blank rows so copy/select stays crisp
-  while (lines.length > 0 && lines[lines.length - 1] === '') {
-    lines.pop();
-  }
-  return lines.join('\n');
-}
-
 export interface TerminalPaneProps {
   paneId: string;
   tab: PaneTab;
@@ -152,8 +153,9 @@ export function TerminalPane({ paneId, tab }: TerminalPaneProps) {
   const updateTab = useWorkbenchStore((s) => s.updateTab);
   const openTab = useWorkbenchStore((s) => s.openTab);
 
+  const viewportWrapRef = useRef<HTMLDivElement>(null);
   const containerRef = useRef<HTMLDivElement>(null);
-  const selectPreRef = useRef<HTMLPreElement>(null);
+  const menuRef = useRef<HTMLDivElement>(null);
   const agentMenuRef = useRef<HTMLDivElement>(null);
   const xtermRef = useRef<XTerm | null>(null);
   const fitRef = useRef<FitAddon | null>(null);
@@ -168,21 +170,35 @@ export function TerminalPane({ paneId, tab }: TerminalPaneProps) {
   const altArmedRef = useRef(false);
   const copiedTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
-  // Touch/pointer gesture tracking to eliminate iPad keyboard bounce + support long-press Select Mode
-  const gestureRef = useRef<{
+  // In-place selection endpoints + active drag handle + edge auto-scroll refs
+  const selEndpointsRef = useRef<TerminalSelectionEndpoints | null>(null);
+  const activeHandleRef = useRef<'start' | 'end' | null>(null);
+  const edgeScrollRef = useRef<{
+    dir: number;
+    timer: ReturnType<typeof setInterval> | null;
+    clientX: number;
+    clientY: number;
+  }>({ dir: 0, timer: null, clientX: 0, clientY: 0 });
+
+  // Touch gesture state (tap focus guard + 1-gesture long-press-to-drag selection)
+  const touchGestureRef = useRef<{
     active: boolean;
+    touchId: number | null;
     x: number;
     y: number;
     moved: boolean;
     wasFocused: boolean;
+    hadSelectionAtStart: boolean;
     longPressFired: boolean;
     timer: ReturnType<typeof setTimeout> | null;
   }>({
     active: false,
+    touchId: null,
     x: 0,
     y: 0,
     moved: false,
     wasFocused: false,
+    hadSelectionAtStart: false,
     longPressFired: false,
     timer: null,
   });
@@ -196,9 +212,8 @@ export function TerminalPane({ paneId, tab }: TerminalPaneProps) {
   const [attachSeq, setAttachSeq] = useState(0);
   const [keyboardOpen, setKeyboardOpen] = useState(false);
   const [selectedText, setSelectedText] = useState('');
-  const [selectMode, setSelectMode] = useState(false);
-  const [selectBufferText, setSelectBufferText] = useState('');
-  const [domSelectionText, setDomSelectionText] = useState('');
+  const [showHandles, setShowHandles] = useState(false);
+  const [overlayLayout, setOverlayLayout] = useState<OverlayLayout | null>(null);
   const [copiedFlash, setCopiedFlash] = useState(false);
 
   const flashCopied = useCallback(() => {
@@ -206,15 +221,25 @@ export function TerminalPane({ paneId, tab }: TerminalPaneProps) {
     if (copiedTimerRef.current) clearTimeout(copiedTimerRef.current);
     copiedTimerRef.current = setTimeout(() => {
       setCopiedFlash(false);
-    }, 1500);
+    }, 1400);
+  }, []);
+
+  const stopEdgeScroll = useCallback(() => {
+    const es = edgeScrollRef.current;
+    if (es.timer) {
+      clearInterval(es.timer);
+      es.timer = null;
+    }
+    es.dir = 0;
   }, []);
 
   useEffect(() => {
     return () => {
       if (copiedTimerRef.current) clearTimeout(copiedTimerRef.current);
-      if (gestureRef.current.timer) clearTimeout(gestureRef.current.timer);
+      if (touchGestureRef.current.timer) clearTimeout(touchGestureRef.current.timer);
+      stopEdgeScroll();
     };
-  }, []);
+  }, [stopEdgeScroll]);
 
   const clearModifiers = useCallback(() => {
     ctrlArmedRef.current = false;
@@ -255,73 +280,201 @@ export function TerminalPane({ paneId, tab }: TerminalPaneProps) {
     }
   }, [sendInput]);
 
-  const enterSelectMode = useCallback(() => {
+  const recomputeOverlayLayout = useCallback(() => {
+    const term = xtermRef.current;
+    const container = containerRef.current;
+    const endpoints = selEndpointsRef.current;
+    if (!term || !container || !endpoints) {
+      setOverlayLayout(null);
+      return;
+    }
+    const { start, end } = normalizeSelectionEndpoints(endpoints);
+    const sPos = cellToOverlayPosition(term, container, start.col, start.row);
+    const ePos = cellToOverlayPosition(term, container, end.col + 1, end.row);
+    if (!sPos || !ePos) {
+      setOverlayLayout(null);
+      return;
+    }
+
+    const menuClearance = 56;
+    const menuWidth = menuRef.current?.offsetWidth || 296;
+    const margin = 8;
+    let menuAnchorX: number;
+    let menuTop: number;
+    let menuAbove = true;
+
+    if (sPos.visible && sPos.y > menuClearance) {
+      menuAnchorX = (sPos.x + (ePos.visible && start.row === end.row ? ePos.x : sPos.x)) / 2;
+      menuTop = sPos.y - 10;
+      menuAbove = true;
+    } else if (ePos.visible && ePos.y + ePos.cellH + menuClearance < ePos.viewportHeight) {
+      menuAnchorX = ePos.x;
+      menuTop = ePos.y + ePos.cellH + 10;
+      menuAbove = false;
+    } else {
+      menuAnchorX = sPos.viewportWidth / 2;
+      menuTop = 10;
+      menuAbove = false;
+    }
+
+    const menuLeft = Math.max(
+      margin,
+      Math.min(Math.max(margin, sPos.viewportWidth - menuWidth - margin), menuAnchorX - menuWidth / 2)
+    );
+
+    setOverlayLayout({
+      startX: sPos.x,
+      startY: sPos.y,
+      startVisible: sPos.visible,
+      endX: ePos.x,
+      endY: ePos.y + ePos.cellH,
+      endVisible: ePos.visible,
+      cellH: sPos.cellH,
+      menuLeft,
+      menuTop,
+      menuAbove,
+    });
+  }, []);
+
+  const clearSelection = useCallback(() => {
+    stopEdgeScroll();
+    activeHandleRef.current = null;
+    selEndpointsRef.current = null;
+    setShowHandles(false);
+    setOverlayLayout(null);
+    setSelectedText('');
+    const term = xtermRef.current;
+    if (term) {
+      try {
+        term.clearSelection();
+        term.refresh(0, Math.max(0, term.rows - 1));
+      } catch {
+        // ignore
+      }
+    }
+  }, [stopEdgeScroll]);
+
+  const applyEndpoints = useCallback(
+    (endpoints: TerminalSelectionEndpoints, withHandles: boolean) => {
+      const term = xtermRef.current;
+      if (!term) return;
+      selEndpointsRef.current = endpoints;
+      const text = applySelectionEndpoints(term, endpoints);
+      setSelectedText(text);
+      setShowHandles(withHandles);
+      recomputeOverlayLayout();
+    },
+    [recomputeOverlayLayout]
+  );
+
+  const updateHandleAtClientPoint = useCallback(
+    (handle: 'start' | 'end', clientX: number, clientY: number) => {
+      const term = xtermRef.current;
+      const container = containerRef.current;
+      const current = selEndpointsRef.current;
+      if (!term || !container || !current) return;
+      const cell = viewportPointToCell(term, container, clientX, clientY);
+      if (!cell) return;
+      const next: TerminalSelectionEndpoints =
+        handle === 'start'
+          ? { anchor: cell, focus: current.focus }
+          : { anchor: current.anchor, focus: cell };
+      applyEndpoints(next, true);
+    },
+    [applyEndpoints]
+  );
+
+  const startEdgeScroll = useCallback(
+    (dir: number) => {
+      const es = edgeScrollRef.current;
+      if (es.dir === dir) return;
+      stopEdgeScroll();
+      es.dir = dir;
+      es.timer = setInterval(() => {
+        const term = xtermRef.current;
+        const handle = activeHandleRef.current;
+        if (!term || !handle || edgeScrollRef.current.dir === 0) {
+          stopEdgeScroll();
+          return;
+        }
+        const beforeY = term.buffer.active.viewportY;
+        term.scrollLines(edgeScrollRef.current.dir);
+        const afterY = term.buffer.active.viewportY;
+        if (beforeY === afterY) {
+          nativeBridge.haptic('light');
+          stopEdgeScroll();
+          return;
+        }
+        updateHandleAtClientPoint(
+          handle,
+          edgeScrollRef.current.clientX,
+          edgeScrollRef.current.clientY
+        );
+      }, EDGE_SCROLL_MS);
+    },
+    [stopEdgeScroll, updateHandleAtClientPoint]
+  );
+
+  const driveHandleDrag = useCallback(
+    (handle: 'start' | 'end', clientX: number, clientY: number) => {
+      edgeScrollRef.current.clientX = clientX;
+      edgeScrollRef.current.clientY = clientY;
+      updateHandleAtClientPoint(handle, clientX, clientY);
+      const rect = containerRef.current?.getBoundingClientRect();
+      if (!rect) return;
+      const relY = clientY - rect.top;
+      if (relY < EDGE_SCROLL_PX) {
+        startEdgeScroll(-1);
+      } else if (relY > rect.height - EDGE_SCROLL_PX) {
+        startEdgeScroll(1);
+      } else {
+        stopEdgeScroll();
+      }
+    },
+    [updateHandleAtClientPoint, startEdgeScroll, stopEdgeScroll]
+  );
+
+  const handleSelectAll = useCallback(() => {
     const term = xtermRef.current;
     if (!term) return;
-    const content = extractTerminalText(term, 'all');
-    setSelectBufferText(content || '(Terminal buffer is empty)');
-    setDomSelectionText('');
-    // Blur software keyboard cleanly once so iPad selection handles have full viewport
-    term.blur();
-    if (document.activeElement instanceof HTMLElement) {
-      document.activeElement.blur();
-    }
-    setSelectMode(true);
-    nativeBridge.haptic('medium');
-  }, []);
-
-  const exitSelectMode = useCallback(() => {
-    setSelectMode(false);
-    setDomSelectionText('');
-    window.getSelection()?.removeAllRanges();
-  }, []);
-
-  // Scroll Select Mode overlay to the bottom (matching current terminal view) on open
-  useEffect(() => {
-    if (!selectMode) return;
-    const raf = requestAnimationFrame(() => {
-      const pre = selectPreRef.current;
-      if (pre) {
-        pre.scrollTop = pre.scrollHeight;
-      }
-    });
-    const onSelectionChange = () => {
-      const sel = window.getSelection()?.toString() ?? '';
-      setDomSelectionText(sel);
+    const lastRow = Math.max(0, term.buffer.active.length - 1);
+    const endpoints: TerminalSelectionEndpoints = {
+      anchor: { col: 0, row: 0 },
+      focus: { col: Math.max(0, term.cols - 1), row: lastRow },
     };
-    document.addEventListener('selectionchange', onSelectionChange);
-    return () => {
-      cancelAnimationFrame(raf);
-      document.removeEventListener('selectionchange', onSelectionChange);
-    };
-  }, [selectMode]);
+    applyEndpoints(endpoints, true);
+    nativeBridge.haptic('selection');
+  }, [applyEndpoints]);
 
-  const getActiveSelectionText = useCallback((): string => {
-    if (selectMode) {
-      const domSel = window.getSelection()?.toString() || domSelectionText;
-      if (domSel) return domSel;
-      return xtermRef.current ? extractTerminalText(xtermRef.current, 'visible') : '';
+  const handleToggleSelectMode = useCallback(() => {
+    const term = xtermRef.current;
+    if (!term) return;
+    if (showHandles || selectedText.length > 0) {
+      clearSelection();
+      return;
     }
-    const xtermSel = xtermRef.current?.getSelection() || selectedText;
-    if (xtermSel) return xtermSel;
-    return xtermRef.current ? extractTerminalText(xtermRef.current, 'visible') : '';
-  }, [selectMode, domSelectionText, selectedText]);
+    const endpoints = seedDefaultVisibleSelection(term);
+    applyEndpoints(endpoints, true);
+    nativeBridge.haptic('selection');
+  }, [showHandles, selectedText, clearSelection, applyEndpoints]);
 
   const handleCopyAction = useCallback(() => {
-    const text = getActiveSelectionText();
+    const term = xtermRef.current;
+    const text =
+      term?.getSelection() ||
+      selectedText ||
+      (term ? extractVisibleScreenText(term) : '');
     if (text) {
       void copyString(text);
     }
-  }, [getActiveSelectionText, copyString]);
+  }, [selectedText, copyString]);
 
   const handleAskAgentWithText = useCallback(
     (text: string) => {
       const trimmed = text.trim();
       if (!trimmed) return;
       nativeBridge.haptic('medium');
-      if (selectMode) exitSelectMode();
-      xtermRef.current?.clearSelection();
-      setSelectedText('');
+      clearSelection();
       openTab(
         {
           kind: 'agent-session',
@@ -335,8 +488,16 @@ export function TerminalPane({ paneId, tab }: TerminalPaneProps) {
         paneId
       );
     },
-    [selectMode, exitSelectMode, openTab, paneId, tab.worktreeId, tab.cwd]
+    [clearSelection, openTab, paneId, tab.worktreeId, tab.cwd]
   );
+
+  // Re-clamp menu horizontally once its actual rendered width is known
+  useEffect(() => {
+    if (showHandles && selEndpointsRef.current) {
+      const raf = requestAnimationFrame(() => recomputeOverlayLayout());
+      return () => cancelAnimationFrame(raf);
+    }
+  }, [showHandles, selectedText.length, recomputeOverlayLayout]);
 
   // Dismiss TUI Agent dropdown on pointerdown outside or Escape
   useEffect(() => {
@@ -356,6 +517,156 @@ export function TerminalPane({ paneId, tab }: TerminalPaneProps) {
       window.removeEventListener('keydown', onKeyDown);
     };
   }, [agentMenuOpen]);
+
+  // Non-passive native touch listeners on viewport wrapper for 1-gesture long-press + handle drag
+  useEffect(() => {
+    const wrap = viewportWrapRef.current;
+    if (!wrap) return;
+
+    const findTouch = (list: TouchList, id: number | null): Touch | null => {
+      if (id === null) return null;
+      for (let i = 0; i < list.length; i++) {
+        if (list[i]!.identifier === id) return list[i]!;
+      }
+      return null;
+    };
+
+    const onTouchStart = (e: TouchEvent) => {
+      const target = e.target as HTMLElement | null;
+      // Ignore touches inside the floating selection action pill
+      if (target && menuRef.current?.contains(target)) return;
+
+      // Direct touch on start/end selection drag handle
+      const handleAttr = target?.closest('[data-sel-handle]')?.getAttribute('data-sel-handle');
+      if ((handleAttr === 'start' || handleAttr === 'end') && e.touches.length === 1) {
+        e.preventDefault();
+        activeHandleRef.current = handleAttr;
+        const t = e.touches[0]!;
+        touchGestureRef.current.active = true;
+        touchGestureRef.current.touchId = t.identifier;
+        touchGestureRef.current.longPressFired = true;
+        nativeBridge.haptic('light');
+        return;
+      }
+
+      if (e.touches.length !== 1) {
+        if (touchGestureRef.current.timer) {
+          clearTimeout(touchGestureRef.current.timer);
+          touchGestureRef.current.timer = null;
+        }
+        return;
+      }
+
+      const t = e.touches[0]!;
+      const term = xtermRef.current;
+      const ta = term?.textarea;
+      const wasFocused = Boolean(ta && document.activeElement === ta);
+      const hadSel = Boolean(selEndpointsRef.current || term?.hasSelection());
+
+      const g = touchGestureRef.current;
+      if (g.timer) clearTimeout(g.timer);
+      g.active = true;
+      g.touchId = t.identifier;
+      g.x = t.clientX;
+      g.y = t.clientY;
+      g.moved = false;
+      g.wasFocused = wasFocused;
+      g.hadSelectionAtStart = hadSel;
+      g.longPressFired = false;
+
+      // If selection is currently active and user touches outside handles/menu, dismiss it immediately
+      if (hadSel) {
+        clearSelection();
+      }
+
+      g.timer = setTimeout(() => {
+        g.timer = null;
+        if (!g.active || g.moved) return;
+        const curTerm = xtermRef.current;
+        const curContainer = containerRef.current;
+        if (!curTerm || !curContainer) return;
+        const cell = viewportPointToCell(curTerm, curContainer, g.x, g.y);
+        if (!cell) return;
+        const endpoints = seedWordSelectionAtCell(curTerm, cell);
+        applyEndpoints(endpoints, true);
+        // Keep the same finger immediately dragging the end handle (1-gesture selection!)
+        activeHandleRef.current = 'end';
+        g.longPressFired = true;
+        nativeBridge.haptic('selection');
+      }, LONG_PRESS_MS);
+    };
+
+    const onTouchMove = (e: TouchEvent) => {
+      const g = touchGestureRef.current;
+      if (!g.active) return;
+      const t = findTouch(e.touches, g.touchId);
+      if (!t) return;
+
+      if (activeHandleRef.current) {
+        // Lock scroll while dragging selection handle; edge auto-scroll handles viewport scrolling
+        e.preventDefault();
+        driveHandleDrag(activeHandleRef.current, t.clientX, t.clientY);
+        return;
+      }
+
+      if (Math.hypot(t.clientX - g.x, t.clientY - g.y) > MOVE_SLOP_PX) {
+        g.moved = true;
+        if (g.timer) {
+          clearTimeout(g.timer);
+          g.timer = null;
+        }
+      }
+    };
+
+    const finishTouch = (e: TouchEvent, cancelled: boolean) => {
+      const g = touchGestureRef.current;
+      if (g.timer) {
+        clearTimeout(g.timer);
+        g.timer = null;
+      }
+      if (!g.active) return;
+
+      const wasDraggingHandle = activeHandleRef.current !== null;
+      const { moved, wasFocused, hadSelectionAtStart, longPressFired } = g;
+      activeHandleRef.current = null;
+      stopEdgeScroll();
+      g.active = false;
+      g.touchId = null;
+
+      if (cancelled || wasDraggingHandle || longPressFired) {
+        if (!cancelled) e.preventDefault();
+        return;
+      }
+      if (moved) return;
+
+      const term = xtermRef.current;
+      if (!term) return;
+
+      if (wasFocused) {
+        // Prevent WebKit's synthetic mousedown blur on canvas so iPad keyboard NEVER closes & reopens
+        e.preventDefault();
+      } else if (!hadSelectionAtStart && !term.hasSelection()) {
+        // Keyboard was closed & user tapped terminal cleanly: open keyboard once
+        e.preventDefault();
+        term.focus();
+      }
+    };
+
+    const onTouchEnd = (e: TouchEvent) => finishTouch(e, false);
+    const onTouchCancel = (e: TouchEvent) => finishTouch(e, true);
+
+    wrap.addEventListener('touchstart', onTouchStart, { passive: false });
+    wrap.addEventListener('touchmove', onTouchMove, { passive: false });
+    wrap.addEventListener('touchend', onTouchEnd, { passive: false });
+    wrap.addEventListener('touchcancel', onTouchCancel, { passive: true });
+
+    return () => {
+      wrap.removeEventListener('touchstart', onTouchStart);
+      wrap.removeEventListener('touchmove', onTouchMove);
+      wrap.removeEventListener('touchend', onTouchEnd);
+      wrap.removeEventListener('touchcancel', onTouchCancel);
+    };
+  }, [applyEndpoints, clearSelection, driveHandleDrag, stopEdgeScroll]);
 
   // Initialize xterm instance once per tab mount
   useEffect(() => {
@@ -383,7 +694,6 @@ export function TerminalPane({ paneId, tab }: TerminalPaneProps) {
 
     term.open(el);
 
-    // Harden xterm's hidden textarea for iPadOS (disable autocorrect/autocapitalize & track focus)
     const ta = term.textarea;
     const onTaFocus = () => setKeyboardOpen(true);
     const onTaBlur = () => setKeyboardOpen(false);
@@ -396,7 +706,7 @@ export function TerminalPane({ paneId, tab }: TerminalPaneProps) {
       ta.addEventListener('blur', onTaBlur);
     }
 
-    // Handle ⌘C (copy selection), ⌘V (paste from native clipboard), ⌘A (select all)
+    // Hardware keyboard shortcuts: ⌘C copies selection, ⌘V pastes via native clipboard, ⌘A selects all
     term.attachCustomKeyEventHandler((ev: KeyboardEvent) => {
       if (ev.type !== 'keydown') return true;
       if (ev.metaKey && !ev.ctrlKey && !ev.altKey) {
@@ -411,7 +721,7 @@ export function TerminalPane({ paneId, tab }: TerminalPaneProps) {
           return false;
         }
         if (k === 'a') {
-          term.selectAll();
+          handleSelectAll();
           return false;
         }
       }
@@ -440,7 +750,21 @@ export function TerminalPane({ paneId, tab }: TerminalPaneProps) {
     fitRef.current = fit;
 
     const selDisp = term.onSelectionChange(() => {
-      setSelectedText(term.getSelection());
+      const txt = term.getSelection();
+      setSelectedText(txt);
+      if (!txt) {
+        selEndpointsRef.current = null;
+        setShowHandles(false);
+        setOverlayLayout(null);
+      } else if (selEndpointsRef.current) {
+        recomputeOverlayLayout();
+      }
+    });
+
+    const scrollDisp = term.onScroll(() => {
+      if (selEndpointsRef.current) {
+        recomputeOverlayLayout();
+      }
     });
 
     const dataDisp = term.onData((data) => {
@@ -474,6 +798,9 @@ export function TerminalPane({ paneId, tab }: TerminalPaneProps) {
                 .catch(() => {});
             }
           }
+          if (selEndpointsRef.current) {
+            recomputeOverlayLayout();
+          }
         } catch {
           // ignore transient layout errors
         }
@@ -496,6 +823,7 @@ export function TerminalPane({ paneId, tab }: TerminalPaneProps) {
         ta.removeEventListener('blur', onTaBlur);
       }
       selDisp.dispose();
+      scrollDisp.dispose();
       dataDisp.dispose();
       resizeObserver.disconnect();
       window.removeEventListener('blur', onBlur);
@@ -533,11 +861,14 @@ export function TerminalPane({ paneId, tab }: TerminalPaneProps) {
               .catch(() => {});
           }
         }
+        if (selEndpointsRef.current) {
+          recomputeOverlayLayout();
+        }
       } catch {
         // ignore
       }
     }
-  }, [fontSize]);
+  }, [fontSize, recomputeOverlayLayout]);
 
   // Create/attach remote PTY and subscribe to binary TerminalStreamFrame v1 + JSON events
   useEffect(() => {
@@ -775,104 +1106,62 @@ export function TerminalPane({ paneId, tab }: TerminalPaneProps) {
     );
   };
 
-  // Prevent mouse/trackpad clicks on xterm canvas from blurring the active textarea (fixes keyboard flash)
+  // Mouse/trackpad on terminal: prevent blurring focused textarea (zero keyboard flash), allow native xterm drag selection
   const handleTerminalMouseDown = (e: React.MouseEvent) => {
     const ta = xtermRef.current?.textarea;
     if (ta && document.activeElement === ta) {
-      // Prevents WebKit from blurring textarea -> keyboard stays rock-steady while xterm still handles selection drag
       e.preventDefault();
     }
-  };
-
-  // Touch handlers: prevent keyboard close/reopen bounce on tap, allow smooth scroll on drag, long-press enters Select Mode
-  const handleTerminalTouchStart = (e: React.TouchEvent) => {
-    if (selectMode || e.touches.length !== 1) return;
-    const t = e.touches[0]!;
-    const ta = xtermRef.current?.textarea;
-    const wasFocused = Boolean(ta && document.activeElement === ta);
-    const g = gestureRef.current;
-    if (g.timer) clearTimeout(g.timer);
-    g.active = true;
-    g.x = t.clientX;
-    g.y = t.clientY;
-    g.moved = false;
-    g.wasFocused = wasFocused;
-    g.longPressFired = false;
-    g.timer = setTimeout(() => {
-      if (g.active && !g.moved) {
-        g.longPressFired = true;
-        enterSelectMode();
-      }
-    }, 450);
-  };
-
-  const handleTerminalTouchMove = (e: React.TouchEvent) => {
-    const g = gestureRef.current;
-    if (!g.active || e.touches.length !== 1) return;
-    const t = e.touches[0]!;
-    if (Math.hypot(t.clientX - g.x, t.clientY - g.y) > 10) {
-      g.moved = true;
-      if (g.timer) {
-        clearTimeout(g.timer);
-        g.timer = null;
-      }
+    // Clear touch handles if starting a fresh trackpad/mouse selection
+    if (selEndpointsRef.current) {
+      selEndpointsRef.current = null;
+      setShowHandles(false);
+      setOverlayLayout(null);
     }
   };
 
-  const handleTerminalTouchEnd = (e: React.TouchEvent) => {
-    const g = gestureRef.current;
-    if (g.timer) {
-      clearTimeout(g.timer);
-      g.timer = null;
-    }
-    if (!g.active) return;
-    const { moved, wasFocused, longPressFired } = g;
-    g.active = false;
-
-    if (longPressFired) {
-      e.preventDefault();
-      return;
-    }
-    if (moved) {
-      // User scrolled the terminal; never bounce focus/keyboard
-      return;
-    }
-    const term = xtermRef.current;
-    if (!term) return;
-
-    if (wasFocused) {
-      // Already focused: prevent WebKit's synthetic mousedown blur on canvas so keyboard NEVER closes & reopens!
-      e.preventDefault();
-      if (term.hasSelection()) {
-        term.clearSelection();
-      }
-    } else if (!term.hasSelection()) {
-      // Keyboard is closed and user tapped terminal: open keyboard cleanly once
-      term.focus();
-    }
-  };
-
-  const handleTerminalTouchCancel = () => {
-    const g = gestureRef.current;
-    if (g.timer) {
-      clearTimeout(g.timer);
-      g.timer = null;
-    }
-    g.active = false;
-  };
-
-  // Mouse/trackpad tap when unfocused: focus terminal only if not ending a drag selection
   const handleTerminalMouseUp = () => {
     const term = xtermRef.current;
-    if (!term || selectMode) return;
+    if (!term) return;
     if (!term.hasSelection() && document.activeElement !== term.textarea) {
       term.focus();
     }
   };
 
+  // Pointer/mouse dragging for the custom handles (lets iPad trackpad/Apple Pencil adjust handles too)
+  const startPointerHandleDrag = (
+    handle: 'start' | 'end',
+    e: React.PointerEvent<HTMLDivElement>
+  ) => {
+    if (e.pointerType === 'touch') return; // Touch handled by non-passive native listeners
+    e.preventDefault();
+    e.stopPropagation();
+    activeHandleRef.current = handle;
+    e.currentTarget.setPointerCapture(e.pointerId);
+  };
+
+  const movePointerHandleDrag = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (e.pointerType === 'touch' || !activeHandleRef.current) return;
+    e.preventDefault();
+    driveHandleDrag(activeHandleRef.current, e.clientX, e.clientY);
+  };
+
+  const endPointerHandleDrag = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (e.pointerType === 'touch') return;
+    activeHandleRef.current = null;
+    stopEdgeScroll();
+    try {
+      if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+        e.currentTarget.releasePointerCapture(e.pointerId);
+      }
+    } catch {
+      // ignore
+    }
+  };
+
   const keepFocus = (e: React.SyntheticEvent) => e.preventDefault();
-  const hasLiveSelection = !selectMode && selectedText.length > 0;
-  const activeDomSel = domSelectionText.trim();
+  const hasSelection = selectedText.length > 0;
+  const stemH = overlayLayout ? Math.max(12, Math.round(overlayLayout.cellH)) : 16;
 
   return (
     <div className="flex flex-col h-full w-full min-h-0 bg-editor-surface overflow-hidden relative">
@@ -904,21 +1193,21 @@ export function TerminalPane({ paneId, tab }: TerminalPaneProps) {
         </div>
 
         <div className="flex items-center gap-1 shrink-0 relative" ref={agentMenuRef}>
-          {/* Select Mode quick toggle (for iPad finger selection) */}
+          {/* One-tap In-Place Selection Toggle */}
           <button
             type="button"
             onPointerDown={keepFocus}
             onMouseDown={keepFocus}
-            onClick={() => (selectMode ? exitSelectMode() : enterSelectMode())}
+            onClick={handleToggleSelectMode}
             className={cn(
               'h-6 px-2 rounded-[7px] border text-[11px] font-medium inline-flex items-center gap-1 cursor-pointer transition-colors',
-              selectMode
+              showHandles || hasSelection
                 ? 'bg-ai-action/18 text-ai-action border-ai-action/45'
                 : 'border-border bg-card [box-shadow:var(--shadow-button),var(--highlight-rim)] text-foreground hover:bg-surface'
             )}
           >
             <TextSelect className="w-3 h-3" />
-            <span>{selectMode ? 'Done' : 'Select'}</span>
+            <span>{showHandles || hasSelection ? 'Done' : 'Select'}</span>
           </button>
 
           {/* Quick-launch TUI AI Agent dropdown */}
@@ -973,32 +1262,88 @@ export function TerminalPane({ paneId, tab }: TerminalPaneProps) {
         </div>
       )}
 
-      {/* Viewport Wrapper (Live XTerm + Floating Selection Actions + Native iPad Select Mode Overlay) */}
-      <div className="relative flex-1 min-h-0 overflow-hidden">
-        {/* Live XTerm Viewport */}
+      {/* Live XTerm + In-Place Touch Selection Handles + Floating Selection Action Pill */}
+      <div
+        ref={viewportWrapRef}
+        className="relative flex-1 min-h-0 overflow-hidden"
+      >
         <div
           ref={containerRef}
           onMouseDown={handleTerminalMouseDown}
           onMouseUp={handleTerminalMouseUp}
-          onTouchStart={handleTerminalTouchStart}
-          onTouchMove={handleTerminalTouchMove}
-          onTouchEnd={handleTerminalTouchEnd}
-          onTouchCancel={handleTerminalTouchCancel}
           className="h-full w-full orca-xterm-container"
         />
 
-        {/* Floating Selection Action Bar (for mouse/trackpad xterm selection) */}
-        {hasLiveSelection && (
+        {/* In-Place Selection Drag Handles (anchored directly on live colored terminal cells) */}
+        {showHandles && overlayLayout && (
+          <>
+            {overlayLayout.startVisible && (
+              <div
+                data-sel-handle="start"
+                role="slider"
+                aria-label="Selection start handle"
+                onPointerDown={(e) => startPointerHandleDrag('start', e)}
+                onPointerMove={movePointerHandleDrag}
+                onPointerUp={endPointerHandleDrag}
+                onPointerCancel={endPointerHandleDrag}
+                style={{
+                  left: `${overlayLayout.startX}px`,
+                  top: `${overlayLayout.startY}px`,
+                }}
+                className="orca-term-handle orca-term-handle-start"
+              >
+                <span className="orca-term-handle-dot" />
+                <span
+                  className="orca-term-handle-stem"
+                  style={{ height: `${stemH}px` }}
+                />
+              </div>
+            )}
+
+            {overlayLayout.endVisible && (
+              <div
+                data-sel-handle="end"
+                role="slider"
+                aria-label="Selection end handle"
+                onPointerDown={(e) => startPointerHandleDrag('end', e)}
+                onPointerMove={movePointerHandleDrag}
+                onPointerUp={endPointerHandleDrag}
+                onPointerCancel={endPointerHandleDrag}
+                style={{
+                  left: `${overlayLayout.endX}px`,
+                  top: `${overlayLayout.endY}px`,
+                }}
+                className="orca-term-handle orca-term-handle-end"
+              >
+                <span
+                  className="orca-term-handle-stem"
+                  style={{ height: `${stemH}px` }}
+                />
+                <span className="orca-term-handle-dot" />
+              </div>
+            )}
+          </>
+        )}
+
+        {/* Floating Selection Action Pill (works for BOTH touch handles and trackpad/mouse selection) */}
+        {hasSelection && (
           <div
+            ref={menuRef}
             role="toolbar"
             aria-label="Selection actions"
             onPointerDown={keepFocus}
             onMouseDown={keepFocus}
-            className="absolute top-2.5 right-3 z-20 orca-popover rounded-[12px] px-2 py-1.5 flex items-center gap-1 animate-orca-in"
+            style={
+              overlayLayout
+                ? {
+                    left: `${overlayLayout.menuLeft}px`,
+                    top: `${overlayLayout.menuTop}px`,
+                    transform: overlayLayout.menuAbove ? 'translateY(-100%)' : 'none',
+                  }
+                : { right: '12px', top: '10px' }
+            }
+            className="absolute z-30 orca-popover rounded-[12px] px-1.5 py-1 flex items-center gap-1 animate-orca-in select-none"
           >
-            <span className="px-1.5 text-[10.5px] font-mono text-muted-foreground orca-tabular">
-              {selectedText.length} chars
-            </span>
             <button
               type="button"
               onPointerDown={keepFocus}
@@ -1017,14 +1362,22 @@ export function TerminalPane({ paneId, tab }: TerminalPaneProps) {
               type="button"
               onPointerDown={keepFocus}
               onMouseDown={keepFocus}
+              onClick={handleSelectAll}
+              className="h-7 px-2 rounded-[8px] bg-surface border border-border text-[11px] font-medium text-foreground inline-flex items-center gap-1 hover-surface cursor-pointer"
+            >
+              <span>All</span>
+            </button>
+            <button
+              type="button"
+              onPointerDown={keepFocus}
+              onMouseDown={keepFocus}
               onClick={() => {
                 sendInput(selectedText);
-                xtermRef.current?.clearSelection();
-                setSelectedText('');
+                clearSelection();
                 nativeBridge.haptic('light');
               }}
               className="h-7 px-2 rounded-[8px] bg-surface border border-border text-[11px] font-medium text-foreground inline-flex items-center gap-1 hover-surface cursor-pointer"
-              title="Send selected text to terminal"
+              title="Paste selection into terminal"
             >
               <CornerDownLeft className="w-3 h-3" />
               <span>Send</span>
@@ -1037,7 +1390,7 @@ export function TerminalPane({ paneId, tab }: TerminalPaneProps) {
               className="h-7 px-2 rounded-[8px] bg-ai-action/15 border border-ai-action/35 text-[11px] font-medium text-ai-action inline-flex items-center gap-1 hover:bg-ai-action/25 cursor-pointer"
             >
               <Bot className="w-3 h-3" />
-              <span>Ask Agent</span>
+              <span>Agent</span>
             </button>
             <button
               type="button"
@@ -1053,110 +1406,12 @@ export function TerminalPane({ paneId, tab }: TerminalPaneProps) {
               type="button"
               onPointerDown={keepFocus}
               onMouseDown={keepFocus}
-              onClick={() => {
-                xtermRef.current?.clearSelection();
-                setSelectedText('');
-              }}
+              onClick={clearSelection}
               aria-label="Clear selection"
               className="h-7 w-7 rounded-[8px] text-muted-foreground hover:text-foreground hover-surface inline-flex items-center justify-center cursor-pointer"
             >
               <X className="w-3.5 h-3.5" />
             </button>
-          </div>
-        )}
-
-        {/* Native iPadOS Touch Selection Overlay (real selectable text with iOS drag handles & action bar) */}
-        {selectMode && (
-          <div className="absolute inset-0 z-30 flex flex-col bg-editor-surface animate-orca-fade">
-            <div
-              onPointerDown={keepFocus}
-              onMouseDown={keepFocus}
-              className="px-3 py-2 border-b border-border bg-sidebar/95 backdrop-blur-md flex flex-wrap items-center justify-between gap-2 shrink-0 select-none"
-            >
-              <div className="flex items-center gap-2 min-w-0">
-                <Badge variant="ai">Select Mode</Badge>
-                <span className="text-[11px] text-muted-foreground truncate">
-                  {activeDomSel
-                    ? `${activeDomSel.length} chars selected`
-                    : 'Tap & drag handles to select text'}
-                </span>
-              </div>
-              <div className="flex items-center gap-1.5 shrink-0">
-                <Button
-                  size="xs"
-                  variant="primary"
-                  icon={
-                    copiedFlash ? (
-                      <Check className="w-3 h-3" />
-                    ) : (
-                      <ClipboardCopy className="w-3 h-3" />
-                    )
-                  }
-                  onClick={() => {
-                    const txt =
-                      window.getSelection()?.toString() ||
-                      domSelectionText ||
-                      (xtermRef.current
-                        ? extractTerminalText(xtermRef.current, 'visible')
-                        : selectBufferText);
-                    void copyString(txt);
-                  }}
-                >
-                  {copiedFlash
-                    ? 'Copied'
-                    : activeDomSel
-                      ? 'Copy Selected'
-                      : 'Copy Screen'}
-                </Button>
-                <Button
-                  size="xs"
-                  variant="secondary"
-                  onClick={() => void copyString(selectBufferText)}
-                >
-                  Copy All
-                </Button>
-                <Button
-                  size="xs"
-                  variant="secondary"
-                  icon={<Bot className="w-3 h-3 text-ai-action" />}
-                  onClick={() => {
-                    const txt =
-                      window.getSelection()?.toString() ||
-                      domSelectionText ||
-                      (xtermRef.current
-                        ? extractTerminalText(xtermRef.current, 'visible')
-                        : selectBufferText);
-                    handleAskAgentWithText(txt);
-                  }}
-                >
-                  Ask Agent
-                </Button>
-                <IconButton
-                  label="Share text"
-                  size="xs"
-                  onClick={() => {
-                    const txt =
-                      window.getSelection()?.toString() ||
-                      domSelectionText ||
-                      selectBufferText;
-                    void nativeBridge.shareText(txt, 'Terminal Output');
-                  }}
-                >
-                  <Share2 className="w-3.5 h-3.5" />
-                </IconButton>
-                <Button size="xs" variant="ghost" onClick={exitSelectMode}>
-                  Done
-                </Button>
-              </div>
-            </div>
-
-            <pre
-              ref={selectPreRef}
-              style={{ fontSize: `${fontSize}px`, lineHeight: 1.35 }}
-              className="flex-1 min-h-0 overflow-auto orca-scroll orca-term-select-overlay m-0 px-3 py-2.5 text-foreground whitespace-pre-wrap break-all"
-            >
-              {selectBufferText}
-            </pre>
           </div>
         )}
       </div>
@@ -1165,8 +1420,8 @@ export function TerminalPane({ paneId, tab }: TerminalPaneProps) {
       <TerminalAccessoryBar
         ctrlArmed={ctrlArmed}
         altArmed={altArmed}
-        hasSelection={hasLiveSelection || Boolean(activeDomSel)}
-        selectMode={selectMode}
+        hasSelection={hasSelection}
+        selectMode={showHandles || hasSelection}
         keyboardOpen={keyboardOpen}
         copiedFlash={copiedFlash}
         onToggleCtrl={() => {
@@ -1182,8 +1437,9 @@ export function TerminalPane({ paneId, tab }: TerminalPaneProps) {
         onSendRaw={sendInput}
         onCopy={handleCopyAction}
         onPaste={() => void handlePaste()}
-        onToggleSelectMode={() => (selectMode ? exitSelectMode() : enterSelectMode())}
+        onToggleSelectMode={handleToggleSelectMode}
         onClear={() => {
+          clearSelection();
           xtermRef.current?.clear();
           if (terminalIdRef.current) {
             void terminalApi.clearBuffer(terminalIdRef.current).catch(() => {});
@@ -1197,7 +1453,6 @@ export function TerminalPane({ paneId, tab }: TerminalPaneProps) {
               document.activeElement.blur();
             }
           } else {
-            if (selectMode) exitSelectMode();
             xtermRef.current?.focus();
           }
         }}

@@ -43,6 +43,11 @@ import {
   normalizeLinearTaskItem,
   unwrapForkEnvelope
 } from '../src/rpc'
+import {
+  findWordRangeInLine,
+  normalizeSelectionEndpoints,
+  selectionCharLength
+} from '../src/workbench/terminalSelection'
 
 describe('pairing protocol', () => {
   const sampleOffer: PairingOffer = {
@@ -443,5 +448,20 @@ describe('RPC helpers (unwrapForkEnvelope, createUnifiedDiff, createMutationEnve
     expect(github.author).toBe('octocat')
     expect(github.labels).toEqual(['enhancement', 'ui'])
     expect(github.repoId).toBe('repo-1')
+  })
+
+  it('computes word bounds and multi-line selection ranges cleanly for in-place terminal selection', () => {
+    const line = 'error in src/workbench/TerminalPane.tsx:42 failed'
+    // Tap inside "src/workbench/TerminalPane.tsx:42"
+    expect(findWordRangeInLine(line, 18, 80)).toEqual({ startCol: 9, endCol: 41 })
+    // Tap on whitespace just after "error"
+    expect(findWordRangeInLine(line, 5, 80)).toEqual({ startCol: 0, endCol: 4 })
+
+    const reversed = normalizeSelectionEndpoints({
+      anchor: { col: 10, row: 5 },
+      focus: { col: 2, row: 3 }
+    })
+    expect(reversed).toEqual({ start: { col: 2, row: 3 }, end: { col: 10, row: 5 } })
+    expect(selectionCharLength(reversed.start, reversed.end, 80)).toBe(2 * 80 + 9)
   })
 })
