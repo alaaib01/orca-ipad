@@ -1,0 +1,285 @@
+import React, { useCallback, useEffect, useState } from 'react';
+import { Play, Plus, Square, Zap } from 'lucide-react';
+import { automationsApi, type AutomationSummary } from '@/rpc';
+import { nativeBridge } from '@/native/bridge';
+import { Badge, Button, EmptyState, LoadingState, Modal, cn } from '@/components/ui';
+import { PageFrame, extractList } from '../PageShell';
+
+export function AutomationsPage() {
+  const [items, setItems] = useState<AutomationSummary[]>([]);
+  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [runs, setRuns] = useState<Array<Record<string, unknown>>>([]);
+  const [loading, setLoading] = useState(false);
+  const [busyId, setBusyId] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+
+  const [createOpen, setCreateOpen] = useState(false);
+  const [newName, setNewName] = useState('');
+  const [newSchedule, setNewSchedule] = useState('0 * * * *');
+  const [newPrompt, setNewPrompt] = useState('');
+
+  const load = useCallback(async () => {
+    setLoading(true);
+    setError(null);
+    try {
+      const res = await automationsApi.list();
+      const list = extractList<AutomationSummary>(res);
+      setItems(list);
+      if (list.length > 0 && !selectedId) setSelectedId(list[0].id);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to load automations');
+    } finally {
+      setLoading(false);
+    }
+  }, [selectedId]);
+
+  useEffect(() => {
+    void load();
+  }, [load]);
+
+  const selected = items.find((i) => i.id === selectedId) ?? items[0] ?? null;
+
+  useEffect(() => {
+    if (!selected) {
+      setRuns([]);
+      return;
+    }
+    void automationsApi
+      .runs(selected.id)
+      .then((res) => setRuns(extractList<Record<string, unknown>>(res)))
+      .catch(() => setRuns([]));
+  }, [selected]);
+
+  const handleToggle = async (item: AutomationSummary) => {
+    setBusyId(item.id);
+    try {
+      await automationsApi.update(item.id, { enabled: !item.enabled });
+      nativeBridge.haptic('light');
+      await load();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to toggle automation');
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const handleRunNow = async (item: AutomationSummary) => {
+    setBusyId(item.id);
+    try {
+      await automationsApi.runNow(item.id);
+      nativeBridge.haptic('success');
+      const r = await automationsApi.runs(item.id);
+      setRuns(extractList<Record<string, unknown>>(r));
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to run automation');
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const handleCreate = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!newName.trim()) return;
+    setBusyId('__create__');
+    try {
+      await automationsApi.create({
+        name: newName.trim(),
+        schedule: newSchedule.trim() || undefined,
+        prompt: newPrompt.trim() || undefined,
+        enabled: true,
+      });
+      setCreateOpen(false);
+      setNewName('');
+      setNewPrompt('');
+      await load();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to create automation');
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  return (
+    <PageFrame
+      title="Automations"
+      subtitle="Scheduled & event-driven host workflows"
+      icon={<Zap className="w-4 h-4" />}
+      loading={loading}
+      error={error}
+      onRefresh={() => void load()}
+      onClearError={() => setError(null)}
+      actions={
+        <Button size="xs" variant="primary" icon={<Plus className="w-3.5 h-3.5" />} onClick={() => setCreateOpen(true)}>
+          New Automation
+        </Button>
+      }
+    >
+      <div className="h-full flex flex-col md:flex-row overflow-hidden">
+        <div className="w-full md:w-[340px] border-b md:border-b-0 md:border-r border-border overflow-y-auto orca-scroll p-2 space-y-1 shrink-0">
+          {loading && items.length === 0 ? (
+            <LoadingState compact label="Loading automations…" />
+          ) : items.length === 0 ? (
+            <EmptyState
+              compact
+              icon={<Zap className="w-4 h-4" />}
+              title="No automations yet"
+              description="Create scheduled agent runs that execute on your remote Orca host."
+            />
+          ) : (
+            items.map((item) => {
+              const active = selected?.id === item.id;
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  onClick={() => setSelectedId(item.id)}
+                  className={cn(
+                    'w-full text-left p-2.5 rounded-xl border transition-colors cursor-pointer space-y-1',
+                    active ? 'bg-muted border-border' : 'bg-card/50 border-transparent hover-surface'
+                  )}
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-xs font-medium text-foreground truncate">{item.name}</span>
+                    <Badge variant={item.enabled ? 'success' : 'neutral'}>
+                      {item.enabled ? 'Enabled' : 'Paused'}
+                    </Badge>
+                  </div>
+                  {item.schedule && (
+                    <div className="font-mono text-[10.5px] text-muted-foreground">{item.schedule}</div>
+                  )}
+                </button>
+              );
+            })
+          )}
+        </div>
+
+        <div className="flex-1 min-w-0 overflow-y-auto orca-scroll p-4 sm:p-6">
+          {selected ? (
+            <div className="max-w-2xl space-y-5">
+              <div className="flex items-start justify-between gap-3">
+                <div className="space-y-1">
+                  <h2 className="text-base font-semibold text-foreground">{selected.name}</h2>
+                  {selected.schedule && (
+                    <p className="font-mono text-xs text-muted-foreground">Schedule: {selected.schedule}</p>
+                  )}
+                </div>
+                <div className="flex items-center gap-1.5">
+                  <Button
+                    size="xs"
+                    variant="secondary"
+                    loading={busyId === selected.id}
+                    onClick={() => void handleToggle(selected)}
+                  >
+                    {selected.enabled ? 'Pause' : 'Enable'}
+                  </Button>
+                  <Button
+                    size="xs"
+                    variant="primary"
+                    icon={<Play className="w-3.5 h-3.5" />}
+                    loading={busyId === selected.id}
+                    onClick={() => void handleRunNow(selected)}
+                  >
+                    Run Now
+                  </Button>
+                </div>
+              </div>
+
+              <div className="space-y-2">
+                <h3 className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">
+                  Recent Runs ({runs.length})
+                </h3>
+                {runs.length === 0 ? (
+                  <EmptyState compact title="No runs recorded yet" />
+                ) : (
+                  <div className="space-y-1.5">
+                    {runs.map((run, idx) => {
+                      const runId = String(run.id ?? idx);
+                      const status = String(run.status ?? 'completed');
+                      return (
+                        <div
+                          key={runId}
+                          className="flex items-center justify-between gap-2 px-3 py-2 rounded-lg border border-border bg-card text-xs"
+                        >
+                          <div className="min-w-0">
+                            <div className="font-mono text-[11px] text-foreground truncate">{runId}</div>
+                            {Boolean(run.startedAt) && (
+                              <div className="text-[10.5px] text-muted-foreground">
+                                {new Date(String(run.startedAt)).toLocaleString()}
+                              </div>
+                            )}
+                          </div>
+                          <div className="flex items-center gap-1.5">
+                            <Badge variant={status === 'running' ? 'warning' : status === 'failed' ? 'danger' : 'success'}>
+                              {status}
+                            </Badge>
+                            {status === 'running' && (
+                              <Button
+                                size="xs"
+                                variant="danger"
+                                icon={<Square className="w-3 h-3" />}
+                                onClick={() => void automationsApi.cancelRun(runId).then(() => load())}
+                              >
+                                Cancel
+                              </Button>
+                            )}
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            </div>
+          ) : (
+            <EmptyState icon={<Zap className="w-5 h-5" />} title="Select an automation" />
+          )}
+        </div>
+      </div>
+
+      <Modal
+        open={createOpen}
+        onClose={() => setCreateOpen(false)}
+        title="New Automation"
+        footer={
+          <>
+            <Button variant="ghost" onClick={() => setCreateOpen(false)}>Cancel</Button>
+            <Button variant="primary" loading={busyId === '__create__'} onClick={(e) => void handleCreate(e)}>
+              Create
+            </Button>
+          </>
+        }
+      >
+        <form onSubmit={(e) => void handleCreate(e)} className="space-y-3">
+          <div className="space-y-1">
+            <label className="text-xs font-medium text-foreground">Name</label>
+            <input
+              value={newName}
+              onChange={(e) => setNewName(e.target.value)}
+              placeholder="Nightly test & triage"
+              className="w-full h-9 px-2.5 rounded-lg bg-surface border border-border text-xs text-foreground"
+            />
+          </div>
+          <div className="space-y-1">
+            <label className="text-xs font-medium text-foreground">Cron Schedule</label>
+            <input
+              value={newSchedule}
+              onChange={(e) => setNewSchedule(e.target.value)}
+              placeholder="0 * * * *"
+              className="w-full h-9 px-2.5 rounded-lg bg-surface border border-border text-xs font-mono text-foreground"
+            />
+          </div>
+          <div className="space-y-1">
+            <label className="text-xs font-medium text-foreground">Instructions / Prompt</label>
+            <textarea
+              rows={3}
+              value={newPrompt}
+              onChange={(e) => setNewPrompt(e.target.value)}
+              placeholder="Run test suite and summarize regressions…"
+              className="w-full p-2.5 rounded-lg bg-surface border border-border text-xs text-foreground resize-none"
+            />
+          </div>
+        </form>
+      </Modal>
+    </PageFrame>
+  );
+}

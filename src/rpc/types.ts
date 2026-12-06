@@ -1,0 +1,243 @@
+/**
+ * Shared RPC domain types for Orca for iPad.
+ * Designed to match the responses of `orca-new` Desktop / `orcad` RPC v3 methods.
+ */
+
+export interface HostInfo {
+  runtimeId?: string
+  version?: string
+  orcaVersion?: string
+  hostname?: string
+  platform?: string
+  arch?: string
+  protocolVersion?: number
+  uptimeMs?: number
+  capabilities?: string[]
+  [key: string]: unknown
+}
+
+export interface RepoSummary {
+  id: string
+  name: string
+  path: string
+  baseRef?: string
+  hidden?: boolean
+  kind?: 'git' | 'folder'
+  remoteUrl?: string
+  [key: string]: unknown
+}
+
+export interface WorktreeSummary {
+  id: string
+  repoId: string
+  name: string
+  branch: string
+  path: string
+  isMain?: boolean
+  archived?: boolean
+  agentStatus?: 'idle' | 'working' | 'question' | 'unread' | 'error'
+  dirtyCount?: number
+  ahead?: number
+  behind?: number
+  [key: string]: unknown
+}
+
+export interface TerminalSessionInfo {
+  id: string
+  terminal?: string
+  title?: string
+  cwd?: string
+  worktreeId?: string
+  cols?: number
+  rows?: number
+  agentId?: string | null
+  running?: boolean
+  status?: 'running' | 'exited' | 'sleeping'
+  [key: string]: unknown
+}
+
+export interface AgentSessionSummary {
+  id: string
+  title?: string
+  agentId: string
+  model?: string
+  effort?: string
+  cwd?: string
+  worktreeId?: string
+  status?: 'idle' | 'running' | 'waiting_approval' | 'waiting_question' | 'error'
+  updatedAt?: string
+  createdAt?: string
+  [key: string]: unknown
+}
+
+export interface AgentToolCall {
+  id: string
+  name: string
+  status: 'pending' | 'running' | 'completed' | 'error' | 'awaiting_approval'
+  input?: unknown
+  output?: unknown
+  error?: string
+}
+
+export interface AgentTurn {
+  id: string
+  role: 'user' | 'assistant' | 'system'
+  text: string
+  thinking?: string
+  toolCalls?: AgentToolCall[]
+  timestamp?: string
+  streaming?: boolean
+  [key: string]: unknown
+}
+
+export interface FileEntry {
+  name: string
+  path: string
+  kind: 'file' | 'directory' | 'symlink'
+  size?: number
+  mtimeMs?: number
+  ignored?: boolean
+  gitStatus?: string
+}
+
+export interface FileSearchMatch {
+  path: string
+  line: number
+  column?: number
+  text: string
+}
+
+export interface GitStatusEntry {
+  path: string
+  status: 'M' | 'A' | 'D' | 'R' | 'C' | 'U' | '?' | string
+  staged: boolean
+  origPath?: string
+}
+
+export interface GitStatus {
+  branch: string
+  upstream?: string | null
+  ahead?: number
+  behind?: number
+  entries: GitStatusEntry[]
+  merging?: boolean
+  rebasing?: boolean
+  [key: string]: unknown
+}
+
+export interface GitDiffFile {
+  path: string
+  oldPath?: string
+  status?: string
+  additions?: number
+  deletions?: number
+  patch: string
+  binary?: boolean
+}
+
+export interface GitCommitSummary {
+  hash: string
+  shortHash?: string
+  parents: string[]
+  author: string
+  date: string
+  subject: string
+  refs?: string[]
+}
+
+export interface TaskItem {
+  id: string
+  provider: 'github' | 'gitlab' | 'linear' | 'jira'
+  key: string
+  title: string
+  state: string
+  url?: string
+  assignee?: string
+  labels?: string[]
+  updatedAt?: string
+  [key: string]: unknown
+}
+
+export interface ActivityNotification {
+  id: string
+  type: string
+  title: string
+  body?: string
+  worktreeId?: string
+  read?: boolean
+  createdAt: string
+  [key: string]: unknown
+}
+
+export interface AutomationSummary {
+  id: string
+  name: string
+  enabled: boolean
+  schedule?: string
+  lastRunAt?: string
+  lastStatus?: string
+  [key: string]: unknown
+}
+
+export interface ArtifactSummary {
+  id: string
+  title: string
+  kind?: string
+  url?: string
+  createdAt?: string
+  shared?: boolean
+  [key: string]: unknown
+}
+
+export interface SkillSummary {
+  id: string
+  name: string
+  description?: string
+  installed?: boolean
+  source?: string
+  [key: string]: unknown
+}
+
+export interface PluginSummary {
+  id: string
+  name: string
+  version?: string
+  enabled: boolean
+  description?: string
+  [key: string]: unknown
+}
+
+export interface ListeningPortInfo {
+  port: number
+  pid?: number
+  process?: string
+  address?: string
+  url?: string
+  [key: string]: unknown
+}
+
+export interface ForkFeatureFlags {
+  gitControl: boolean
+  plans: boolean
+  reports: boolean
+  orchestra: boolean
+  skillsContext: boolean
+  memoryMaintenance: boolean
+  promptRefiner: boolean
+  usage: boolean
+  graphify: boolean
+  mastery: boolean
+}
+
+export const DEFAULT_FORK_FEATURE_FLAGS: ForkFeatureFlags = {
+  gitControl: true,
+  plans: true,
+  reports: true,
+  orchestra: true,
+  skillsContext: true,
+  memoryMaintenance: true,
+  promptRefiner: true,
+  usage: true,
+  graphify: true,
+  mastery: true
+}

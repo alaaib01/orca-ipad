@@ -1,0 +1,90 @@
+# Orca for iPad — Implementation & Architecture Living Spec
+
+## 1. Mission & Product Direction
+A complete, production-quality, iPad-first engineering workstation connecting to a **single remote Orca host** (`orca-new` Desktop or headless `orcad` / `orca serve`). All execution (terminals, AI coding agents, AI provider subscriptions, git, worktrees, files, builds, tests, and private fork workflows) runs on the remote host and survives iPad disconnection or suspension.
+
+## 2. Discovered `orca-new` Capabilities
+- **Remote Server & Wire Protocol**:
+  - WebSocket + HTTP server on default port `6768` (`src/main/runtime/rpc/transports/websocket/ws-transport.ts`), bindable to LAN/Tailscale/loopback.
+  - Pairing URL `orca://pair?code=<base64url>` (v2 `PairingOffer`: `endpoint`, `deviceToken`, `publicKeyB64`, `pairedDeviceId`, `scope`, `hostDescriptor`, optional `relay`).
+  - **E2EE v2** (`orca-mobile-e2ee/v2`): `e2ee_hello` / `e2ee_ready` handshake with X25519 + 32-byte nonces + HKDF transcript binding + `xsalsa20-poly1305` (or `aes-256-gcm`) framing v2 for both `'text'` (JSON-RPC) and `'binary'` (terminal stream) frames.
+  - **JSON-RPC v3** (`RUNTIME_PROTOCOL_VERSION = 3`, min `2`): `{ id, method, params }` requests + responses + server-pushed notifications/events.
+  - **Binary Terminal Stream v1** (`0x74`, v1, 16-byte LE header: kind, version, opcode, reserved, streamId u32, seq u64): `Output`, `SnapshotStart/Chunk/End`, `Resized`, `Error`, `Input`, `Resize`, `Subscribe/Unsubscribe`, `SnapshotRequest`, `Metadata`, `Ack`, `ClaimViewport`, `OutputSpan`, `SetOutputPaused`, `WriteUnavailable`, `InputAck`, `PausedOutputDropped`, `SetOutputCadence`.
+- **Core Capabilities**:
+  - Persistent PTY terminals (detached daemon + `orca-terminal-host` / `node-pty`).
+  - Dual AI Agents: 45+ TUI agents in PTYs (Claude, Codex, Gemini, OpenCode, Cursor, Copilot, Aider, etc.) + Structured Chat Sessions (`agentSession.*` RPCs: streaming turns, tool calls, approvals, questions, model/effort picker, slash commands, attachments, rewind, AI Vault history).
+  - Multi-account AI provider management & rate-limit tracking (Claude, Codex, Antigravity, Copilot, DeepSeek, Kimi, MiniMax, Grok, Cursor, OpenCode Go, etc.).
+  - Workspaces, Repositories, Git Worktrees, Folder Workspaces, Sparse Checkouts.
+  - File Explorer, Ripgrep Search, File Editing, Unified/Split Diffs, Git Staging/Commits/Branches/Graph/Conflicts, Listening Ports, PR Checks.
+  - Top-level views: Workbench, Tasks (GitHub/GitLab/Linear/Jira), Activity Inbox, Automations, Artifacts, Skills, Plugins, Workspace Disk Space, Bots, Settings.
+- **Private Fork Pages (10 Pages in 3 Collapsible Groups, all feature-flagged default ON)**:
+  - *Workflows*: **Git Control** (`fork.git-control.call`), **Plans** (`fork.plans.call`), **Reports** (`fork.reports.call`), **Orchestra** (`fork.orchestra.call`).
+  - *Agent tools*: **Skills & Agent Context** (`fork.skills-context.call`), **AI Memory Maintenance** (`fork.memoryMaintenance.*`), **Prompt Refiner** (`fork.promptRefiner.*`), **AI Usage** (`fork.usage.*` / provider usage RPCs).
+  - *Engineering*: **Graphify** (`fork.graphify.call`), **Engineering Mastery** (`fork.mastery.call`).
+  - *iPad Web Parity*: `fork.ipadParity.*` RPCs.
+
+## 3. Architecture Decisions
+- **Native iPadOS Shell (`ios/OrcaIPad.xcodeproj`)**:
+  - SwiftUI + `WKWebView` serving the bundled app over custom `orca-ipad://app/` `WKURLSchemeHandler` (secure context: `crypto.subtle`, WebSockets, IndexedDB).
+  - Native iOS Keychain storage (`KeychainStore.swift`) for the single remote host pairing record & device signing credentials.
+  - Native bridges (`NativeBridge.swift`): Haptics, iOS Share Sheet, Foreground/Background lifecycle notifications (triggering instant connection verification & terminal recovery), Hardware Keyboard shortcut forwarding (`⌘K`, `⌘T`, `⌘\`, `⌘B`, `⌘I`, `⌘1-5`, `⌘⇧F`).
+  - Supports iPadOS 17+, all orientations, Split View, Slide Over, Stage Manager, Local Network & Tailscale access.
+- **Purpose-Built iPad-First Workstation UI (`src/`)**:
+  - React 19 + TypeScript + Vite + Tailwind CSS v4 + Zustand + `@xterm/xterm` (+ fit, webgl, unicode11, web-links) + `tweetnacl` + `lucide-react` + `markdown-it`.
+  - **Adaptive 3-Tier Layout**:
+    - Compact / Portrait / Slide Over (`<= 768px`): Drawer sidebar + single focused pane + floating pane switcher.
+    - Standard Landscape (`769px – 1199px`, iPad 11" / mini): Collapsible 260px sidebar + 2-pane split workbench + slide-over right inspector.
+    - Large Landscape (`>= 1200px`, iPad Pro 13"): 52px Icon Rail + collapsible 272px Context Sidebar + multi-pane resizable Split Workbench + toggleable 340px Right Inspector.
+  - **Visual Identity**: Orca neutral monochrome light & dark themes (`Geist` + `SF Mono` + `Orca Nerd Font Symbols`), semantic agent status dots (working amber, question orange, unread blue, AI violet), high density with clean touch targets and `@media (hover: hover)` gating.
+
+## 4. Agent Ownership & Boundaries
+- **Hydrogen-1 (`hydrogen-core`)**: `src/protocol/`, `src/rpc/`, `src/native/`, `src/state/`, `ios/`, `scripts/`, `tests/`
+- **Hydrogen-2 (`hydrogen-ui`)**: `src/styles/`, `src/components/`, `src/shell/`, `src/workbench/`, `src/pages/`, `src/App.tsx`, `src/main.tsx`
+
+## 5. Integration Contracts (Shared between Hydrogen-1 and Hydrogen-2)
+
+### 5.1 Connection & Store Exports (`src/state/`)
+- `useConnectionStore`:
+  - State: `status: 'unpaired' | 'connecting' | 'authenticating' | 'connected' | 'reconnecting' | 'disconnected' | 'error'`, `pairing: PairingRecord | null`, `hostInfo: HostInfo | null`, `lastError: string | null`, `latencyMs: number | null`, `reconnectAttempt: number`, `manualDisconnect: boolean`
+  - Actions: `pairWithInput(input: string): Promise<void>`, `pairDirect(wsUrl: string, deviceToken?: string, publicKeyB64?: string): Promise<void>`, `connect(): Promise<void>`, `disconnect(): void`, `unpair(): Promise<void>`, `verifyOnForeground(): Promise<void>`
+- `useWorkspaceStore`:
+  - State: `repos: RepoSummary[]`, `worktrees: WorktreeSummary[]`, `activeWorktreeId: string | null`, `activeWorktreePath: string | null`, `loading: boolean`, `error: string | null`
+  - Actions: `refresh(): Promise<void>`, `selectWorktree(id: string): void`, `createWorktree(repoId: string, branch?: string, baseBranch?: string): Promise<WorktreeSummary>`, `removeWorktree(id: string): Promise<void>`
+- `useWorkbenchStore`:
+  - State: `layout: SplitNode` (recursive `'leaf' | 'split'` tree), `panes: Record<string, PaneTab[]>`, `activePaneId: string`, `activeTabByPane: Record<string, string>`
+  - Pane Tab Kinds: `'terminal' | 'agent-session' | 'editor' | 'diff' | 'git-graph'`
+  - Actions: `openTab(tab: Omit<PaneTab, 'id'>, paneId?: string): string`, `closeTab(paneId: string, tabId: string): void`, `setActiveTab(paneId: string, tabId: string): void`, `splitPane(paneId: string, direction: 'horizontal' | 'vertical', initialTab?: Omit<PaneTab, 'id'>): string`, `closePane(paneId: string): void`, `resizeSplit(splitId: string, ratio: number): void`, `setActivePane(paneId: string): void`
+- `useUiStore`:
+  - State: `theme: 'dark' | 'light' | 'system'`, `activeView: TopLevelViewId`, `sidebarOpen: boolean`, `inspectorOpen: boolean`, `inspectorTab: InspectorTabId`, `commandPaletteOpen: boolean`, `forkGroupsOpen: Record<'workflows' | 'agentTools' | 'engineering', boolean>`, `featureFlags: ForkFeatureFlags`
+  - `TopLevelViewId`: `'workbench' | 'tasks' | 'activity' | 'automations' | 'artifacts' | 'skills' | 'plugins' | 'space' | 'bots' | 'settings' | 'fork:git-control' | 'fork:plans' | 'fork:reports' | 'fork:orchestra' | 'fork:skills-context' | 'fork:memory-maintenance' | 'fork:prompt-refiner' | 'fork:usage' | 'fork:graphify' | 'fork:mastery'`
+  - `InspectorTabId`: `'files' | 'search' | 'git' | 'vault' | 'ports' | 'checks'`
+
+### 5.2 RPC Client (`src/rpc/index.ts`)
+- Exports singleton `orcaRpc` (with `.call<T>(method, params?)`, `.subscribe(event, handler)`, `.terminal` stream manager) and typed domain modules:
+  - `workspacesApi`, `terminalApi`, `agentApi`, `gitApi`, `filesApi`, `tasksApi`, `activityApi`, `automationsApi`, `artifactsApi`, `skillsApi`, `pluginsApi`, `spaceApi`, `botsApi`, `settingsApi`, `forkApi` (covering all 10 fork pages + `ipadParity`).
+
+### 5.3 Native Bridge (`src/native/bridge.ts`)
+- `nativeBridge`: `isNativeIPad`, `getPairingRecord()`, `savePairingRecord(json)`, `clearPairingRecord()`, `haptic(style)`, `shareText(text, title?)`, `onLifecycle(cb)`, `onHardwareShortcut(cb)`. Gracefully falls back to `localStorage` / Web APIs when running in a standard browser.
+
+## 6. Execution Phases & Progress
+
+| Phase | Owner | Scope | Status |
+|---|---|---|---|
+| 0 | Lead | Project init, dependencies, fonts/assets, `IMPLEMENTATION.md` | Done |
+| 1A | Hydrogen-1 | Wire protocol (`src/protocol/`), RPC adapters (`src/rpc/`), Native bridge (`src/native/`), Stores (`src/state/`), unit tests | Done (10/10 tests, 0 tsc errors) |
+| 1B | Hydrogen-2 | Design tokens (`src/styles/`), UI primitives (`src/components/`), Adaptive iPad Shell (`src/shell/`), PairingView, `App.tsx`/`main.tsx` | Done (0 tsc errors, Vite build ok) |
+| 2A | Hydrogen-1 | Native SwiftUI iPadOS App (`ios/OrcaIPad.xcodeproj` + Swift sources) & `scripts/build-ipad.sh` | Done (Xcode Simulator BUILD SUCCEEDED) |
+| 2B | Hydrogen-2 | Workbench Panes (`src/workbench/`: Terminal + Accessory Bar, Agent Chat, Editor, Diff, Git Graph) | Done (0 tsc errors, Vite build ok) |
+| 3A | Hydrogen-2 | Core Pages (`src/pages/core/`) & All 10 Private Fork Pages (`src/pages/fork/`) | Done (19 lazy chunks, 0 tsc errors) |
+| 3B | Hydrogen-1 | Real E2E test suite against live `orcad` host + wire-protocol verification | Done (14/14 tests incl. live E2EE v2 + PTY + reconnect) |
+| 4 | Lead | Integration review, visual/layout QA on iPad Simulator, bug fixes, final sign-off | Done |
+
+## 7. Verification Log
+- `pnpm typecheck` (`tsc --noEmit`): **0 errors**.
+- `pnpm test` (`vitest run`): **14/14 passed** (10 protocol/store unit tests + 4 live `orcad` E2E tests covering real E2EE v2 pairing, `status.get`/`repo.list`/`worktree.list`, `files.readDir`/`files.read`, real remote PTY execution `echo ORCA_IPAD_E2E_VERIFIED` over binary `TerminalStreamFrame` v1, resize, disconnect/reconnect PTY survival, `settings.get`, `agentSession.agents`, and `fork.plans.call`).
+- `pnpm build:web` (`vite build`): **Passed** (1,783 modules, 19 lazy page chunks).
+- `bash scripts/build-ipad.sh --sim` (`xcodebuild` for `iphonesimulator`): **BUILD SUCCEEDED** (0 warnings after removing redundant `UIDeviceFamily` from `Info.plist`).
+- **iPad Pro 13-inch (M5) Simulator**: Installed & launched `com.orca.ipad.workstation`; verified `orca-ipad://app/` CORS headers (`Access-Control-Allow-Origin`), native Keychain bridge (`SecItemCopyMatching_ios`), full-viewport WKWebView rendering (`1032x1324`), and dark-mode Orca logo contrast fix.
+
+## 8. Outstanding Issues
+- None. All core features, all 10 private fork pages, native iPadOS app shell, live E2EE v2 + binary PTY E2E tests, and iPad Simulator launch verified.

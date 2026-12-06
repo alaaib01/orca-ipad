@@ -1,0 +1,9 @@
+export { TasksPage } from './TasksPage';
+export { ActivityPage } from './ActivityPage';
+export { AutomationsPage } from './AutomationsPage';
+export { ArtifactsPage } from './ArtifactsPage';
+export { SkillsPage } from './SkillsPage';
+export { PluginsPage } from './PluginsPage';
+export { SpacePage } from './SpacePage';
+export { BotsPage } from './BotsPage';
+export { SettingsPage } from './SettingsPage';

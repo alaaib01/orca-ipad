@@ -1,0 +1,162 @@
+import SwiftUI
+import UIKit
+import WebKit
+
+/// Observable coordinator owning the live WKWebView + NativeBridge so SwiftUI
+/// scene lifecycle and hardware keyboard commands can forward events directly.
+final class WebViewCoordinator: NSObject, ObservableObject, WKNavigationDelegate, WKUIDelegate {
+    let bridge = NativeBridge()
+    weak var webView: WKWebView?
+
+    func webView(
+        _ webView: WKWebView,
+        decidePolicyFor navigationAction: WKNavigationAction,
+        decisionHandler: @escaping (WKNavigationActionPolicy) -> Void
+    ) {
+        guard let url = navigationAction.request.url else {
+            decisionHandler(.cancel)
+            return
+        }
+        if AppSchemeHandler.isAppURL(url) {
+            decisionHandler(.allow)
+            return
+        }
+        if navigationAction.navigationType == .linkActivated,
+           let scheme = url.scheme?.lowercased(),
+           scheme == "http" || scheme == "https" {
+            UIApplication.shared.open(url)
+            decisionHandler(.cancel)
+            return
+        }
+        decisionHandler(.cancel)
+    }
+
+    func webView(
+        _ webView: WKWebView,
+        createWebViewWith configuration: WKWebViewConfiguration,
+        for navigationAction: WKNavigationAction,
+        windowFeatures: WKWindowFeatures
+    ) -> WKWebView? {
+        if let url = navigationAction.request.url,
+           let scheme = url.scheme?.lowercased(),
+           scheme == "http" || scheme == "https" {
+            UIApplication.shared.open(url)
+        }
+        return nil
+    }
+
+    func webView(
+        _ webView: WKWebView,
+        requestMediaCapturePermissionFor origin: WKSecurityOrigin,
+        initiatedByFrame frame: WKFrameInfo,
+        type: WKMediaCaptureType,
+        decisionHandler: @escaping (WKPermissionDecision) -> Void
+    ) {
+        // Allow microphone capture only for main frame of our bundled orca-ipad://app origin.
+        if frame.isMainFrame,
+           origin.protocol.lowercased() == AppSchemeHandler.scheme,
+           origin.host.lowercased() == AppSchemeHandler.host,
+           type == .microphone {
+            decisionHandler(.grant)
+        } else {
+            decisionHandler(.deny)
+        }
+    }
+
+    func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+        if webView.url == nil {
+            webView.load(URLRequest(url: AppSchemeHandler.appURL))
+        } else {
+            webView.reload()
+        }
+    }
+}
+
+/// Full-bleed WKWebView host configured for iPadOS 17+ Split View, Slide Over,
+/// Stage Manager, hardware keyboard, and keyboardLayoutGuide viewport resizing.
+struct WebViewContainer: UIViewControllerRepresentable {
+    @ObservedObject var coordinator: WebViewCoordinator
+
+    func makeUIViewController(context: Context) -> WebViewHostController {
+        WebViewHostController(coordinator: coordinator)
+    }
+
+    func updateUIViewController(_ uiViewController: WebViewHostController, context: Context) {}
+}
+
+final class WebViewHostController: UIViewController {
+    private static let darkBackground = UIColor(red: 0x0A / 255, green: 0x0A / 255, blue: 0x0B / 255, alpha: 1)
+
+    private let coordinator: WebViewCoordinator
+    private var webView: WKWebView!
+
+    init(coordinator: WebViewCoordinator) {
+        self.coordinator = coordinator
+        super.init(nibName: nil, bundle: nil)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    override func loadView() {
+        let root = UIView()
+        root.backgroundColor = Self.darkBackground
+        view = root
+    }
+
+    override func viewDidLoad() {
+        super.viewDidLoad()
+
+        let config = WKWebViewConfiguration()
+        config.websiteDataStore = .default()
+        config.allowsInlineMediaPlayback = true
+        config.setURLSchemeHandler(AppSchemeHandler(), forURLScheme: AppSchemeHandler.scheme)
+        config.userContentController.add(coordinator.bridge, name: NativeBridge.handlerName)
+
+        let web = WKWebView(frame: .zero, configuration: config)
+        #if DEBUG
+        web.isInspectable = true
+        #endif
+        web.allowsBackForwardNavigationGestures = false
+        web.isOpaque = false
+        web.backgroundColor = Self.darkBackground
+        web.scrollView.backgroundColor = Self.darkBackground
+        web.scrollView.bounces = false
+        web.scrollView.contentInsetAdjustmentBehavior = .never
+        web.navigationDelegate = coordinator
+        web.uiDelegate = coordinator
+        web.translatesAutoresizingMaskIntoConstraints = false
+
+        view.addSubview(web)
+        NSLayoutConstraint.activate([
+            web.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor),
+            web.leadingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.leadingAnchor),
+            web.trailingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.trailingAnchor),
+            web.bottomAnchor.constraint(equalTo: view.keyboardLayoutGuide.topAnchor),
+        ])
+
+        webView = web
+        coordinator.webView = web
+        coordinator.bridge.webView = web
+
+        web.load(URLRequest(url: AppSchemeHandler.appURL))
+    }
+
+    override func viewSafeAreaInsetsDidChange() {
+        super.viewSafeAreaInsetsDidChange()
+        injectSafeAreaCSSVariables()
+    }
+
+    private func injectSafeAreaCSSVariables() {
+        let insets = view.safeAreaInsets
+        let js = """
+        document.documentElement.style.setProperty('--orca-safe-top', '\(insets.top)px');
+        document.documentElement.style.setProperty('--orca-safe-bottom', '\(insets.bottom)px');
+        document.documentElement.style.setProperty('--orca-safe-left', '\(insets.left)px');
+        document.documentElement.style.setProperty('--orca-safe-right', '\(insets.right)px');
+        """
+        webView?.evaluateJavaScript(js, completionHandler: nil)
+    }
+}

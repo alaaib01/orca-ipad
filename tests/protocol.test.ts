@@ -1,0 +1,352 @@
+import { beforeEach, describe, expect, it } from 'vitest'
+import nacl from 'tweetnacl'
+import {
+  bytesToBase64,
+  encodePairingOffer,
+  pairingRecordFromOffer,
+  parsePairingInput,
+  validateEndpoint,
+  type PairingOffer
+} from '../src/protocol/pairing'
+import {
+  deriveE2EEV2KeySchedule,
+  deriveSharedSecret,
+  E2EEv2ClientSession,
+  encodeMobileE2EEV2Transcript,
+  openMobileE2EEV2Frame,
+  sealMobileE2EEV2Frame,
+  validateMobileE2EEV2Handshake,
+  type MobileE2EEV2Ready
+} from '../src/protocol/e2ee'
+import {
+  decodeTerminalInputAck,
+  decodeTerminalStreamFrame,
+  decodeTerminalStreamJson,
+  decodeTerminalStreamText,
+  encodeTerminalInputAck,
+  encodeTerminalStreamFrame,
+  encodeTerminalStreamJson,
+  encodeTerminalStreamText,
+  readTerminalStreamFrameId,
+  TERMINAL_STREAM_HEADER_BYTES,
+  TERMINAL_STREAM_KIND,
+  TERMINAL_STREAM_VERSION,
+  TerminalStreamOpcode,
+  writeTerminalStreamFrameId
+} from '../src/protocol/terminal-stream'
+import { useWorkbenchStore } from '../src/state/workbenchStore'
+
+describe('pairing protocol', () => {
+  const sampleOffer: PairingOffer = {
+    v: 2,
+    endpoint: 'ws://100.64.12.8:6768/',
+    deviceToken: 'tok_abc1234567890',
+    publicKeyB64: bytesToBase64(nacl.box.keyPair().publicKey),
+    pairedDeviceId: 'dev-ipad-pro-13',
+    scope: 'mobile',
+    hostDescriptor: {
+      hostname: 'alaas-mac-studio.local',
+      platform: 'darwin',
+      orcaVersion: '1.5.0'
+    }
+  }
+
+  it('roundtrips orca://pair?code=<base64url> deep link', () => {
+    const url = encodePairingOffer(sampleOffer)
+    expect(url.startsWith('orca://pair?code=')).toBe(true)
+    const parsed = parsePairingInput(url)
+    expect(parsed.v).toBe(2)
+    expect(parsed.endpoint).toBe(sampleOffer.endpoint)
+    expect(parsed.deviceToken).toBe(sampleOffer.deviceToken)
+    expect(parsed.publicKeyB64).toBe(sampleOffer.publicKeyB64)
+    expect(parsed.pairedDeviceId).toBe('dev-ipad-pro-13')
+    expect(parsed.scope).toBe('mobile')
+
+    const record = pairingRecordFromOffer(parsed)
+    expect(record.hostLabel).toBe('alaas-mac-studio.local')
+  })
+
+  it('accepts bare base64url code, fragment link, and raw JSON', () => {
+    const url = encodePairingOffer(sampleOffer)
+    const code = url.slice('orca://pair?code='.length)
+
+    expect(parsePairingInput(code).deviceToken).toBe(sampleOffer.deviceToken)
+    expect(parsePairingInput(`orca://pair#${code}`).deviceToken).toBe(sampleOffer.deviceToken)
+    expect(parsePairingInput(JSON.stringify(sampleOffer)).deviceToken).toBe(sampleOffer.deviceToken)
+  })
+
+  it('rejects malformed pairing URLs and unsupported versions', () => {
+    expect(() => parsePairingInput('orca://pairing?code=abc')).toThrow()
+    expect(() => parsePairingInput('   ')).toThrow()
+    expect(() =>
+      parsePairingInput(JSON.stringify({ ...sampleOffer, v: 1 }))
+    ).toThrow(/Unsupported pairing offer version/)
+  })
+
+  it('validates LAN, Tailscale, localhost, and rejects embedded credentials', () => {
+    expect(validateEndpoint('ws://192.168.1.42:6768').valid).toBe(true)
+    expect(validateEndpoint('wss://mac-studio.tail1234.ts.net:6768').valid).toBe(true)
+    expect(validateEndpoint('127.0.0.1:6768')).toEqual({
+      valid: true,
+      normalizedUrl: 'ws://127.0.0.1:6768/'
+    })
+    expect(validateEndpoint('https://orca.example.com:6768')).toEqual({
+      valid: true,
+      normalizedUrl: 'wss://orca.example.com:6768/'
+    })
+    expect(validateEndpoint('ws://user:pass@127.0.0.1:6768').valid).toBe(false)
+    expect(validateEndpoint('ftp://127.0.0.1:6768').valid).toBe(false)
+  })
+})
+
+describe('E2EE v2 client session', () => {
+  it('completes handshake, derives matching keys, and roundtrips text + binary frames', async () => {
+    const desktopKeys = nacl.box.keyPair()
+    const desktopPubB64 = bytesToBase64(desktopKeys.publicKey)
+    const desktopNonce = nacl.randomBytes(32)
+
+    const client = E2EEv2ClientSession.create({
+      desktopPublicKeyB64: desktopPubB64,
+      transport: 'direct'
+    })
+    client.precomputeSharedSecret()
+
+    const hello = JSON.parse(client.helloText())
+    const ready: MobileE2EEV2Ready = {
+      type: 'e2ee_ready',
+      v: 2,
+      desktopPublicKeyB64: desktopPubB64,
+      clientNonceB64: hello.clientNonceB64,
+      desktopNonceB64: bytesToBase64(desktopNonce),
+      selection: {
+        framing: 2,
+        payloadKinds: ['text', 'binary']
+      },
+      context: hello.context
+    }
+
+    const accepted = await client.acceptReady(ready)
+    expect(accepted).toBe(true)
+    expect(client.isReady).toBe(true)
+
+    // Simulate desktop side deriving the exact same key schedule
+    const handshake = validateMobileE2EEV2Handshake(hello, ready)
+    expect(handshake).not.toBeNull()
+    const desktopShared = deriveSharedSecret(desktopKeys.secretKey, handshake!.clientPublicKey)
+    const desktopSchedule = await deriveE2EEV2KeySchedule({
+      sharedSecret: desktopShared,
+      transcript: encodeMobileE2EEV2Transcript(handshake!),
+      clientNonce: handshake!.clientNonce,
+      desktopNonce: handshake!.desktopNonce
+    })
+
+    expect(bytesToBase64(desktopSchedule.transcriptHash)).toBe(client.transcriptHashB64)
+
+    // 1. Client -> Desktop encrypted auth frame (counter 0)
+    const authWire = client.sealTokenAuth('tok_secret_device')
+    const authRaw = Uint8Array.from(atob(authWire), (c) => c.charCodeAt(0))
+    const openedAuth = openMobileE2EEV2Frame({
+      frame: authRaw,
+      key: desktopSchedule.mobileToDesktopKey,
+      sessionId: desktopSchedule.sessionId,
+      direction: 'mobile-to-desktop',
+      payloadKind: 'text',
+      expectedCounter: 0n
+    })
+    expect(openedAuth).not.toBeNull()
+    const authJson = JSON.parse(new TextDecoder().decode(openedAuth!))
+    expect(authJson).toEqual({
+      type: 'e2ee_auth',
+      v: 2,
+      transcriptHashB64: client.transcriptHashB64,
+      deviceToken: 'tok_secret_device'
+    })
+
+    // 2. Desktop -> Client authenticated reply (counter 0)
+    const authReplyPlain = JSON.stringify({
+      type: 'e2ee_authenticated',
+      v: 2,
+      transcriptHashB64: client.transcriptHashB64
+    })
+    const authReplyWire = bytesToBase64(
+      sealMobileE2EEV2Frame({
+        payload: new TextEncoder().encode(authReplyPlain),
+        key: desktopSchedule.desktopToMobileKey,
+        sessionId: desktopSchedule.sessionId,
+        direction: 'desktop-to-mobile',
+        payloadKind: 'text',
+        counter: 0n
+      })
+    )
+    const decryptedReply = client.openText(authReplyWire)
+    expect(decryptedReply).toBe(authReplyPlain)
+    expect(client.classifyAuthReply(decryptedReply!)).toEqual({ kind: 'authenticated' })
+
+    // 3. Binary frame roundtrip (counter 1 in each direction)
+    const clientPayload = new Uint8Array([0x74, 1, 7, 0, 1, 2, 3, 4])
+    const sealedBin = client.sealBinary(clientPayload)
+    const desktopOpenedBin = openMobileE2EEV2Frame({
+      frame: sealedBin,
+      key: desktopSchedule.mobileToDesktopKey,
+      sessionId: desktopSchedule.sessionId,
+      direction: 'mobile-to-desktop',
+      payloadKind: 'binary',
+      expectedCounter: 1n
+    })
+    expect(desktopOpenedBin).toEqual(clientPayload)
+
+    // Tampered binary frame must fail authentication
+    const tampered = new Uint8Array(sealedBin)
+    tampered[tampered.length - 1] ^= 0xff
+    const tamperedOpened = openMobileE2EEV2Frame({
+      frame: tampered,
+      key: desktopSchedule.mobileToDesktopKey,
+      sessionId: desktopSchedule.sessionId,
+      direction: 'mobile-to-desktop',
+      payloadKind: 'binary',
+      expectedCounter: 1n
+    })
+    expect(tamperedOpened).toBeNull()
+
+    // Desktop -> Client binary frame (counter 1)
+    const serverBinPayload = new Uint8Array([0x74, 1, 1, 0, 42, 0, 0, 0])
+    const serverSealedBin = sealMobileE2EEV2Frame({
+      payload: serverBinPayload,
+      key: desktopSchedule.desktopToMobileKey,
+      sessionId: desktopSchedule.sessionId,
+      direction: 'desktop-to-mobile',
+      payloadKind: 'binary',
+      counter: 1n
+    })
+    expect(client.openBinary(serverSealedBin)).toEqual(serverBinPayload)
+  })
+
+  it('rejects ready frame with unpinned desktop public key', async () => {
+    const pinnedKeys = nacl.box.keyPair()
+    const rogueKeys = nacl.box.keyPair()
+    const client = E2EEv2ClientSession.create({
+      desktopPublicKeyB64: bytesToBase64(pinnedKeys.publicKey),
+      transport: 'direct'
+    })
+    const hello = JSON.parse(client.helloText())
+    const rogueReady: MobileE2EEV2Ready = {
+      type: 'e2ee_ready',
+      v: 2,
+      desktopPublicKeyB64: bytesToBase64(rogueKeys.publicKey),
+      clientNonceB64: hello.clientNonceB64,
+      desktopNonceB64: bytesToBase64(nacl.randomBytes(32)),
+      selection: { framing: 2, payloadKinds: ['text', 'binary'] },
+      context: hello.context
+    }
+    expect(await client.acceptReady(rogueReady)).toBe(false)
+    expect(client.isReady).toBe(false)
+  })
+})
+
+describe('TerminalStreamFrame v1', () => {
+  it('encodes and decodes exact 16-byte LE header + payload with 64-bit seq', () => {
+    const payload = encodeTerminalStreamText('hello orca\r\n')
+    const seq = 0x1_0000_002a // > 2^32
+    const encoded = encodeTerminalStreamFrame({
+      opcode: TerminalStreamOpcode.Output,
+      streamId: 77,
+      seq,
+      payload
+    })
+
+    expect(encoded.byteLength).toBe(TERMINAL_STREAM_HEADER_BYTES + payload.byteLength)
+    expect(encoded[0]).toBe(TERMINAL_STREAM_KIND)
+    expect(encoded[1]).toBe(TERMINAL_STREAM_VERSION)
+    expect(encoded[2]).toBe(TerminalStreamOpcode.Output)
+    expect(encoded[3]).toBe(0)
+    expect(readTerminalStreamFrameId(encoded)).toBe(77)
+
+    const decoded = decodeTerminalStreamFrame(encoded)
+    expect(decoded).not.toBeNull()
+    expect(decoded!.opcode).toBe(TerminalStreamOpcode.Output)
+    expect(decoded!.streamId).toBe(77)
+    expect(decoded!.seq).toBe(seq)
+    expect(decodeTerminalStreamText(decoded!.payload)).toBe('hello orca\r\n')
+
+    // In-place streamId rewrite
+    writeTerminalStreamFrameId(encoded, 99)
+    expect(readTerminalStreamFrameId(encoded)).toBe(99)
+  })
+
+  it('encodes/decodes JSON payloads and InputAck flags', () => {
+    const jsonBytes = encodeTerminalStreamJson({ cols: 120, rows: 40 })
+    expect(decodeTerminalStreamJson<{ cols: number; rows: number }>(jsonBytes)).toEqual({
+      cols: 120,
+      rows: 40
+    })
+
+    expect(decodeTerminalInputAck(encodeTerminalInputAck('applied'))).toBe('applied')
+    expect(decodeTerminalInputAck(encodeTerminalInputAck('delivery-unknown'))).toBe(
+      'delivery-unknown'
+    )
+    expect(decodeTerminalInputAck(encodeTerminalInputAck('resend'))).toBe('resend')
+  })
+
+  it('rejects truncated or invalid magic frames', () => {
+    expect(decodeTerminalStreamFrame(new Uint8Array(8))).toBeNull()
+    const badMagic = new Uint8Array(16)
+    badMagic[0] = 0x75
+    badMagic[1] = 1
+    badMagic[2] = 1
+    expect(decodeTerminalStreamFrame(badMagic)).toBeNull()
+  })
+})
+
+describe('workbench split-tree store', () => {
+  beforeEach(() => {
+    useWorkbenchStore.getState().resetWorkbench()
+  })
+
+  it('opens tabs, deduplicates same file, splits panes, resizes, and closes panes cleanly', () => {
+    const store = useWorkbenchStore.getState()
+    expect(store.layout.type).toBe('leaf')
+    const mainPane = store.activePaneId
+
+    const t1 = store.openTab({ kind: 'terminal', title: 'zsh', terminalId: 'term-1' })
+    const t2 = store.openTab({ kind: 'editor', title: 'App.tsx', filePath: '/repo/src/App.tsx' })
+    const t2Dup = store.openTab({
+      kind: 'editor',
+      title: 'App.tsx',
+      filePath: '/repo/src/App.tsx'
+    })
+    expect(t2Dup).toBe(t2)
+    expect(useWorkbenchStore.getState().panes[mainPane]).toHaveLength(2)
+
+    // Split horizontally with an initial agent tab
+    const rightPane = useWorkbenchStore
+      .getState()
+      .splitPane(mainPane, 'horizontal', {
+        kind: 'agent-session',
+        title: 'Claude',
+        sessionId: 'sess-1',
+        agentId: 'claude'
+      })
+
+    const afterSplit = useWorkbenchStore.getState()
+    expect(afterSplit.layout.type).toBe('split')
+    expect(afterSplit.activePaneId).toBe(rightPane)
+    expect(afterSplit.panes[rightPane]).toHaveLength(1)
+
+    if (afterSplit.layout.type === 'split') {
+      useWorkbenchStore.getState().resizeSplit(afterSplit.layout.id, 0.99)
+      const resized = useWorkbenchStore.getState().layout
+      expect(resized.type === 'split' ? resized.ratio : 0).toBe(0.85)
+    }
+
+    // Close a tab in mainPane
+    useWorkbenchStore.getState().closeTab(mainPane, t2)
+    expect(useWorkbenchStore.getState().panes[mainPane]?.map((t) => t.id)).toEqual([t1])
+
+    // Close rightPane -> layout collapses back to single leaf mainPane
+    useWorkbenchStore.getState().closePane(rightPane)
+    const collapsed = useWorkbenchStore.getState()
+    expect(collapsed.layout).toEqual({ type: 'leaf', paneId: mainPane })
+    expect(collapsed.activePaneId).toBe(mainPane)
+    expect(collapsed.panes[rightPane]).toBeUndefined()
+  })
+})
