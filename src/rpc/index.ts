@@ -1128,6 +1128,22 @@ export const agentLaunchApi = {
     orcaRpc.call<string[]>('preflight.detectAgents', params ?? {}),
   refreshAgents: (params?: { worktreeId?: string; repoId?: string; userInitiated?: boolean }) =>
     orcaRpc.call<unknown>('preflight.refreshAgents', { userInitiated: true, ...(params ?? {}) }),
+  checkCliUpdates: (agents?: string[]) =>
+    orcaRpc.call<{
+      updates: Array<{
+        agent: string
+        installedVersion: string
+        latestVersion: string
+        command: string
+        runnable: boolean
+      }>
+      current?: string[]
+    }>('agentCliUpdate.check', agents ? { agents } : {}),
+  runCliUpdate: (agent: string) =>
+    orcaRpc.call<
+      | { ok: true }
+      | { ok: false; output: string; command?: string }
+    >('agentCliUpdate.run', { agent }),
   getAgentLaunchSettings: () =>
     orcaRpc.call<{ settings?: Record<string, unknown> }>('settings.getAgentLaunch', undefined),
   listSessionTabs: (worktree?: string) =>

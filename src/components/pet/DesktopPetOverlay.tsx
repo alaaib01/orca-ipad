@@ -132,6 +132,27 @@ export function DesktopPetOverlay() {
       ? attentionItems.filter((i) => !dismissedIds.has(i.id)).slice(0, 2)
       : [];
 
+  // Auto-dismiss non-question notification bubbles after 8s; questions/approvals stay until answered
+  useEffect(() => {
+    const timers: ReturnType<typeof setTimeout>[] = [];
+    for (const item of visibleBubbles) {
+      if (item.kind === 'waiting') continue;
+      timers.push(
+        setTimeout(() => {
+          setDismissedIds((prev) => {
+            if (prev.has(item.id)) return prev;
+            const next = new Set(prev);
+            next.add(item.id);
+            return next;
+          });
+        }, 8_000)
+      );
+    }
+    return () => {
+      for (const t of timers) clearTimeout(t);
+    };
+  }, [visibleBubbles]);
+
   if (petSettings.peekMinimized) {
     return (
       <div className="fixed bottom-4 right-4 z-40">
