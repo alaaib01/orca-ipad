@@ -144,8 +144,35 @@ export async function syncPushRegistrationWithHost(
     }
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err)
-    // If the host doesn't expose fork.ipad.push or pairing is mobile-scoped, fall back below
-    if (!msg.includes('method_not_found') && !msg.includes('forbidden') && !msg.includes('not_allowed')) {
+    // If the host doesn't expose fork.ipad.push or denies runtime pairing-admin, try mobile push fallback
+    const canFallback =
+      msg.includes('method_not_found') ||
+      msg.includes('forbidden') ||
+      msg.includes('not_allowed') ||
+      msg.includes('pairing-admin') ||
+      msg.includes('not available to mobile')
+    if (!canFallback) {
+      return {
+        ok: false,
+        registration: effectiveReg,
+        reason: 'rpc_error',
+        message: msg
+      }
+    }
+    // Fall through to notifications.registerPush below; keep original error if fallback also fails
+    try {
+      await forkApi.ipadParity.registerMobilePush({
+        token: effectiveReg.token,
+        apnsEnvironment: effectiveReg.apnsEnvironment,
+        filter
+      })
+      return {
+        ok: true,
+        channel: 'notifications.registerPush',
+        registration: effectiveReg,
+        message: `Registered via mobile push channel (${effectiveReg.apnsEnvironment}).`
+      }
+    } catch {
       return {
         ok: false,
         registration: effectiveReg,
@@ -189,22 +216,43 @@ export async function sendTestPushNotification(): Promise<{
   ok: boolean
   message: string
 }> {
+  let primaryErr: string | null = null
   try {
     const res = await forkApi.ipadParity.testPush()
     if (res?.accepted) {
       return {
         ok: true,
-        message: 'Test push accepted by remote host — it should arrive on your iPad shortly.'
+        message: 'Test push accepted by remote host — it should arrive shortly.'
+      }
+    }
+    if (res?.reason && res.reason !== 'not_registered') {
+      return {
+        ok: false,
+        message: describePushReason(res.reason)
+      }
+    }
+    primaryErr = describePushReason(res?.reason)
+  } catch (err) {
+    primaryErr = err instanceof Error ? err.message : 'Test push failed.'
+  }
+
+  // Fallback for mobile-scoped pairings
+  try {
+    const res = await forkApi.ipadParity.testMobilePush()
+    if (res?.accepted) {
+      return {
+        ok: true,
+        message: 'Test push accepted via mobile push channel — it should arrive shortly.'
       }
     }
     return {
       ok: false,
-      message: describePushReason(res?.reason)
+      message: primaryErr ?? describePushReason(res?.reason)
     }
-  } catch (err) {
+  } catch {
     return {
       ok: false,
-      message: err instanceof Error ? err.message : 'Test push failed.'
+      message: primaryErr ?? 'Test push failed.'
     }
   }
 }

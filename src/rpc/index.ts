@@ -3165,6 +3165,8 @@ export const forkApi = {
       orcaRpc.call<{ unregistered?: boolean }>('fork.ipad.push.unregister', null),
     unregisterMobilePush: () => orcaRpc.call<void>('notifications.unregisterPush', null),
     testPush: () =>
-      orcaRpc.call<{ accepted: boolean; reason?: string }>('fork.ipad.push.test', null)
+      orcaRpc.call<{ accepted: boolean; reason?: string }>('fork.ipad.push.test', null),
+    testMobilePush: () =>
+      orcaRpc.call<{ accepted?: boolean; reason?: string }>('notifications.testPush', null)
   }
 }
