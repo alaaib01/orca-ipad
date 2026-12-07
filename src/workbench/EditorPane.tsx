@@ -3,7 +3,7 @@ import { BookOpen, Columns2, FileCode2, RefreshCw, Share } from 'lucide-react';
 import { useWorkbenchStore, type PaneTab } from '@/state';
 import { filesApi } from '@/rpc';
 import { nativeBridge } from '@/native/bridge';
-import { CodeViewer } from '@/components/CodeViewer';
+import { CodeViewer, requestedLine, requestedLineNonce } from '@/components/CodeViewer';
 import { MarkdownView } from '@/components/MarkdownView';
 import {
   EmptyState,
@@ -56,6 +56,8 @@ export function EditorPane({ paneId, tab }: EditorPaneProps) {
   const updateTab = useWorkbenchStore((s) => s.updateTab);
   const target = useMemo(() => resolveFileTarget(tab), [tab]);
   const displayPath = target.displayPath;
+  const line = requestedLine(tab.metadata?.line);
+  const lineRequest = requestedLineNonce(tab.metadata?.lineRequest);
   const isMarkdown = Boolean(
     displayPath && /\.(md|mdx|markdown)$/i.test(displayPath)
   );
@@ -199,6 +201,8 @@ export function EditorPane({ paneId, tab }: EditorPaneProps) {
           <div className="w-1/2 min-w-0 h-full border-r border-border">
             <CodeViewer
               content={content}
+              line={line}
+              lineRequest={lineRequest}
               filePath={displayPath}
               editable
               saving={saving}
@@ -213,6 +217,8 @@ export function EditorPane({ paneId, tab }: EditorPaneProps) {
         <div className="flex-1 min-h-0 overflow-hidden">
           <CodeViewer
             content={content}
+            line={line}
+            lineRequest={lineRequest}
             filePath={displayPath}
             editable
             saving={saving}

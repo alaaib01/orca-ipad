@@ -1,14 +1,23 @@
+import { normalizeQueuedMessage } from '@/rpc'
 import type {
   AgentJournalRenderItem,
   AgentJournalResolution,
   AgentSessionContextUsage,
   AgentSessionPromptOption,
+  AgentSessionQueuedMessage,
   AgentSessionQuestionDef
 } from '@/rpc'
+
+/** Every queuedMessages publication (snapshot, batch, history page) goes through this. */
+export function ingestQueuedMessages(raw: unknown): AgentSessionQueuedMessage[] {
+  if (!Array.isArray(raw)) return []
+  return raw.map(normalizeQueuedMessage).filter((m) => m.messageId !== '')
+}
 import type {
   EditPatch,
   ProjectedApproval,
   ProjectedDiff,
+  OptimisticSend,
   ProjectedMessage,
   ProjectedQuestion,
   ProjectedStatus,
@@ -110,11 +119,16 @@ export interface JournalProjectionResult {
   latestContextUsage: AgentSessionContextUsage | null
   todos: ProjectedTodoItem[]
   changedFiles: ProjectedChangedFile[]
+  /**
+   * The host's real ordering key per item id (absent when the item carried no numeric `sequence`,
+   * whose `sequence` on the projected item is then only a positional fallback).
+   */
+  sequenceMeta?: ReadonlyMap<string, { sequence: number; sequenceIndex: number }>
 }
 
 /**
  * Safely merges an incoming journal render item into the client map:
- * - Reconstructs `textAppend: { from, text }` deltas if the host ever sends append frames.
+ * - Expects whole items: `textAppend` deltas are rebuilt upstream by `createTextAppendReader`.
  * - Never lets a lower `revision` from a stale history page overwrite a newer live `revision`
  *   when `preserveNewer` is true.
  */
@@ -134,54 +148,313 @@ export function mergeJournalItem(
     }
   }
 
-  const textAppend = asRecord(inc.textAppend)
-  if (
-    prev &&
-    textAppend &&
-    typeof textAppend.from === 'number' &&
-    typeof textAppend.text === 'string'
-  ) {
-    const prevBody = asRecord(prev.body) ?? prev
-    const incBody = asRecord(inc.body) ?? inc
-    if (
-      incBody.kind === 'message' &&
-      Array.isArray(incBody.blocks) &&
-      incBody.blocks.length === 1 &&
-      asRecord(incBody.blocks[0])?.type === 'text' &&
-      prevBody.kind === 'message' &&
-      Array.isArray(prevBody.blocks) &&
-      prevBody.blocks.length === 1 &&
-      asRecord(prevBody.blocks[0])?.type === 'text'
-    ) {
-      const baseText = String(asRecord(prevBody.blocks[0])?.text ?? '')
-      if (baseText.length === textAppend.from) {
-        const nextBlock = { ...(asRecord(incBody.blocks[0]) ?? {}), text: baseText + textAppend.text }
-        const { textAppend: _drop, ...rest } = inc
-        return {
-          ...rest,
-          body: { ...incBody, blocks: [nextBlock] }
-        }
-      }
-    }
-    if (incBody.kind === 'tool-call' && prevBody.kind === 'tool-call') {
-      const prevOut = asRecord(prevBody.output)
-      const incOut = asRecord(incBody.output)
-      if (prevOut && incOut && typeof prevOut.head === 'string' && prevOut.head.length === textAppend.from) {
-        const { textAppend: _drop, ...rest } = inc
-        return {
-          ...rest,
-          body: {
-            ...incBody,
-            output: { ...incOut, head: prevOut.head + textAppend.text }
-          }
-        }
-      }
-    }
-  }
-
   return incoming
 }
 
+/** True for an unreconstructed append delta (empty text plus `textAppend`); never store one. */
+export function isTextAppendDelta(item: unknown): boolean {
+  return typeof item === 'object' && item !== null && 'textAppend' in item
+}
+
+/**
+ * Folds items and tombstones into the journal map. Items must already be whole: feed the stream
+ * frame through `createTextAppendReader().read` first. A row still carrying `textAppend` is
+ * dropped (never stored blank). Returns whether a message item was merged.
+ */
+export function applyJournalItems(
+  map: Map<string, AgentJournalRenderItem | Record<string, unknown>>,
+  items: unknown,
+  removedItemIds: unknown,
+  preserveNewer = false
+): boolean {
+  if (Array.isArray(removedItemIds)) {
+    for (const rid of removedItemIds) if (typeof rid === 'string') map.delete(rid)
+  }
+  let sawMessage = false
+  if (!Array.isArray(items)) return sawMessage
+  for (const raw of items) {
+    const item = asRecord(raw)
+    if (!item || isTextAppendDelta(item)) continue
+    const key = String(item.itemId ?? item.id ?? '')
+    if (!key) continue
+    const merged = mergeJournalItem(map.get(key), item, preserveNewer)
+    map.set(key, merged)
+    if (asRecord((merged as Record<string, unknown>).body)?.kind === 'message') sawMessage = true
+  }
+  return sawMessage
+}
+
+/* ----------------------------- Reconnect backoff ---------------------------- */
+
+export const RECONNECT_FIRST_DELAY_MS = 750
+export const RECONNECT_MAX_DELAY_MS = 30_000
+/** A stream must stay up this long before its next failure counts as fresh, not a repeat. */
+export const RECONNECT_STABLE_STREAM_MS = 10_000
+
+/** 750 ms doubling to 30 s; resets only after a delivering stream stayed up for 10 s. */
+export function createReconnectBackoff(now: () => number = Date.now) {
+  let next = RECONNECT_FIRST_DELAY_MS
+  let deliveringSince: number | null = null
+  return {
+    /** A frame arrived on the current stream. */
+    noteDelivered(): void {
+      deliveringSince ??= now()
+    },
+    /** The stream failed: the wait before the next open. */
+    nextDelay(): number {
+      if (deliveringSince !== null && now() - deliveringSince >= RECONNECT_STABLE_STREAM_MS) {
+        next = RECONNECT_FIRST_DELAY_MS
+      }
+      deliveringSince = null
+      const delay = next
+      next = Math.min(delay * 2, RECONNECT_MAX_DELAY_MS)
+      return delay
+    },
+    reset(): void {
+      next = RECONNECT_FIRST_DELAY_MS
+      deliveringSince = null
+    }
+  }
+}
+
+const FINAL_STREAM_ERROR_CODES = new Set([
+  'session_not_found',
+  'agent_session_not_found',
+  'session_closed',
+  'agent_session_closed',
+  'selector_not_found'
+])
+
+/** Refusals no retry can fix: the session is closed or gone, or its journal is unreadable for good. */
+export function isFinalStreamError(err: unknown): boolean {
+  const e = asRecord(err)
+  if (!e) return false
+  const code = typeof e.code === 'string' ? e.code : ''
+  if (FINAL_STREAM_ERROR_CODES.has(code)) return true
+  const message = typeof e.message === 'string' ? e.message : ''
+  if (FINAL_STREAM_ERROR_CODES.has(message)) return true
+  const data = asRecord(e.data)
+  const details = asRecord(asRecord(data?.refusal)?.details) ?? asRecord(data?.details)
+  const reason = details?.reason
+  return (
+    (code === 'agent_session_journal_unreadable' || data?.code === 'agent_session_journal_unreadable') &&
+    (reason === 'journalCorrupt' || reason === 'journalWrittenByNewerOrca')
+  )
+}
+
+/* ------------------------- Optimistic sends & submissions ------------------------ */
+
+export interface JournalCursorLike {
+  epoch: string
+  sequence: number
+}
+
+/** Journal item id the host gives an Orca-keyed user row (`orca:<clientMessageId>`). */
+export function orcaJournalItemId(clientMessageId: string): string {
+  return `orca:${encodeURIComponent(clientMessageId)}`
+}
+
+/** Whether the journal now holds the send: its row, the provider item it adopted, or a read past its ack. */
+export function isOptimisticSendSettled(
+  send: OptimisticSend,
+  ctx: { itemIds: ReadonlySet<string>; cursor: JournalCursorLike | null }
+): boolean {
+  if (ctx.itemIds.has(orcaJournalItemId(send.clientMessageId))) return true
+  if (send.providerItemId && ctx.itemIds.has(send.providerItemId)) return true
+  const ack = send.ackCursor
+  return Boolean(
+    send.status === 'pending' &&
+      ack &&
+      ctx.cursor &&
+      ctx.cursor.epoch === ack.epoch &&
+      ctx.cursor.sequence >= ack.sequence
+  )
+}
+
+/** Retires settled sends; the rest keep their order. Never matches by text. */
+export function settleOptimisticSends(
+  sends: readonly OptimisticSend[],
+  ctx: { itemIds: ReadonlySet<string>; cursor: JournalCursorLike | null }
+): OptimisticSend[] {
+  const kept = sends.filter((s) => !isOptimisticSendSettled(s, ctx))
+  return kept.length === sends.length ? (sends as OptimisticSend[]) : kept
+}
+
+/**
+ * Applies host submission rows to the optimistic sends: `pending`/`unknown` keep the bubble,
+ * `rejected` marks it failed in place (or hands it over when the host kept the text as a queued
+ * card), and `accepted` records the adopted provider item so the journal row can retire it.
+ */
+export function applySubmissionsToSends(
+  sends: readonly OptimisticSend[],
+  submissions: Iterable<Record<string, unknown>>
+): OptimisticSend[] {
+  const byId = new Map<string, Record<string, unknown>>()
+  for (const s of submissions) {
+    if (typeof s.clientMessageId === 'string') byId.set(s.clientMessageId, s)
+  }
+  if (byId.size === 0) return sends as OptimisticSend[]
+  let changed = false
+  const out: OptimisticSend[] = []
+  for (const send of sends) {
+    const sub = byId.get(send.clientMessageId)
+    if (!sub) {
+      out.push(send)
+      continue
+    }
+    if (sub.dispatchState === 'rejected') {
+      if (sub.keptAsQueuedMessageId !== undefined || sub.queuedMessageId !== undefined) {
+        changed = true // the queued card holds the text now
+        continue
+      }
+      const reason =
+        typeof sub.reason === 'string' && sub.reason ? sub.reason : 'Message not sent'
+      if (send.status === 'failed' && send.reason === reason) {
+        out.push(send)
+      } else {
+        changed = true
+        out.push({
+          ...send,
+          status: 'failed',
+          reason,
+          message: { ...send.message, failed: true, failureReason: reason }
+        })
+      }
+      continue
+    }
+    if (
+      sub.dispatchState === 'accepted' &&
+      typeof sub.providerItemId === 'string' &&
+      sub.providerItemId &&
+      send.providerItemId !== sub.providerItemId
+    ) {
+      changed = true
+      out.push({ ...send, providerItemId: sub.providerItemId })
+      continue
+    }
+    out.push(send)
+  }
+  return changed ? out : (sends as OptimisticSend[])
+}
+
+/**
+ * Marks a still-pending send failed after its acknowledgement was lost. A bubble the stream already
+ * settled, accepted or failed is left alone, so a late timer never overrides the host's answer.
+ */
+export function markSendFailed(
+  sends: readonly OptimisticSend[],
+  clientMessageId: string,
+  kind: 'not-sent' | 'unconfirmed'
+): OptimisticSend[] {
+  const target = sends.find((s) => s.clientMessageId === clientMessageId)
+  if (!target || target.status !== 'pending' || target.providerItemId || target.ackCursor) {
+    return sends as OptimisticSend[]
+  }
+  const reason = kind === 'not-sent' ? 'Not sent' : "Couldn't confirm it was sent"
+  return sends.map((s) =>
+    s.clientMessageId === clientMessageId
+      ? {
+          ...s,
+          status: 'failed',
+          reason,
+          failureKind: kind,
+          message: { ...s.message, failed: true, failureReason: reason, failureKind: kind }
+        }
+      : s
+  )
+}
+
+/**
+ * Folds a send reply (`{ clientMessageId, submission | queued }`) into the optimistic sends:
+ * a queued receipt hands the text to the queue rail (withdrawn marks it failed), a submission is
+ * applied like a stream submission row, and the reply cursor becomes the ack for cursor coverage.
+ */
+export function applySendReply(
+  sends: readonly OptimisticSend[],
+  clientMessageId: string,
+  reply: {
+    queued?: { state?: string }
+    submission?: Record<string, unknown>
+  },
+  ackCursor?: JournalCursorLike
+): OptimisticSend[] {
+  const target = sends.find((s) => s.clientMessageId === clientMessageId)
+  if (!target) return sends as OptimisticSend[]
+  if (reply.queued) {
+    if (reply.queued.state !== 'withdrawn') {
+      return sends.filter((s) => s.clientMessageId !== clientMessageId)
+    }
+    const reason = 'Message not sent'
+    return sends.map((s) =>
+      s.clientMessageId === clientMessageId
+        ? { ...s, status: 'failed', reason, message: { ...s.message, failed: true, failureReason: reason } }
+        : s
+    )
+  }
+  const acked = sends.map((s) =>
+    s.clientMessageId === clientMessageId && ackCursor ? { ...s, ackCursor } : s
+  )
+  return reply.submission
+    ? applySubmissionsToSends(acked, [{ ...reply.submission, clientMessageId }])
+    : acked
+}
+
+/**
+ * Runs `attempt` (attempt number from 0), retrying with doubling backoff while the outcome is
+ * unknown (same operation id, so the host replays instead of delivering twice). Stops after
+ * `attempts` tries, when `canRetry()` is false (disconnected, session changed) or on a
+ * definitive failure, which is rethrown.
+ */
+export async function retryWhileUnknown<T>(args: {
+  attempt: (n: number) => Promise<T>
+  isUnknown: (err: unknown) => boolean
+  canRetry: () => boolean
+  attempts?: number
+  baseDelayMs?: number
+  sleep?: (ms: number) => Promise<void>
+}): Promise<T> {
+  const max = args.attempts ?? 3
+  const base = args.baseDelayMs ?? 800
+  const sleep = args.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)))
+  for (let n = 0; ; n++) {
+    try {
+      return await args.attempt(n)
+    } catch (err) {
+      if (!args.isUnknown(err) || n + 1 >= max) throw err
+      await sleep(base * 2 ** n)
+      if (!args.canRetry()) throw err
+    }
+  }
+}
+
+/** Builds the optimistic user bubble for a send (sorted last until the journal row arrives). */
+export function createOptimisticSend(input: {
+  clientMessageId: string
+  sessionId: string | null
+  text: string
+  images: Array<{ path: string; name: string }>
+  skills: Array<{ name: string; path: string }>
+  now?: number
+}): OptimisticSend {
+  const message: ProjectedMessage = {
+    kind: 'message',
+    itemId: `opt-${input.clientMessageId}`,
+    sequence: Number.MAX_SAFE_INTEGER - 1,
+    observedAt: input.now ?? Date.now(),
+    role: 'user',
+    text: input.text,
+    images: input.images.map((i) => ({ path: i.path, alt: i.name })),
+    skills: input.skills.length > 0 ? input.skills : undefined,
+    optimistic: true,
+    clientMessageId: input.clientMessageId
+  }
+  return {
+    clientMessageId: input.clientMessageId,
+    sessionId: input.sessionId,
+    message,
+    status: 'pending'
+  }
+}
 function extractTodosFromTool(name: string, input: unknown): ProjectedTodoItem[] | null {
   const lower = name.toLowerCase()
   const obj = asRecord(input)
@@ -246,6 +519,35 @@ function countDiffLines(patch: string): { added: number; removed: number } {
   return { added, removed }
 }
 
+const FIRST_SEEN_LIMIT = 5000
+const firstSeen = new Map<string, number>()
+
+/**
+ * Stable time for an item that carries no `observedAt`: when it was first projected. A fresh
+ * `Date.now()` on every projection would change the item and defeat the row memo.
+ * (Optimistic sends get theirs once, in `createOptimisticSend`.)
+ */
+export function firstSeenAt(
+  itemId: string,
+  now: number = Date.now(),
+  sessionId: string = ''
+): number {
+  const key = `${sessionId}\u0000${itemId}`
+  const known = firstSeen.get(key)
+  if (known !== undefined) {
+    // Refresh on read (LRU): items still on screen are never the eviction victims.
+    firstSeen.delete(key)
+    firstSeen.set(key, known)
+    return known
+  }
+  if (firstSeen.size >= FIRST_SEEN_LIMIT) {
+    const oldest = firstSeen.keys().next().value
+    if (oldest !== undefined) firstSeen.delete(oldest)
+  }
+  firstSeen.set(key, now)
+  return now
+}
+
 /**
  * Projects raw `AgentJournalRenderItem[]` (from `agentSession.history` / `subscribe`)
  * ordered strictly by `(sequence, sequenceIndex ?? 0)` into typed timeline entries.
@@ -256,6 +558,8 @@ export function projectJournalItems(
   opts?: {
     serverWorking?: boolean | null
     optimisticMessages?: ProjectedMessage[]
+    /** Namespaces the first-seen time cache so ids from different sessions never collide. */
+    sessionId?: string
   }
 ): JournalProjectionResult {
   const sorted = Array.from(rawItems).sort((a, b) => {
@@ -268,6 +572,7 @@ export function projectJournalItems(
   })
 
   const timeline: ProjectedTimelineItem[] = []
+  const sequenceMeta = new Map<string, { sequence: number; sequenceIndex: number }>()
   const pendingApprovals: ProjectedApproval[] = []
   const pendingQuestions: ProjectedQuestion[] = []
   let activeTurn: ProjectedTurn | null = null
@@ -281,9 +586,22 @@ export function projectJournalItems(
 
   for (let i = 0; i < sorted.length; i++) {
     const raw = sorted[i] as Record<string, unknown>
-    const itemId = String(raw.itemId ?? raw.id ?? `item-${i}`)
+    const realId = raw.itemId ?? raw.id
+    const itemId = String(realId ?? `item-${i}`)
     const sequence = typeof raw.sequence === 'number' ? raw.sequence : i + 1
-    const observedAt = typeof raw.observedAt === 'number' ? raw.observedAt : Date.now()
+    if (typeof raw.sequence === 'number') {
+      sequenceMeta.set(itemId, {
+        sequence: raw.sequence,
+        sequenceIndex: typeof raw.sequenceIndex === 'number' ? raw.sequenceIndex : 0
+      })
+    }
+    // Fallback ids (`item-${i}`) shift with order and repeat across sessions: never cache them.
+    const observedAt =
+      typeof raw.observedAt === 'number'
+        ? raw.observedAt
+        : realId === undefined || realId === null
+          ? Date.now()
+          : firstSeenAt(itemId, Date.now(), opts?.sessionId)
     const revision = typeof raw.revision === 'number' ? raw.revision : 1
     const shortened = raw.shortened === true
 
@@ -793,16 +1111,9 @@ export function projectJournalItems(
 
   // Reconcile optimistic user messages that haven't appeared in the journal yet
   if (opts?.optimisticMessages && opts.optimisticMessages.length > 0) {
-    const existingUserTexts = new Set(
-      timeline
-        .filter((it): it is ProjectedMessage => it.kind === 'message' && it.role === 'user')
-        .map((it) => it.text.trim())
-    )
-    for (const opt of opts.optimisticMessages) {
-      if (!existingUserTexts.has(opt.text.trim())) {
-        timeline.push(opt)
-      }
-    }
+    // Bubbles are keyed by clientMessageId and retired by the caller (`settleOptimisticSends`),
+    // never matched by text, so two identical sends both show.
+    for (const opt of opts.optimisticMessages) timeline.push(opt)
   }
 
   const streaming =
@@ -818,6 +1129,7 @@ export function projectJournalItems(
     activeTurn,
     latestContextUsage,
     todos: latestTodos,
-    changedFiles: Array.from(changedFileMap.values())
+    changedFiles: Array.from(changedFileMap.values()),
+    sequenceMeta
   }
 }

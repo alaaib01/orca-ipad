@@ -13,16 +13,23 @@ import type {
   AgentJournalCursor,
   AgentLaunchResult,
   AgentSessionAttachResult,
+  AgentSessionCurrentRequestsPiece,
+  AgentSessionFindInput,
+  AgentSessionFindResult,
   AgentSessionHistoryPage,
   AgentSessionMcpServer,
   AgentSessionMutationResult,
   AgentSessionOptionsResult,
+  AgentSessionQueuedMessage,
+  AgentSessionQueuedMessageWire,
   AgentSessionQuestionAnswer,
   AgentSessionStatusSummary,
   AgentSessionSummary,
   AgentSessionWireRefusal,
   ArtifactSummary,
   AutomationSummary,
+  SpeechDictationMethod,
+  SpeechSetupState,
   FileEntry,
   GitCommitEntry,
   GitDiffFile,
@@ -44,6 +51,12 @@ import type {
 } from './types'
 
 export * from './types'
+export { createTextAppendReader } from './agentSessionTextAppend'
+export type {
+  TextAppendReader,
+  TextAppendReadResult,
+  TextAppendRules
+} from './agentSessionTextAppend'
 export { OrcaRpcClient, OrcaRpcError } from '../protocol/rpc-client'
 
 /** Singleton RPC client connected to the single paired remote Orca host. */
@@ -121,6 +134,11 @@ function generateUuid(): string {
   return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`
 }
 
+/** A fresh session id for `agentApi.create`; keep it to retry the same create with the same id. */
+export function generateAgentSessionId(): string {
+  return generateUuid()
+}
+
 async function sha256Hex(input: string): Promise<string> {
   const bytes = new TextEncoder().encode(input)
   if (globalThis.crypto?.subtle) {
@@ -129,21 +147,11 @@ async function sha256Hex(input: string): Promise<string> {
     const digest = await globalThis.crypto.subtle.digest('SHA-256', copy)
     return Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, '0')).join('')
   }
-  // Pure-JS FNV-1a 256-bit fallback when crypto.subtle is unavailable
-  let h1 = 0x811c9dc5
-  let h2 = 0x01000193
-  let h3 = 0x9e3779b9
-  let h4 = 0x85ebca6b
-  for (let i = 0; i < bytes.length; i++) {
-    const b = bytes[i]!
-    h1 = Math.imul(h1 ^ b, 0x01000193) >>> 0
-    h2 = Math.imul(h2 ^ (b + i), 0x85ebca6b) >>> 0
-    h3 = Math.imul(h3 ^ (b ^ 0x5a), 0xc2b2ae35) >>> 0
-    h4 = Math.imul(h4 ^ (b + 31), 0x27d4eb2f) >>> 0
-  }
-  return [h1, h2, h3, h4, h1 ^ h3, h2 ^ h4, h1 ^ h2, h3 ^ h4]
-    .map((n) => (n >>> 0).toString(16).padStart(8, '0'))
-    .join('')
+  // A non-cryptographic stand-in would send a fingerprint the host always refuses (or worse,
+  // matches wrongly), so fail loudly instead.
+  throw new Error(
+    'Secure hashing (crypto.subtle) is unavailable in this context; the app must run over HTTPS or in the native shell to send agent messages.'
+  )
 }
 
 export class AgentSessionRefusalError extends Error {
@@ -185,16 +193,21 @@ export function unwrapAgentSessionMutation<T>(
           : {})
       })
     }
-    if (obj.ok === true && 'value' in obj) {
+    if (obj.ok === true) {
+      // Any ok:true reply is a success. The host may omit `value` (e.g. `{ ok, fence, cursor }`);
+      // take its fence/cursor and never invent fence 1 when the reply carries one.
       return {
         ok: true,
         replayed: Boolean(obj.replayed),
-        fence: typeof obj.fence === 'number' && obj.fence >= 1 ? obj.fence : 1,
+        fence:
+          typeof obj.fence === 'number' && Number.isInteger(obj.fence) && obj.fence >= 1
+            ? obj.fence
+            : 1,
         cursor:
           typeof obj.cursor === 'object' && obj.cursor !== null
             ? (obj.cursor as AgentJournalCursor)
             : undefined,
-        value: obj.value as T
+        value: ('value' in obj ? obj.value : undefined) as T
       }
     }
   }
@@ -221,6 +234,21 @@ export function canonicalizeAgentSessionValue(value: unknown): string {
 /**
  * Generates an Orca host-authority operation ID matching `/^(\d{13})-[0-9a-f]{32}$/`.
  */
+export const AGENT_OPERATION_ID_PATTERN = /^(\d{13})-[0-9a-f]{32}$/
+
+/** Whether `value` is a host-acceptable `clientOperationId` (`<13-digit ms>-<32 hex>`). */
+export function isAgentOperationId(value: unknown): value is string {
+  return typeof value === 'string' && AGENT_OPERATION_ID_PATTERN.test(value)
+}
+
+function requireAgentOperationId(value: string | undefined): string | undefined {
+  if (value === undefined) return undefined
+  if (!isAgentOperationId(value)) {
+    throw new Error('clientOperationId must match /^(\\d{13})-[0-9a-f]{32}$/')
+  }
+  return value
+}
+
 export function generateAgentOperationId(): string {
   const bytes = new Uint8Array(16)
   if (globalThis.crypto?.getRandomValues) {
@@ -282,6 +310,121 @@ export async function createMutationEnvelope(
     expectedRuntimeFence: normalizedFence,
     payloadFingerprint
   }
+}
+
+/**
+ * Message-body keys the host strips before hashing (orca-new `agentSessionMessagePayload`):
+ * sender/provenance metadata the provider never receives. Keep in step with the host list.
+ */
+const MESSAGE_BODY_NON_FINGERPRINTED_KEYS = [
+  'from',
+  'typedBy',
+  'origin',
+  'asker',
+  'connectorConversation',
+  'leaveEligible',
+  'connectorDelivery',
+  'connectorClaim',
+  'carriedCards',
+  'carriedAskers',
+  'memorySource',
+  'triggeredBy',
+  'automationRun',
+  'itemOwner'
+] as const
+
+/**
+ * The body-only hash a queued card stores, used as `expectedBodyFingerprint` for
+ * `queuedMessageUpdate` / `queuedMessageEditHold`. Mirrors orca-new
+ * `agentSessionSendBodyFingerprint`: sha256(canonical `{method:'agentSession.send', sessionId,
+ * fields:{body}}`), with sender metadata stripped from `message` bodies.
+ */
+export async function agentSessionSendBodyFingerprint(
+  sessionId: string,
+  body: unknown
+): Promise<string> {
+  let payload = body
+  if (typeof body === 'object' && body !== null && (body as { kind?: unknown }).kind === 'message') {
+    const copy: Record<string, unknown> = { ...(body as Record<string, unknown>) }
+    for (const key of MESSAGE_BODY_NON_FINGERPRINTED_KEYS) delete copy[key]
+    payload = copy
+  }
+  return computeAgentSessionPayloadFingerprint({
+    method: 'agentSession.send',
+    sessionId,
+    fields: { body: payload }
+  })
+}
+
+/**
+ * Turns a host queued card (`{ messageId, position, body, state, ... }`) into the client
+ * `AgentSessionQueuedMessage`. Pure; never throws on odd input and never yields an object for
+ * `returnedRejection` (a plain label: rejection kind, else `returnedReason`).
+ */
+export function normalizeQueuedMessage(raw: unknown): AgentSessionQueuedMessage {
+  const card = (typeof raw === 'object' && raw !== null ? raw : {}) as Partial<
+    AgentSessionQueuedMessageWire
+  > &
+    Record<string, unknown>
+  const body = typeof card.body === 'object' && card.body !== null ? card.body : undefined
+  const blocks = Array.isArray(body?.blocks) ? body.blocks : []
+  const text = blocks
+    .flatMap((block) =>
+      block && block.type === 'text' && typeof block.text === 'string' ? [block.text] : []
+    )
+    .join('\n')
+  const images = blocks.flatMap((block) =>
+    block && block.type === 'image-ref'
+      ? [
+          {
+            type: 'image-ref' as const,
+            ...(typeof block.path === 'string' ? { path: block.path } : {}),
+            ...(typeof block.url === 'string' ? { url: block.url } : {}),
+            ...(typeof block.alt === 'string' ? { alt: block.alt } : {})
+          }
+        ]
+      : []
+  )
+  const skills = Array.isArray(body?.skills)
+    ? body.skills.filter(
+        (s) => s && typeof s.name === 'string' && typeof s.path === 'string'
+      )
+    : []
+  const rejection = card.returnedRejection
+  const rejectionKind =
+    typeof rejection === 'string'
+      ? rejection
+      : typeof rejection === 'object' && rejection !== null && typeof rejection.kind === 'string'
+        ? rejection.kind
+        : undefined
+  const returnedReason =
+    typeof card.returnedReason === 'string' && card.returnedReason ? card.returnedReason : undefined
+  return {
+    messageId: typeof card.messageId === 'string' ? card.messageId : '',
+    text,
+    ...(typeof card.state === 'string' ? { state: card.state } : {}),
+    ...(typeof card.position === 'number' ? { position: card.position } : {}),
+    ...(images.length > 0 ? { images } : {}),
+    ...(skills.length > 0 ? { skills } : {}),
+    ...(card.paused ? { paused: true, held: true } : {}),
+    ...(typeof card.pausedReason === 'string' ? { pausedReason: card.pausedReason } : {}),
+    ...(card.steers ? { steers: true } : {}),
+    ...(returnedReason ? { returnedReason } : {}),
+    ...(rejectionKind || returnedReason
+      ? { returnedRejection: (rejectionKind ?? returnedReason) as string }
+      : {}),
+    ...(typeof card.batchRevision === 'string' ? { batchRevision: card.batchRevision } : {}),
+    ...(typeof card.batchBlock === 'string' ? { batchBlock: card.batchBlock } : {}),
+    ...(body ? { body } : {})
+  }
+}
+
+/** The model the host reports for a session, or undefined when absent (optional-model hosts). */
+export function optionsCurrentModel(
+  options: Pick<AgentSessionOptionsResult, 'current'> | null | undefined
+): string | undefined {
+  const model = options?.current?.model
+  return typeof model === 'string' && model.trim() ? model : undefined
 }
 
 /**
@@ -1140,9 +1283,19 @@ export const agentApi = {
     options?: Record<string, string>
     optionsMode?: 'replace-model-selection'
     userConversationName?: string
+    /**
+     * Reuse on a retry after a lost reply so the host replays instead of creating twice. A retry
+     * must also pass the same `sessionId` (and params) or the payload fingerprint differs.
+     */
+    clientOperationId?: string
+    sessionId?: string
   }): Promise<AgentSessionSummary & { attach?: AgentSessionAttachResult }> => {
-    const sessionId = generateUuid()
+    const clientOperationId = requireAgentOperationId(params.clientOperationId)
+    const sessionId = params.sessionId?.trim() || generateUuid()
     const worktree = (params.worktree ?? params.cwd ?? '').trim()
+    if (!worktree) {
+      throw new Error('agentApi.create requires a non-empty worktree selector')
+    }
     const agent = (params.agent ?? params.agentId ?? 'claude').trim() || 'claude'
 
     let firstMessage = params.firstMessage
@@ -1152,7 +1305,8 @@ export const agentApi = {
           ? params.blocks
           : [{ type: 'text', text: params.prompt!.trim() }]
       firstMessage = {
-        clientMessageId: generateUuid(),
+        // Stable across a same-operation retry so the fingerprint does not change.
+        clientMessageId: clientOperationId ?? generateUuid(),
         body: {
           kind: 'message',
           role: 'user',
@@ -1177,7 +1331,13 @@ export const agentApi = {
       ...(params.optionsMode && !params.forkFrom ? { optionsMode: params.optionsMode } : {})
     }
 
-    const envelope = await createMutationEnvelope('agentSession.create', sessionId, fields, null)
+    const envelope = await createMutationEnvelope(
+      'agentSession.create',
+      sessionId,
+      fields,
+      null,
+      clientOperationId
+    )
     const raw = await orcaRpc.call<AgentSessionMutationResult<AgentSessionAttachResult>>(
       'agentSession.create',
       {
@@ -1229,8 +1389,65 @@ export const agentApi = {
       direction,
       ...(cursor ? { cursor } : {}),
       ...(limit !== undefined ? { limit } : {}),
-      ...(fromSequence !== undefined ? { fromSequence } : {})
+      // Host refinement: fromSequence is valid only with direction 'before', a cursor, and a
+      // positive integer below cursor.sequence; otherwise the strict schema rejects the call.
+      ...(fromSequence !== undefined &&
+      direction === 'before' &&
+      cursor !== undefined &&
+      Number.isInteger(fromSequence) &&
+      fromSequence > 0 &&
+      fromSequence < cursor.sequence
+        ? { fromSequence }
+        : {})
     }),
+
+  /**
+   * One piece of the host's complete pending approval/question set. Called only for a version the
+   * stream published (`currentRequests` marker); plain call, not a mutation envelope.
+   */
+  currentRequests: (sessionId: string, version: string, cursor?: number) =>
+    orcaRpc.call<AgentSessionCurrentRequestsPiece>('agentSession.currentRequests', {
+      sessionId,
+      version,
+      ...(cursor !== undefined ? { cursor } : {})
+    }),
+
+  /**
+   * Host-side find over the whole stored session. Not in orca-new's mobile allowlist and with no
+   * capability string today, so callers must treat a refusal as "unsupported" and fall back.
+   */
+  find: (sessionId: string, input: AgentSessionFindInput) =>
+    orcaRpc.call<AgentSessionFindResult>('agentSession.find', { sessionId, ...input }),
+
+  /** Continue the exact Orca-interrupted turn; the host rechecks the cut. Plain call (no envelope). */
+  continueInterrupted: (sessionId: string, turnItemId: string) =>
+    orcaRpc.call<{ outcome?: string; reason?: string }>('agentSession.continueInterrupted', {
+      sessionId,
+      turnItemId
+    }),
+
+  /** Chats a host restart cut off (`{ sessions, failed? }`); phones gate on restart-resume.phone.v1. */
+  restartResumable: () =>
+    orcaRpc.call<{ sessions?: Array<{ sessionId?: string }>; failed?: unknown[] }>(
+      'agentSession.restartResumable',
+      {}
+    ),
+
+  /** Reattach and ask the named offered chats to continue (absent ids = every offer). */
+  restartContinue: (sessionIds?: string[]) =>
+    orcaRpc.call<{
+      continued?: Array<{ sessionId?: string; outcome?: string }>
+      skipped?: unknown
+      sessions?: Array<{ sessionId?: string }>
+      failed?: unknown[]
+    }>('agentSession.restartContinue', sessionIds ? { sessionIds } : {}),
+
+  /** Abandon the named offers (all when absent). */
+  restartResumableDismiss: (sessionIds?: string[]) =>
+    orcaRpc.call<{ dismissed?: unknown; sessions?: Array<{ sessionId?: string }> }>(
+      'agentSession.restartResumableDismiss',
+      sessionIds ? { sessionIds } : {}
+    ),
 
   item: (sessionId: string, itemId: string) =>
     orcaRpc.call<{ item: Record<string, unknown> | null }>('agentSession.item', {
@@ -1247,7 +1464,20 @@ export const agentApi = {
     options?: Record<string, string>
     selection?: Record<string, unknown>
     expectedRuntimeFence?: number | null
+    /**
+     * Reuse the id from the first attempt when retrying after a lost reply: the host then replays
+     * the recorded outcome instead of delivering twice. Payload must be identical.
+     */
+    clientOperationId?: string
+    /** Host `SendParams.retryUnknown` (literal true). Not part of the payload fingerprint. */
+    retryUnknown?: true
+    /**
+     * A usage-limit Continue: names the stopped turn. Sent only when the host advertises
+     * `agent-session.send-usage-limit-continuation.v1` (strict older hosts reject the key).
+     */
+    usageLimitContinuationOfTurnItemId?: string
   }) => {
+    const clientOperationId = requireAgentOperationId(params.clientOperationId)
     const blocks: AgentSendBlock[] =
       params.blocks && params.blocks.length > 0
         ? params.blocks
@@ -1266,17 +1496,22 @@ export const agentApi = {
       body,
       ...(params.delivery ? { delivery: params.delivery } : {}),
       ...(cleanOptions ? { options: cleanOptions } : {}),
-      ...(params.selection ? { selection: params.selection } : {})
+      ...(params.selection ? { selection: params.selection } : {}),
+      ...(params.usageLimitContinuationOfTurnItemId &&
+      orcaRpc.hasServerCapability('agent-session.send-usage-limit-continuation.v1')
+        ? { usageLimitContinuationOfTurnItemId: params.usageLimitContinuationOfTurnItemId }
+        : {})
     }
     const envelope = await createMutationEnvelope(
       'agentSession.send',
       params.sessionId,
       fields,
-      params.expectedRuntimeFence ?? 1
+      params.expectedRuntimeFence ?? 1,
+      clientOperationId
     )
     const raw = await orcaRpc.call<AgentSessionMutationResult<Record<string, unknown>>>(
       'agentSession.send',
-      { envelope, ...fields }
+      { envelope, ...(params.retryUnknown === true ? { retryUnknown: true } : {}), ...fields }
     )
     return unwrapAgentSessionMutation<Record<string, unknown>>(raw)
   },
@@ -1353,6 +1588,18 @@ export const agentApi = {
       }>
       commandsPending?: boolean
     }>('agentSession.commands', { sessionId }),
+
+  /**
+   * Whether the host recorded a send whose acknowledgement was lost. Only for hosts advertising
+   * `agent-session.send-recorded.v1`; any failure to ask means "not proven", never "not sent".
+   */
+  sendRecorded: async (sessionId: string, clientMessageId: string): Promise<boolean> => {
+    const res = await orcaRpc.call<{ recorded?: unknown } | null>('agentSession.sendRecorded', {
+      sessionId,
+      clientMessageId
+    })
+    return res?.recorded === true
+  },
 
   conversationCommand: async (params: {
     sessionId: string
@@ -1583,8 +1830,13 @@ export const agentApi = {
       messageId: params.messageId,
       expectedBodyFingerprint: params.expectedBodyFingerprint,
       text: params.text,
-      ...(params.images ? { images: params.images } : {}),
-      ...(params.skills ? { skills: params.skills } : {})
+      // Strict host params: only send these when the host advertises the edit capability.
+      ...(params.images && orcaRpc.hasServerCapability('agent-session.queued-message-image-edit.v1')
+        ? { images: params.images }
+        : {}),
+      ...(params.skills && orcaRpc.hasServerCapability('agent-session.queued-message-skills-edit.v1')
+        ? { skills: params.skills }
+        : {})
     }
     const envelope = await createMutationEnvelope(
       'agentSession.queuedMessageUpdate',
@@ -1730,9 +1982,21 @@ export const agentApi = {
       promptSuggestions?: boolean
       liveTextViewerId?: string
       liveTextShown?: boolean
+      /**
+       * Request `textAppend`/`toolOutputAppend` (default true) when the host advertises them. Frames
+       * then carry deltas that MUST be fed in order through `createTextAppendReader`; on a reader
+       * mismatch discard the stream and resubscribe with `appends: false`.
+       */
+      appends?: boolean
     }
   ): RpcSubscriptionHandle => {
     const capabilities: Record<string, unknown> = {}
+    if (opts?.appends !== false && orcaRpc.hasServerCapability('agent-session.text-append.v1')) {
+      capabilities.textAppend = 1
+      if (orcaRpc.hasServerCapability('agent-session.tool-output-append.v1')) {
+        capabilities.toolOutputAppend = 1
+      }
+    }
     if (
       opts?.promptSuggestions !== false &&
       orcaRpc.hasServerCapability('agent-session.prompt-suggestions.v1')
@@ -2509,6 +2773,23 @@ export interface HostStatsSummary {
 export const monitorApi = {
   getMemorySnapshot: () => orcaRpc.call<HostMemorySnapshot>('diagnostics.memory', undefined),
   getStatsSummary: () => orcaRpc.call<HostStatsSummary>('stats.summary', undefined)
+}
+
+/**
+ * Host dictation (orca-new `speech.*`; in the paired-desktop allowlist, so a paired client may call
+ * them). There is no capability string: the host's own `speech.models.list` answer is the gate.
+ */
+export const speechApi = {
+  /** Setup state: `enabled`, the selected model and its readiness. A refusal means no dictation here. */
+  setup: (worktreeId?: string, opts?: RpcCallOptions) =>
+    orcaRpc.call<SpeechSetupState>(
+      'speech.models.list',
+      worktreeId ? { worktreeId } : {},
+      opts ?? { timeoutMs: 15_000 }
+    ),
+  /** One dictation call; `timeoutMs` defaults to the client's standard request timeout. */
+  dictation: <T = unknown>(method: SpeechDictationMethod, params: unknown, timeoutMs?: number) =>
+    orcaRpc.call<T>(method, params, timeoutMs ? { timeoutMs } : undefined)
 }
 
 export const settingsApi = {

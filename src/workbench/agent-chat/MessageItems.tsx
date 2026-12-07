@@ -1,4 +1,4 @@
-import React, { useState } from 'react'
+import React, { useEffect, useRef, useState } from 'react'
 import {
   AlertTriangle,
   Bot,
@@ -12,22 +12,32 @@ import {
   Copy,
   CornerUpLeft,
   ExternalLink,
+  Reply,
   FileDiff,
   GitFork,
   History,
-  Image as ImageIcon,
   Layers,
   ListChecks,
   Loader2,
+  Minimize2,
+  OctagonX,
   Pencil,
   RotateCcw,
+  Shuffle,
   Square,
   Wrench,
   XCircle
 } from 'lucide-react'
+import { reasoningLabel, splitFailureText, userMessageFolds, foldedUserMessage } from './transcript/turns'
+import { formatToolDuration } from './transcript/toolRuns'
+import { ChatImages } from './transcript/ChatImages'
+import { pacedMemoryKey } from './transcript/pacedText'
+import { usePacedText } from './transcript/usePacedText'
+import { setReplyTarget } from './composer/replyStore'
 import type { AgentSessionBackgroundTask } from '@/rpc'
 import { nativeBridge } from '@/native/bridge'
 import { MarkdownView } from '@/components/MarkdownView'
+import { safeHttpUrl } from '@/components/safeUrl'
 import { Badge, Button, StatusDot, cn } from '@/components/ui'
 import type { ProjectedChangedFile, ProjectedTodoItem } from './journalProjection'
 import type {
@@ -39,15 +49,7 @@ import type {
   ProjectedToolCall
 } from './types'
 
-function formatDurationMs(ms?: number): string {
-  if (!ms || ms < 0) return ''
-  if (ms < 1000) return `${Math.round(ms)}ms`
-  const sec = ms / 1000
-  if (sec < 60) return `${sec.toFixed(1)}s`
-  const min = Math.floor(sec / 60)
-  const rem = Math.round(sec % 60)
-  return `${min}m ${rem}s`
-}
+const formatDurationMs = formatToolDuration
 
 function summarizeToolInput(input: unknown): string {
   if (!input) return ''
@@ -75,7 +77,7 @@ export function UnifiedDiffLines({ patch }: { patch: string }) {
           : line.startsWith('@@')
             ? 'text-ai-action bg-ai-action/8 block px-1 -mx-1'
             : line.startsWith('+')
-              ? 'text-success bg-success/10 block px-1 -mx-1'
+              ? 'text-success-text bg-success/10 block px-1 -mx-1'
               : line.startsWith('-')
                 ? 'text-destructive bg-destructive/10 block px-1 -mx-1'
                 : 'text-foreground/85'
@@ -107,17 +109,69 @@ function EditPatchView({ editPatch }: { editPatch: EditPatch }) {
   )
 }
 
+/** "Load full …" button: a failed load shows a short inline error and stays usable as Retry. */
+function LoadFullButton({
+  label,
+  variant,
+  load,
+  onLoaded
+}: {
+  label: string
+  variant: 'ghost' | 'secondary'
+  load: () => Promise<string | null>
+  onLoaded: (full: string) => void
+}) {
+  const [loading, setLoading] = useState(false)
+  const [failed, setFailed] = useState(false)
+  const mounted = useRef(true)
+  useEffect(() => {
+    mounted.current = true
+    return () => {
+      mounted.current = false
+    }
+  }, [])
+  const run = async () => {
+    setLoading(true)
+    setFailed(false)
+    try {
+      const loaded = await load()
+      if (loaded !== null && mounted.current) onLoaded(loaded)
+      else if (loaded === null && mounted.current) setFailed(true)
+    } catch {
+      if (mounted.current) setFailed(true)
+    } finally {
+      if (mounted.current) setLoading(false)
+    }
+  }
+  return (
+    <span className="inline-flex items-center gap-1.5">
+      {failed && (
+        <span role="alert" className="text-[10.5px] text-destructive font-sans">
+          Couldn’t load.
+        </span>
+      )}
+      <Button size="xs" variant={variant} loading={loading} onClick={() => void run()}>
+        {failed ? 'Retry' : label}
+      </Button>
+    </span>
+  )
+}
+
 /* ------------------------------ Tool Call Card ---------------------------- */
 
 export function ToolCallItemCard({
   tool,
-  onLoadFullOutput
+  onLoadFullOutput,
+  bare = false
 }: {
   tool: ProjectedToolCall
   onLoadFullOutput?: (itemId: string) => Promise<string | null>
+  /** Render only the details body (no header row); used under a tool-run line that is the header. */
+  bare?: boolean
 }) {
-  const [open, setOpen] = useState(tool.state === 'failed')
-  const [loadingFull, setLoadingFull] = useState(false)
+  // Opens by itself when the tool fails (even later), until the user toggles it.
+  const [userOpen, setUserOpen] = useState<boolean | null>(null)
+  const open = userOpen ?? tool.state === 'failed'
   const [fullOutput, setFullOutput] = useState<string | null>(null)
 
   const summary = summarizeToolInput(tool.input)
@@ -136,11 +190,18 @@ export function ToolCallItemCard({
   const displayedOutput = fullOutput ?? tool.outputHead
 
   return (
-    <div className="rounded-[10px] border border-border bg-surface/75 overflow-hidden text-xs">
+    <div
+      className={cn(
+        'overflow-hidden text-xs',
+        !bare && 'rounded-[10px] border border-border bg-surface/75'
+      )}
+    >
+      {!bare && (
       <button
         type="button"
-        onClick={() => setOpen((o) => !o)}
-        className="w-full flex items-center gap-2 px-3 py-2 hover-surface cursor-pointer text-left transition-colors"
+        aria-expanded={open}
+        onClick={() => setUserOpen(!open)}
+        className="w-full flex items-center gap-2 px-3 py-2 pointer-coarse:min-h-11 hover-surface cursor-pointer text-left transition-colors"
       >
         {open ? (
           <ChevronDown className="w-3.5 h-3.5 text-muted-foreground shrink-0" />
@@ -154,10 +215,10 @@ export function ToolCallItemCard({
               ? 'text-success'
               : tool.state === 'failed'
                 ? 'text-destructive'
-                : 'text-ai-action animate-pulse'
+                : 'text-ai-action animate-pulse motion-reduce:animate-none'
           )}
         />
-        <span className="font-mono font-medium text-foreground shrink-0">{tool.name}</span>
+        <span className="font-mono font-medium text-foreground truncate max-w-[45%] shrink-0">{tool.name}</span>
         {tool.mcpIdentity && (
           <Badge variant="outline" className="text-[10px] font-mono shrink-0">
             mcp:{tool.mcpIdentity.server}
@@ -181,9 +242,15 @@ export function ToolCallItemCard({
         )}
         <Badge variant={badgeVariant}>{tool.state}</Badge>
       </button>
+      )}
 
-      {open && (
-        <div className="px-3.5 py-2.5 border-t border-border/80 bg-card space-y-2.5 font-mono text-[11px] overflow-x-auto orca-scroll">
+      {(bare || open) && (
+        <div
+          className={cn(
+            'px-3.5 py-2.5 bg-card space-y-2.5 font-mono text-[11px] overflow-x-auto orca-scroll',
+            !bare && 'border-t border-border/80'
+          )}
+        >
           {tool.input !== undefined && (
             <div>
               <div className="text-[10px] uppercase tracking-wider text-muted-foreground mb-1">
@@ -209,24 +276,12 @@ export function ToolCallItemCard({
                 {(tool.outputTruncated || tool.shortened) &&
                   !fullOutput &&
                   onLoadFullOutput && (
-                    <Button
-                      size="xs"
+                    <LoadFullButton
+                      label="Load full output"
                       variant="ghost"
-                      loading={loadingFull}
-                      onClick={async () => {
-                        setLoadingFull(true)
-                        try {
-                          const loaded = await onLoadFullOutput(
-                            tool.fullOutputItemId || tool.itemId
-                          )
-                          if (loaded !== null) setFullOutput(loaded)
-                        } finally {
-                          setLoadingFull(false)
-                        }
-                      }}
-                    >
-                      Load full output
-                    </Button>
+                      load={() => onLoadFullOutput(tool.fullOutputItemId || tool.itemId)}
+                      onLoaded={setFullOutput}
+                    />
                   )}
               </div>
               <pre className="whitespace-pre-wrap break-words text-foreground/90 max-h-64 overflow-y-auto orca-scroll">
@@ -240,18 +295,26 @@ export function ToolCallItemCard({
               <div className="text-[10px] uppercase tracking-wider text-muted-foreground">
                 Sources
               </div>
-              {tool.webSearchResults.map((r, idx) => (
-                <a
-                  key={idx}
-                  href={r.url}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="flex items-center gap-1.5 text-xs text-ai-action hover:underline truncate"
-                >
-                  <ExternalLink className="w-3 h-3 shrink-0" />
-                  <span className="truncate">{r.title || r.url}</span>
-                </a>
-              ))}
+              {tool.webSearchResults.map((r, idx) => {
+                const href = safeHttpUrl(r.url)
+                return href ? (
+                  <a
+                    key={idx}
+                    href={href}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="flex items-center gap-1.5 text-xs text-ai-action hover:underline truncate"
+                  >
+                    <ExternalLink className="w-3 h-3 shrink-0" />
+                    <span className="truncate">{r.title || r.url}</span>
+                  </a>
+                ) : (
+                  <div key={idx} className="flex items-center gap-1.5 text-xs text-muted-foreground truncate">
+                    <ExternalLink className="w-3 h-3 shrink-0" />
+                    <span className="truncate">{r.title || r.url}</span>
+                  </div>
+                )
+              })}
             </div>
           )}
 
@@ -275,12 +338,12 @@ export function DiffItemCard({
 }) {
   const [open, setOpen] = useState(true)
   const [fullPatch, setFullPatch] = useState<string | null>(null)
-  const [loading, setLoading] = useState(false)
 
   return (
     <div className="rounded-[10px] border border-border bg-surface/75 overflow-hidden text-xs">
       <button
         type="button"
+        aria-expanded={open}
         onClick={() => setOpen((o) => !o)}
         className="w-full flex items-center gap-2 px-3 py-2 hover-surface cursor-pointer text-left"
       >
@@ -301,22 +364,12 @@ export function DiffItemCard({
         <div className="p-2.5 border-t border-border/80 space-y-2">
           <UnifiedDiffLines patch={fullPatch ?? diff.patchHead} />
           {(diff.truncated || diff.shortened) && !fullPatch && onLoadFull && (
-            <Button
-              size="xs"
+            <LoadFullButton
+              label="Load full diff"
               variant="secondary"
-              loading={loading}
-              onClick={async () => {
-                setLoading(true)
-                try {
-                  const res = await onLoadFull(diff.itemId)
-                  if (res !== null) setFullPatch(res)
-                } finally {
-                  setLoading(false)
-                }
-              }}
-            >
-              Load full diff
-            </Button>
+              load={() => onLoadFull(diff.itemId)}
+              onLoaded={setFullPatch}
+            />
           )}
         </div>
       )}
@@ -352,6 +405,7 @@ function SubagentRosterCard({ agents }: { agents: ProjectedSubagentEntry[] }) {
                           : 'idle'
                   }
                   pulse={ag.state === 'working'}
+                  className="motion-reduce:animate-none"
                   size="xs"
                 />
                 <span className="font-medium text-foreground">{ag.label}</span>
@@ -396,17 +450,18 @@ function SubagentRosterCard({ agents }: { agents: ProjectedSubagentEntry[] }) {
 
 function ReasoningItemRow({ msg }: { msg: ProjectedMessage }) {
   const isRunning = msg.state === 'running'
-  const [open, setOpen] = useState(isRunning)
-  const duration =
-    msg.completedAt && msg.observedAt ? formatDurationMs(msg.completedAt - msg.observedAt) : ''
+  // Like desktop: open while the thought streams, collapsed once it ends, unless the user toggled it.
+  const [userOpen, setUserOpen] = useState<boolean | null>(null)
+  const open = userOpen ?? isRunning
   const preview = msg.text.replace(/\s+/g, ' ').trim().slice(0, 90)
 
   return (
     <div className="rounded-[10px] border border-border/80 bg-surface/50 overflow-hidden text-xs">
       <button
         type="button"
-        onClick={() => setOpen((o) => !o)}
-        className="w-full flex items-center gap-2 px-3 py-1.5 hover-surface cursor-pointer text-left text-muted-foreground"
+        aria-expanded={open}
+        onClick={() => setUserOpen(!open)}
+        className="w-full flex items-center gap-2 px-3 py-1.5 pointer-coarse:min-h-11 hover-surface cursor-pointer text-left text-muted-foreground"
       >
         {open ? (
           <ChevronDown className="w-3.5 h-3.5 shrink-0" />
@@ -414,14 +469,14 @@ function ReasoningItemRow({ msg }: { msg: ProjectedMessage }) {
           <ChevronRight className="w-3.5 h-3.5 shrink-0" />
         )}
         <Brain
-          className={cn('w-3.5 h-3.5 shrink-0', isRunning ? 'text-ai-action animate-pulse' : '')}
+          className={cn(
+            'w-3.5 h-3.5 shrink-0',
+            isRunning ? 'text-ai-action animate-pulse motion-reduce:animate-none' : ''
+          )}
         />
-        <span className="font-medium shrink-0">
-          {isRunning ? 'Thinking…' : 'Thought process'}
-        </span>
-        {duration && <span className="font-mono text-[10.5px] opacity-75 shrink-0">{duration}</span>}
+        <span className="font-medium shrink-0">{reasoningLabel(msg)}</span>
         {!open && preview && (
-          <span className="text-[11px] text-muted-foreground/70 truncate flex-1">{preview}</span>
+          <span className="text-[11px] text-muted-foreground truncate flex-1">{preview}</span>
         )}
       </button>
       {open && (
@@ -435,21 +490,64 @@ function ReasoningItemRow({ msg }: { msg: ProjectedMessage }) {
 
 /* ----------------------------- Status Divider ----------------------------- */
 
-export function StatusDividerItem({ status }: { status: ProjectedStatus }) {
-  const isFailure = status.dividerKind === 'failure' || status.tone === 'error'
-  if (isFailure) {
-    return (
-      <div className="rounded-[10px] border border-destructive/35 bg-destructive/10 px-3 py-2 text-xs text-destructive flex items-start gap-2">
-        <AlertTriangle className="w-3.5 h-3.5 shrink-0 mt-0.5" />
-        <span className="break-words">{status.text}</span>
-      </div>
-    )
-  }
+/** `live`: arrived after the opening history load, so it is announced; history stays silent. */
+function FailureNotice({ text, live = false }: { text: string; live?: boolean }) {
+  const [open, setOpen] = useState(false)
+  const { summary, hasDetails } = splitFailureText(text)
   return (
-    <div className="flex items-center gap-3 py-1 select-none">
+    <div
+      role={live ? 'alert' : undefined}
+      className="rounded-[10px] border border-destructive/35 bg-destructive/10 px-3 py-2 text-xs text-destructive"
+    >
+      <div className="flex items-start gap-2">
+        <AlertTriangle className="w-3.5 h-3.5 shrink-0 mt-0.5" />
+        <span className="break-words min-w-0 flex-1">{hasDetails && !open ? summary : text}</span>
+        {hasDetails && (
+          <button
+            type="button"
+            aria-expanded={open}
+            onClick={() => setOpen((o) => !o)}
+            className="shrink-0 inline-flex items-center gap-0.5 h-6 pointer-coarse:h-11 pointer-coarse:px-3 px-1.5 -my-0.5 rounded-[6px] font-medium cursor-pointer hover:bg-destructive/10"
+          >
+            {open ? (
+              <ChevronDown className="w-3 h-3" />
+            ) : (
+              <ChevronRight className="w-3 h-3" />
+            )}
+            Details
+          </button>
+        )}
+      </div>
+    </div>
+  )
+}
+
+const DIVIDER_ICONS = {
+  compaction: Minimize2,
+  'context-clear': Square,
+  'forked-from': GitFork,
+  'harness-switch': Shuffle,
+  stop: OctagonX
+} as const
+
+export function StatusDividerItem({ status, live = false }: { status: ProjectedStatus; live?: boolean }) {
+  const isFailure = status.dividerKind === 'failure' || status.tone === 'error'
+  if (isFailure) return <FailureNotice text={status.text} live={live} />
+  const Icon =
+    status.dividerKind && status.dividerKind in DIVIDER_ICONS
+      ? DIVIDER_ICONS[status.dividerKind as keyof typeof DIVIDER_ICONS]
+      : null
+  return (
+    <div role="separator" aria-label={status.text} className="flex items-center gap-3 py-1.5 select-none">
       <div className="h-px flex-1 bg-border" />
-      <span className="text-[10.5px] font-medium text-muted-foreground px-2 py-0.5 rounded-full bg-surface border border-border">
-        {status.text}
+      <span
+        className={cn(
+          'inline-flex items-center gap-1.5 text-[10.5px] font-medium px-2.5 py-0.5 rounded-full bg-surface border border-border',
+          status.dividerKind === 'stop' ? 'text-warning-text' : 'text-muted-foreground'
+        )}
+      >
+        {Icon && <Icon className="w-3 h-3 shrink-0" aria-hidden />}
+        <span className="text-center">{status.text}</span>
       </span>
       <div className="h-px flex-1 bg-border" />
     </div>
@@ -470,9 +568,24 @@ export function MessageBubbleItem({
   onRegenerate,
   onEditResend,
   onQuote,
-  onLoadFullOutput
+  onLoadFullOutput,
+  onOpenFile,
+  worktreeRoot,
+  live = false,
+  showActions = true,
+  onResendFailed,
+  onEditFailed,
+  imageOwner,
+  worktreeSelector,
+  sessionId
 }: {
   msg: ProjectedMessage
+  /** The chat's session: scopes the reply target and the streamed-text memory to it. */
+  sessionId?: string | null
+  /** Names the chat pane whose full-screen image viewer the message's images open. */
+  imageOwner?: string
+  /** Host selector the message's images are read through. */
+  worktreeSelector?: string
   agentLabel?: string
   agentColor?: string
   canRewind?: boolean
@@ -484,21 +597,62 @@ export function MessageBubbleItem({
   onEditResend?: (text: string, itemId: string) => void
   onQuote?: (text: string) => void
   onLoadFullOutput?: (itemId: string) => Promise<string | null>
+  /** Opens a workspace file path found in assistant markdown in an editor tab. */
+  onOpenFile?: (path: string, line?: number) => void
+  /** Session worktree path; absolute file paths inside it link (workspace-relative). */
+  worktreeRoot?: string | null
+  /** Arrived after the opening history load: a send failure is announced; history stays silent. */
+  live?: boolean
+  /** Assistant messages show actions only at the end of a response and never while the turn works. */
+  showActions?: boolean
+  /** Failed optimistic bubbles: send again (by client message id). */
+  onResendFailed?: (clientMessageId: string) => void
+  /** Failed optimistic bubbles: pull the text back into the composer. */
+  onEditFailed?: (clientMessageId: string) => void
 }) {
   const [copied, setCopied] = useState(false)
+  const [userExpanded, setUserExpanded] = useState(false)
+  // Streamed assistant text is revealed word by word; history, settled and user text show whole.
+  const shownText = usePacedText(
+    pacedMemoryKey(sessionId, msg.itemId),
+    msg.text,
+    msg.role === 'assistant' && msg.state === 'running',
+    live
+  )
 
   if (msg.role === 'reasoning') {
     return <ReasoningItemRow msg={msg} />
   }
 
   const isUser = msg.role === 'user'
+  const folds = isUser && userMessageFolds(msg.text)
+  const isFailed = Boolean(msg.failed)
+  const actionsVisible =
+    !msg.optimistic && !isFailed && (isUser || (msg.role === 'assistant' && showActions))
+  const timeLabel =
+    msg.observedAt > 0
+      ? new Date(msg.observedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+      : ''
+  const actionBtn =
+    'h-8 [@media(hover:hover)]:h-6 pointer-coarse:h-11 pointer-coarse:min-w-11 pointer-coarse:justify-center px-2 rounded-[6px] text-[10.5px] text-muted-foreground hover:text-foreground hover-surface inline-flex items-center gap-1 cursor-pointer'
 
+  const copyTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
+  useEffect(
+    () => () => {
+      if (copyTimer.current !== null) clearTimeout(copyTimer.current)
+    },
+    []
+  )
   const handleCopy = async () => {
     const ok = await nativeBridge.copyText(msg.text)
     if (ok) {
       nativeBridge.haptic('success')
       setCopied(true)
-      setTimeout(() => setCopied(false), 1400)
+      if (copyTimer.current !== null) clearTimeout(copyTimer.current)
+      copyTimer.current = setTimeout(() => {
+        copyTimer.current = null
+        setCopied(false)
+      }, 1400)
     }
   }
 
@@ -532,14 +686,6 @@ export function MessageBubbleItem({
                 </Badge>
               )}
             </div>
-            {msg.observedAt > 0 && (
-              <span className="text-[10px] font-mono opacity-65 orca-tabular">
-                {new Date(msg.observedAt).toLocaleTimeString([], {
-                  hour: '2-digit',
-                  minute: '2-digit'
-                })}
-              </span>
-            )}
           </div>
         )}
 
@@ -554,35 +700,40 @@ export function MessageBubbleItem({
         )}
 
         {msg.images && msg.images.length > 0 && (
-          <div className="flex flex-wrap gap-1.5 mb-2">
-            {msg.images.map((img, idx) => (
-              <div
-                key={idx}
-                className="inline-flex items-center gap-1.5 px-2 py-1 rounded-[7px] bg-surface/80 border border-border text-[11px] font-mono text-foreground"
-              >
-                <ImageIcon className="w-3 h-3 text-ai-action" />
-                <span className="truncate max-w-[180px]">
-                  {img.alt || img.path?.split('/').pop() || 'image'}
-                </span>
-              </div>
-            ))}
-          </div>
+          <ChatImages images={msg.images} owner={imageOwner} worktreeSelector={worktreeSelector} />
         )}
 
         {msg.text ? (
           isUser ? (
-            <div className="whitespace-pre-wrap break-words leading-relaxed">{msg.text}</div>
+            <div>
+              <div className="whitespace-pre-wrap break-words leading-relaxed">
+                {folds && !userExpanded ? `${foldedUserMessage(msg.text)}…` : msg.text}
+              </div>
+              {folds && (
+                <button
+                  type="button"
+                  aria-expanded={userExpanded}
+                  onClick={() => setUserExpanded((v) => !v)}
+                  className="mt-1.5 h-7 pointer-coarse:h-11 text-[11px] font-medium underline underline-offset-2 opacity-85 hover:opacity-100 cursor-pointer"
+                >
+                  {userExpanded ? 'Show less' : 'Show full message'}
+                </button>
+              )}
+            </div>
           ) : (
             <div className="min-w-0">
-              <MarkdownView content={msg.text} />
+              <MarkdownView content={shownText} onOpenFile={onOpenFile} worktreeRoot={worktreeRoot} />
               {msg.state === 'running' && (
-                <span className="inline-block w-1.5 h-3.5 bg-ai-action/80 rounded-xs animate-pulse align-middle ml-1" />
+                <span
+                  aria-hidden
+                  className="inline-block w-1.5 h-3.5 bg-ai-action/80 rounded-xs animate-pulse motion-reduce:animate-none align-middle ml-1"
+                />
               )}
             </div>
           )
         ) : msg.state === 'running' ? (
           <div className="flex items-center gap-2 text-xs text-muted-foreground py-0.5">
-            <Loader2 className="w-3.5 h-3.5 animate-spin text-ai-action" />
+            <Loader2 className="w-3.5 h-3.5 animate-spin motion-reduce:animate-none text-ai-action" />
             <span>Generating response…</span>
           </div>
         ) : null}
@@ -607,67 +758,131 @@ export function MessageBubbleItem({
       </div>
 
       {/* Per-message modern action bar */}
-      {!msg.optimistic && (
-        <div className="flex items-center flex-wrap gap-0.5 px-1 opacity-70 group-hover:opacity-100 transition-opacity">
+      {isFailed && (
+        <div
+          role={live ? 'alert' : undefined}
+          className="max-w-[92%] sm:max-w-[85%] rounded-[10px] border border-destructive/35 bg-destructive/10 px-3 py-2 text-xs text-destructive space-y-1.5"
+        >
+          <div className="flex items-start gap-2">
+            <AlertTriangle className="w-3.5 h-3.5 shrink-0 mt-0.5" aria-hidden />
+            <span className="break-words min-w-0">
+              {msg.failureKind
+                ? msg.failureReason
+                : msg.failureReason
+                  ? `Not sent: ${msg.failureReason}`
+                  : 'Message not sent'}
+            </span>
+          </div>
+          {msg.clientMessageId && (
+            <div className="flex flex-wrap gap-1.5">
+              {onResendFailed && (
+                <button
+                  type="button"
+                  aria-label="Send message again"
+                  title={
+                    msg.failureKind === 'unconfirmed'
+                      ? 'The first send may still have arrived; sending again may duplicate it.'
+                      : undefined
+                  }
+                  onClick={() => onResendFailed(msg.clientMessageId!)}
+                  className="h-9 pointer-coarse:h-11 px-3 rounded-[8px] border border-destructive/40 bg-card text-foreground text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer active:bg-surface"
+                >
+                  <RotateCcw className="w-3.5 h-3.5" aria-hidden />
+                  Send again
+                </button>
+              )}
+              {onEditFailed && (
+                <button
+                  type="button"
+                  aria-label="Edit message before sending again"
+                  onClick={() => onEditFailed(msg.clientMessageId!)}
+                  className="h-9 pointer-coarse:h-11 px-3 rounded-[8px] border border-border bg-card text-foreground text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer active:bg-surface"
+                >
+                  <Pencil className="w-3.5 h-3.5" aria-hidden />
+                  Edit
+                </button>
+              )}
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* Always visible on touch; revealed on hover/focus where a hover pointer exists. */}
+      {actionsVisible && (
+        <div
+          className="flex items-center flex-wrap gap-0.5 px-1 transition-opacity [@media(hover:hover)]:opacity-0 [@media(hover:hover)]:group-hover:opacity-100 [@media(hover:hover)]:group-focus-within:opacity-100"
+        >
           {msg.text && (
-            <button
-              type="button"
-              onClick={() => void handleCopy()}
-              className="h-6 px-2 rounded-[6px] text-[10.5px] text-muted-foreground hover:text-foreground hover-surface inline-flex items-center gap-1 cursor-pointer"
-            >
-              {copied ? <Check className="w-3 h-3 text-success" /> : <Copy className="w-3 h-3" />}
-              <span>{copied ? 'Copied' : 'Copy'}</span>
+            <button type="button" onClick={() => void handleCopy()} className={actionBtn}>
+              {copied ? (
+                <Check aria-hidden className="w-3 h-3 text-success-text" />
+              ) : (
+                <Copy aria-hidden className="w-3 h-3" />
+              )}
+              <span aria-live="polite">{copied ? 'Copied' : 'Copy'}</span>
             </button>
           )}
           {msg.text && onQuote && (
-            <button
-              type="button"
-              onClick={() => onQuote(msg.text)}
-              className="h-6 px-2 rounded-[6px] text-[10.5px] text-muted-foreground hover:text-foreground hover-surface inline-flex items-center gap-1 cursor-pointer"
-            >
+            <button type="button" onClick={() => onQuote(msg.text)} className={actionBtn}>
               <CornerUpLeft className="w-3 h-3" />
               <span>Quote</span>
+            </button>
+          )}
+          {msg.text && (
+            <button
+              type="button"
+              aria-label={isUser ? 'Reply to your message' : `Reply to ${agentLabel}`}
+              onClick={() =>
+                setReplyTarget({
+                  sessionId,
+                  // The image owner is the pane's tab id.
+                  tabId: imageOwner,
+                  itemId: msg.itemId,
+                  text: msg.text,
+                  author: isUser ? 'user' : 'agent'
+                })
+              }
+              className={actionBtn}
+            >
+              <Reply className="w-3 h-3" aria-hidden />
+              <span>Reply</span>
             </button>
           )}
           {isUser && msg.text && onEditResend && (
             <button
               type="button"
               onClick={() => onEditResend(msg.text, msg.itemId)}
-              className="h-6 px-2 rounded-[6px] text-[10.5px] text-muted-foreground hover:text-foreground hover-surface inline-flex items-center gap-1 cursor-pointer"
+              className={actionBtn}
             >
               <Pencil className="w-3 h-3" />
               <span>Edit</span>
             </button>
           )}
           {!isUser && msg.role === 'assistant' && onRegenerate && (
-            <button
-              type="button"
-              onClick={onRegenerate}
-              className="h-6 px-2 rounded-[6px] text-[10.5px] text-muted-foreground hover:text-foreground hover-surface inline-flex items-center gap-1 cursor-pointer"
-            >
+            <button type="button" onClick={onRegenerate} className={actionBtn}>
               <RotateCcw className="w-3 h-3" />
               <span>Retry</span>
             </button>
           )}
           {canRewind && isUser && onRewind && (
-            <button
-              type="button"
-              onClick={() => onRewind(msg.itemId)}
-              className="h-6 px-2 rounded-[6px] text-[10.5px] text-muted-foreground hover:text-foreground hover-surface inline-flex items-center gap-1 cursor-pointer"
-            >
+            <button type="button" onClick={() => onRewind(msg.itemId)} className={actionBtn}>
               <History className="w-3 h-3" />
               <span>Rewind</span>
             </button>
           )}
           {canFork && !isUser && msg.role === 'assistant' && onFork && (
-            <button
-              type="button"
-              onClick={() => onFork(msg.itemId)}
-              className="h-6 px-2 rounded-[6px] text-[10.5px] text-muted-foreground hover:text-foreground hover-surface inline-flex items-center gap-1 cursor-pointer"
-            >
+            <button type="button" onClick={() => onFork(msg.itemId)} className={actionBtn}>
               <GitFork className="w-3 h-3" />
               <span>Fork</span>
             </button>
+          )}
+          {timeLabel && (
+            <time
+              dateTime={new Date(msg.observedAt).toISOString()}
+              className="ml-1 text-[10px] pointer-coarse:text-[11px] font-mono text-muted-foreground orca-tabular"
+            >
+              {timeLabel}
+            </time>
           )}
         </div>
       )}
@@ -688,8 +903,9 @@ export function TodoPlanChecklistDock({ todos }: { todos: ProjectedTodoItem[] })
       <div className="orca-chat-stream mx-auto">
         <button
           type="button"
+          aria-expanded={expanded}
           onClick={() => setExpanded((e) => !e)}
-          className="w-full flex items-center justify-between gap-2 text-xs text-foreground cursor-pointer py-0.5"
+          className="w-full flex items-center justify-between gap-2 text-xs text-foreground cursor-pointer py-0.5 pointer-coarse:min-h-11"
         >
           <span className="inline-flex items-center gap-2 min-w-0">
             <ListChecks className="w-3.5 h-3.5 text-ai-action shrink-0" />
@@ -719,7 +935,7 @@ export function TodoPlanChecklistDock({ todos }: { todos: ProjectedTodoItem[] })
                 {t.status === 'completed' ? (
                   <CheckCircle2 className="w-3.5 h-3.5 text-success shrink-0 mt-0.5" />
                 ) : t.status === 'in_progress' ? (
-                  <Loader2 className="w-3.5 h-3.5 text-ai-action animate-spin shrink-0 mt-0.5" />
+                  <Loader2 className="w-3.5 h-3.5 text-ai-action animate-spin motion-reduce:animate-none shrink-0 mt-0.5" />
                 ) : (
                   <Circle className="w-3.5 h-3.5 text-muted-foreground/60 shrink-0 mt-0.5" />
                 )}
@@ -763,8 +979,9 @@ export function ChangedFilesDock({
       <div className="orca-chat-stream mx-auto">
         <button
           type="button"
+          aria-expanded={expanded}
           onClick={() => setExpanded((e) => !e)}
-          className="w-full flex items-center justify-between gap-2 text-xs text-foreground cursor-pointer py-0.5"
+          className="w-full flex items-center justify-between gap-2 text-xs text-foreground cursor-pointer py-0.5 pointer-coarse:min-h-11"
         >
           <span className="inline-flex items-center gap-2 min-w-0">
             <FileDiff className="w-3.5 h-3.5 text-ai-action shrink-0" />
@@ -772,7 +989,7 @@ export function ChangedFilesDock({
               {files.length} changed {files.length === 1 ? 'file' : 'files'}
             </span>
             <span className="font-mono text-[11px] inline-flex items-center gap-1.5">
-              {totalAdded > 0 && <span className="text-success">+{totalAdded}</span>}
+              {totalAdded > 0 && <span className="text-success-text">+{totalAdded}</span>}
               {totalRemoved > 0 && <span className="text-destructive">-{totalRemoved}</span>}
             </span>
           </span>
@@ -790,11 +1007,11 @@ export function ChangedFilesDock({
                 key={f.path}
                 type="button"
                 onClick={() => onOpenFile?.(f.path)}
-                className="inline-flex items-center gap-1.5 px-2 py-1 rounded-[7px] border border-border bg-card hover:bg-surface text-[11px] font-mono text-foreground cursor-pointer max-w-[260px]"
+                className="inline-flex items-center gap-1.5 px-2 py-1 pointer-coarse:min-h-11 rounded-[7px] border border-border bg-card hover:bg-surface text-[11px] font-mono text-foreground cursor-pointer max-w-[260px]"
                 title={f.path}
               >
                 <span className="truncate">{f.path.split('/').slice(-2).join('/')}</span>
-                {f.added > 0 && <span className="text-success shrink-0">+{f.added}</span>}
+                {f.added > 0 && <span className="text-success-text shrink-0">+{f.added}</span>}
                 {f.removed > 0 && <span className="text-destructive shrink-0">-{f.removed}</span>}
               </button>
             ))}
@@ -825,13 +1042,14 @@ export function BackgroundTasksDock({
     <div className="px-3 sm:px-4 py-2 border-t border-border bg-surface/65 space-y-1.5 shrink-0">
       <div className="flex items-center justify-between gap-2">
         <span className="inline-flex items-center gap-1.5 text-[11px] font-medium text-foreground">
-          <Loader2 className="w-3.5 h-3.5 text-ai-action animate-spin" />
+          <Loader2 className="w-3.5 h-3.5 text-ai-action animate-spin motion-reduce:animate-none" />
           Background Tasks ({active.length})
         </span>
         {active.some((t) => t.stoppable !== false) && (
           <Button
             size="xs"
             variant="danger"
+            className="pointer-coarse:min-h-11 pointer-coarse:min-w-11"
             icon={<Square className="w-3 h-3" />}
             onClick={onStopAll}
           >
@@ -845,7 +1063,7 @@ export function BackgroundTasksDock({
             key={task.taskId}
             className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-[8px] border border-border bg-card text-[11px]"
           >
-            <StatusDot kind="working" pulse size="xs" />
+            <StatusDot kind="working" pulse size="xs" className="motion-reduce:animate-none" />
             <span className="font-medium text-foreground max-w-[180px] truncate">
               {task.label}
             </span>
@@ -854,7 +1072,7 @@ export function BackgroundTasksDock({
                 type="button"
                 aria-label={`Stop ${task.label}`}
                 onClick={() => onStopTask(task)}
-                className="text-muted-foreground hover:text-destructive cursor-pointer"
+                className="inline-flex items-center justify-center text-muted-foreground hover:text-destructive cursor-pointer pointer-coarse:min-h-11 pointer-coarse:min-w-11 pointer-coarse:-my-2 pointer-coarse:-mr-2"
               >
                 <Square className="w-3 h-3" />
               </button>

@@ -65,6 +65,22 @@ export interface FloatingPetLayoutRequest {
   interactive: boolean
 }
 
+/** Keyboard state posted by the native shell (`keyboardState` event / `keyboard.state` action). */
+export interface NativeKeyboardState {
+  /** A hardware keyboard is connected (GCKeyboard.coalesced). */
+  hardwareKeyboard: boolean
+  /** Height (pt) of the docked keyboard overlapping the window; 0 when hidden or floating. */
+  dockedOverlap: number
+}
+
+function parseKeyboardState(value: unknown): NativeKeyboardState | null {
+  if (!value || typeof value !== 'object') return null
+  const { hardwareKeyboard, dockedOverlap } = value as Record<string, unknown>
+  if (typeof hardwareKeyboard !== 'boolean') return null
+  const overlap = typeof dockedOverlap === 'number' && Number.isFinite(dockedOverlap) ? Math.max(0, dockedOverlap) : 0
+  return { hardwareKeyboard, dockedOverlap: overlap }
+}
+
 interface WebKitMessageHandler {
   postMessage: (message: unknown) => void
 }
@@ -89,7 +105,17 @@ const pendingNativeCalls = new Map<
 >()
 const lifecycleListeners = new Set<(event: AppLifecycleEvent) => void>()
 const shortcutListeners = new Set<(event: HardwareShortcutEvent) => void>()
-const pushTapListeners = new Set<(payload: PushTappedPayload) => void>()
+const keyboardListeners = new Set<() => void>()
+let lastKeyboardState: NativeKeyboardState | null = null
+
+function setKeyboardState(next: NativeKeyboardState | null): void {
+  if (!next) return
+  const prev = lastKeyboardState
+  lastKeyboardState = next
+  if (prev && prev.hardwareKeyboard === next.hardwareKeyboard && prev.dockedOverlap === next.dockedOverlap) return
+  for (const cb of keyboardListeners) cb()
+}
+const pushTapListeners =new Set<(payload: PushTappedPayload) => void>()
 const floatingPetStateListeners = new Set<(state: unknown) => void>()
 const floatingPetRequestStateListeners = new Set<() => void>()
 const floatingPetActionListeners = new Set<(payload: { id?: string; action: Record<string, unknown> }) => void>()
@@ -134,6 +160,8 @@ function installGlobalCallbacks(): void {
         for (const cb of shortcutListeners) {
           cb(payload as HardwareShortcutEvent)
         }
+      } else if (eventName === 'keyboardState') {
+        setKeyboardState(parseKeyboardState(payload))
       } else if (eventName === 'pushTapped' && payload && typeof payload === 'object') {
         for (const cb of pushTapListeners) {
           cb(payload as PushTappedPayload)
@@ -353,6 +381,31 @@ export const nativeBridge = {
     lifecycleListeners.add(cb)
     return () => {
       lifecycleListeners.delete(cb)
+    }
+  },
+
+  /** Last keyboard state posted by the native shell, or null before the first one (or without a shell). */
+  get keyboardState(): NativeKeyboardState | null {
+    return lastKeyboardState
+  },
+
+  onKeyboardState(cb: () => void): () => void {
+    installGlobalCallbacks()
+    keyboardListeners.add(cb)
+    return () => {
+      keyboardListeners.delete(cb)
+    }
+  },
+
+  /** Asks the shell for the current keyboard state (also covers a page reload). */
+  async requestKeyboardState(): Promise<NativeKeyboardState | null> {
+    if (!this.isNativeApp) return null
+    try {
+      const state = parseKeyboardState(await invokeNative<unknown>('keyboard.state'))
+      setKeyboardState(state)
+      return state
+    } catch {
+      return lastKeyboardState
     }
   },
 

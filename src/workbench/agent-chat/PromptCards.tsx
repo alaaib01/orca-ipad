@@ -1,4 +1,4 @@
-import React, { useState } from 'react'
+import React, { useEffect, useState } from 'react'
 import {
   AlertTriangle,
   Check,
@@ -10,23 +10,129 @@ import {
   SkipForward,
   X
 } from 'lucide-react'
-import type { AgentSessionQuestionAnswer } from '@/rpc'
+import type { AgentSessionPromptOption, AgentSessionQuestionAnswer } from '@/rpc'
 import { nativeBridge } from '@/native/bridge'
 import { MarkdownView } from '@/components/MarkdownView'
-import { Badge, Button, cn } from '@/components/ui'
+import { safeHttpUrl } from '@/components/safeUrl'
+import { Badge, Button, IconButton, cn } from '@/components/ui'
 import type { ProjectedApproval, ProjectedQuestion } from './types'
+
+/* Host limits (orca-new src/shared/rpc-contract/structured-agent-session). */
+/** Decline words: z.string().max(16 * 1024). */
+const DECLINE_FEEDBACK_MAX = 16 * 1024
+/** respondToQuestion `answers`: array max 4 questions. */
+const MAX_ANSWER_QUESTIONS = 4
+/** Per-question `optionIds` max. */
+const MAX_ANSWER_OPTION_IDS = 64
+/** Per-question `other`: 64 KiB UTF-8. */
+const MAX_ANSWER_OTHER_BYTES = 64 * 1024
+/** JSON.stringify(answers) must stay under 256 KiB. */
+const MAX_ANSWERS_JSON_BYTES = 256 * 1024
+
+type MaybePromise = void | Promise<unknown>
+
+const TOUCH_MIN = 'min-h-9 pointer-coarse:min-h-11 pointer-coarse:min-w-11'
+const INPUT_CLASS =
+  'w-full h-9 pointer-coarse:h-11 px-3 rounded-[9px] bg-card border border-border text-xs text-foreground placeholder:text-muted-foreground focus:outline-none focus:ring-2 focus:ring-ring/40 disabled:opacity-60'
+
+function utf8Bytes(s: string): number {
+  return new TextEncoder().encode(s).length
+}
+
+/** Enter during IME composition (incl. WKWebView keyCode 229) must not submit. */
+function isImeComposing(e: React.KeyboardEvent): boolean {
+  return e.nativeEvent.isComposing || e.keyCode === 229
+}
+
+type OptionTone = 'allow' | 'reject' | 'neutral'
+
+const REJECT_WORDS = new Set([
+  'deny', 'denied', 'reject', 'rejected', 'decline', 'disallow', 'never', 'block', 'refuse',
+  'no', 'don', 'dont', 'cancel', 'abort'
+])
+const ALLOW_WORDS = new Set(['allow', 'approve', 'approved', 'accept', 'yes', 'proceed', 'always'])
+
+function wordsOf(text: string): string[] {
+  return text
+    .replace(/([a-z])([A-Z])/g, '$1 $2')
+    .toLowerCase()
+    .split(/[^a-z0-9]+/)
+    .filter(Boolean)
+}
+
+/** True only when the host's intent, or (without an intent) the option id, says reject. */
+export function isRejectOption(opt: AgentSessionPromptOption): boolean {
+  if (opt.intent === 'reject_once' || opt.intent === 'reject_always') return true
+  if (opt.intent) return false
+  return wordsOf(opt.id).some((w) => REJECT_WORDS.has(w))
+}
+
+/** Intent first; id/label word heuristics only when the host sent no intent. */
+export function classifyOption(opt: AgentSessionPromptOption): OptionTone {
+  if (opt.intent === 'allow_once' || opt.intent === 'allow_always') return 'allow'
+  if (opt.intent === 'reject_once' || opt.intent === 'reject_always') return 'reject'
+  // A label that starts with an allow word ("Yes, and don't ask again") is an allow.
+  const labelWords = wordsOf(opt.label)
+  if (labelWords.length > 0 && ALLOW_WORDS.has(labelWords[0]) && !isRejectOption(opt)) return 'allow'
+  const words = [...wordsOf(opt.id), ...labelWords]
+  if (words.some((w) => REJECT_WORDS.has(w))) return 'reject'
+  if (words.some((w) => ALLOW_WORDS.has(w))) return 'allow'
+  return 'neutral'
+}
+
+/** How long a card stays locked after a response before it is answerable again. */
+export const SUBMIT_LATCH_TIMEOUT_MS = 15_000
+
+/**
+ * Per-card "response sent" latch. Locks the card until the journal resolves the
+ * item (the cards remount when the item's revision changes) or SUBMIT_LATCH_TIMEOUT_MS
+ * passes; a rejected promise from `fn` unlocks it so the user can retry.
+ */
+function useSubmitLatch(busy?: boolean) {
+  const [submitted, setSubmitted] = useState(false)
+  useEffect(() => {
+    if (!submitted) return
+    const t = window.setTimeout(() => setSubmitted(false), SUBMIT_LATCH_TIMEOUT_MS)
+    return () => window.clearTimeout(t)
+  }, [submitted])
+  const locked = Boolean(busy) || submitted
+  const send = (fn: () => MaybePromise) => {
+    if (locked) return
+    setSubmitted(true)
+    try {
+      const r = fn()
+      if (r && typeof (r as Promise<unknown>).then === 'function') {
+        ;(r as Promise<unknown>).then(undefined, () => setSubmitted(false))
+      }
+    } catch {
+      setSubmitted(false)
+    }
+  }
+  return { locked, send }
+}
 
 /* ------------------------------ Approval Card ----------------------------- */
 
 export interface ApprovalCardProps {
   approval: ProjectedApproval
   busy?: boolean
-  onRespond: (optionId: string, feedback?: string) => void
-  onCancel?: () => void
+  onRespond: (optionId: string, feedback?: string) => MaybePromise
+  onCancel?: () => MaybePromise
 }
 
-export function ApprovalCard({ approval, busy, onRespond, onCancel }: ApprovalCardProps) {
+export function ApprovalCard(props: ApprovalCardProps) {
+  // Remount (resets submitted + feedback) whenever the approval changes.
+  return (
+    <ApprovalCardInner
+      key={`${props.approval.itemId}:${props.approval.revision}`}
+      {...props}
+    />
+  )
+}
+
+function ApprovalCardInner({ approval, busy, onRespond, onCancel }: ApprovalCardProps) {
   const [feedback, setFeedback] = useState('')
+  const { locked, send } = useSubmitLatch(busy)
   const resolved = approval.resolution.state !== 'pending'
 
   if (resolved) {
@@ -58,10 +164,17 @@ export function ApprovalCard({ approval, busy, onRespond, onCancel }: ApprovalCa
     )
   }
 
+  const subjectUrl = approval.subject?.kind === 'url' ? approval.subject.url : undefined
+  const safeUrl = safeHttpUrl(subjectUrl)
+
   return (
-    <div className="rounded-[14px] border border-warning/45 bg-warning/8 p-4 space-y-3 animate-orca-in">
+    <div
+      role="group"
+      aria-label={`Approval needed: ${approval.title}`}
+      className="rounded-[14px] border border-warning/45 bg-warning/8 p-3.5 sm:p-4 space-y-3 animate-orca-in"
+    >
       <div className="flex items-start gap-2.5">
-        <AlertTriangle className="w-4 h-4 text-warning shrink-0 mt-0.5" />
+        <AlertTriangle aria-hidden className="w-4 h-4 text-warning shrink-0 mt-0.5" />
         <div className="min-w-0 flex-1 space-y-1">
           <div className="flex items-center gap-2 flex-wrap">
             <span className="text-xs font-semibold text-foreground">{approval.title}</span>
@@ -78,7 +191,7 @@ export function ApprovalCard({ approval, busy, onRespond, onCancel }: ApprovalCa
             <p className="text-[11px] text-muted-foreground">{approval.decisionReason}</p>
           )}
           {approval.blockedPath && (
-            <div className="text-[11px] font-mono text-warning truncate">
+            <div className="text-[11px] font-mono text-warning-text break-all">
               Path: {approval.blockedPath}
             </div>
           )}
@@ -90,14 +203,15 @@ export function ApprovalCard({ approval, busy, onRespond, onCancel }: ApprovalCa
           )}
         </div>
         {onCancel && (
-          <button
-            type="button"
-            onClick={onCancel}
-            aria-label="Cancel approval prompt"
-            className="p-1 rounded-md text-muted-foreground hover:text-foreground hover-surface cursor-pointer"
+          <IconButton
+            label="Cancel approval prompt"
+            size="sm"
+            className="min-h-9 min-w-9 pointer-coarse:min-h-11 pointer-coarse:min-w-11"
+            disabled={locked}
+            onClick={() => send(() => onCancel())}
           >
             <X className="w-3.5 h-3.5" />
-          </button>
+          </IconButton>
         )}
       </div>
 
@@ -112,18 +226,26 @@ export function ApprovalCard({ approval, busy, onRespond, onCancel }: ApprovalCa
         </div>
       )}
 
-      {/* URL Sign-in Subject */}
-      {approval.subject?.kind === 'url' && approval.subject.url && (
-        <a
-          href={approval.subject.url}
-          target="_blank"
-          rel="noopener noreferrer"
-          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-[8px] border border-border bg-card text-xs font-medium text-ai-action hover:bg-surface"
-        >
-          <ExternalLink className="w-3.5 h-3.5" />
-          <span className="truncate max-w-xs">{approval.subject.url}</span>
-        </a>
-      )}
+      {/* URL Sign-in Subject: link only for http(s), otherwise plain text */}
+      {subjectUrl &&
+        (safeUrl ? (
+          <a
+            href={safeUrl}
+            target="_blank"
+            rel="noopener noreferrer"
+            className={cn(
+              TOUCH_MIN,
+              'inline-flex items-center gap-1.5 px-3 py-1.5 pointer-coarse:min-h-11 rounded-[8px] border border-border bg-card text-xs font-medium text-ai-action hover:bg-surface'
+            )}
+          >
+            <ExternalLink className="w-3.5 h-3.5 shrink-0" />
+            <span className="truncate max-w-xs">{safeUrl}</span>
+          </a>
+        ) : (
+          <div className="px-3 py-1.5 rounded-[8px] border border-border bg-card text-xs font-mono text-muted-foreground break-all">
+            {subjectUrl}
+          </div>
+        ))}
 
       {/* Command / Input Detail */}
       {approval.detail && (
@@ -134,33 +256,36 @@ export function ApprovalCard({ approval, busy, onRespond, onCancel }: ApprovalCa
 
       {/* Optional Decline Feedback Input */}
       {approval.declineFeedback && (
-        <input
-          type="text"
-          value={feedback}
-          onChange={(e) => setFeedback(e.target.value)}
-          placeholder="Optional note / reason if declining..."
-          className="w-full h-9 px-3 rounded-[9px] bg-card border border-border text-xs text-foreground placeholder:text-muted-foreground focus:outline-none focus:ring-2 focus:ring-ring/40"
-        />
+        <div className="space-y-1">
+          <input
+            type="text"
+            value={feedback}
+            maxLength={DECLINE_FEEDBACK_MAX}
+            disabled={locked}
+            onChange={(e) => setFeedback(e.target.value)}
+            aria-label="Optional note sent with a decline"
+            placeholder="Optional note, sent only if you decline..."
+            className={INPUT_CLASS}
+          />
+          <p className="text-[10.5px] text-muted-foreground">
+            This note is sent only with a decline, not with an allow.
+          </p>
+        </div>
       )}
 
       {/* Action Buttons */}
       <div className="flex flex-wrap items-center gap-2">
         {approval.options.map((opt) => {
-          const isAllow =
-            opt.intent === 'allow_once' ||
-            opt.intent === 'allow_always' ||
-            opt.id.toLowerCase().includes('allow') ||
-            opt.id.toLowerCase().includes('approv')
-          const isReject =
-            opt.intent === 'reject_once' ||
-            opt.intent === 'reject_always' ||
-            opt.id.toLowerCase().includes('deny') ||
-            opt.id.toLowerCase().includes('reject')
+          const tone = classifyOption(opt)
+          const isAllow = tone === 'allow'
+          const isReject = tone === 'reject'
           return (
             <Button
               key={opt.id}
               size="sm"
-              disabled={busy}
+              // Long option labels wrap inside the card instead of overflowing a narrow pane.
+              className={cn(TOUCH_MIN, 'h-auto! whitespace-normal! text-left max-w-full py-1.5')}
+              disabled={locked}
               variant={isAllow ? 'primary' : isReject ? 'danger' : 'secondary'}
               icon={
                 isAllow ? (
@@ -170,8 +295,10 @@ export function ApprovalCard({ approval, busy, onRespond, onCancel }: ApprovalCa
                 ) : undefined
               }
               onClick={() => {
+                if (locked) return
                 nativeBridge.haptic(isAllow ? 'success' : 'warning')
-                onRespond(opt.id, isReject && feedback.trim() ? feedback.trim() : undefined)
+                const note = isRejectOption(opt) && feedback.trim() ? feedback.trim() : undefined
+                send(() => onRespond(opt.id, note))
               }}
             >
               {opt.label}
@@ -189,11 +316,23 @@ export interface QuestionCardProps {
   question: ProjectedQuestion
   busy?: boolean
   supportsStructuredAnswers: boolean
-  onRespond: (payload: { optionId?: string; answers?: AgentSessionQuestionAnswer[] }) => void
-  onSkipAsync?: () => void
+  onRespond: (payload: { optionId?: string; answers?: AgentSessionQuestionAnswer[] }) => MaybePromise
+  onSkipAsync?: () => MaybePromise
 }
 
-export function QuestionCard({
+export function QuestionCard(props: QuestionCardProps) {
+  return (
+    <QuestionCardInner
+      key={`${props.question.itemId}:${props.question.revision}`}
+      {...props}
+    />
+  )
+}
+
+const OPTION_BUTTON_CLASS =
+  'w-full text-left px-3 py-2.5 min-h-10 pointer-coarse:min-h-11 rounded-[10px] border transition-colors cursor-pointer space-y-1 disabled:opacity-60 disabled:cursor-not-allowed'
+
+function QuestionCardInner({
   question,
   busy,
   supportsStructuredAnswers,
@@ -203,6 +342,7 @@ export function QuestionCard({
   const [selectedByQ, setSelectedByQ] = useState<Record<string, string[]>>({})
   const [otherByQ, setOtherByQ] = useState<Record<string, string>>({})
   const [step, setStep] = useState(0)
+  const { locked, send } = useSubmitLatch(busy)
 
   const resolved = question.resolution.state !== 'pending'
   if (resolved) {
@@ -219,50 +359,113 @@ export function QuestionCard({
     )
   }
 
+  const skipButton = onSkipAsync && (
+    <Button
+      size="xs"
+      variant="ghost"
+      className={TOUCH_MIN}
+      disabled={locked}
+      icon={<SkipForward className="w-3 h-3" />}
+      onClick={() => send(() => onSkipAsync())}
+    >
+      Skip
+    </Button>
+  )
+
   const questions = question.questions
+
+  // Empty `questions`: fall back to the top-level options (legacy optionId path).
+  if (questions.length === 0) {
+    return (
+      <div className="rounded-[14px] border border-ai-action/40 bg-ai-action/8 p-4 space-y-3 animate-orca-in">
+        <div className="flex items-start justify-between gap-2">
+          <div className="flex items-start gap-2.5 min-w-0">
+            <HelpCircle className="w-4 h-4 text-ai-action shrink-0 mt-0.5" />
+            <p className="text-xs text-foreground/90 leading-relaxed">
+              {question.question || 'Agent Question'}
+            </p>
+          </div>
+          {skipButton}
+        </div>
+        {question.options.length > 0 ? (
+          <div className="space-y-1.5">
+            {question.options.map((opt) => (
+              <button
+                key={opt.id}
+                type="button"
+                disabled={locked}
+                onClick={() => {
+                  nativeBridge.haptic('success')
+                  send(() => onRespond({ optionId: opt.id }))
+                }}
+                className={cn(
+                  OPTION_BUTTON_CLASS,
+                  'border-border bg-card hover:bg-surface text-foreground'
+                )}
+              >
+                <span className="text-xs font-medium">{opt.label}</span>
+                {opt.description && (
+                  <p className="text-[11px] text-muted-foreground leading-snug">{opt.description}</p>
+                )}
+              </button>
+            ))}
+          </div>
+        ) : (
+          <p className="text-[11px] text-muted-foreground">
+            This question has no answer choices. Skip it to continue.
+          </p>
+        )}
+      </div>
+    )
+  }
+
   const isMultiStep = questions.length > 1
-  const currentQ = questions[Math.min(step, questions.length - 1)]!
+  const currentQ = questions[Math.min(step, questions.length - 1)] ?? questions[0]
   const currentSelected = selectedByQ[currentQ.id] ?? []
   const currentOther = otherByQ[currentQ.id] ?? ''
+  const anyMulti = questions.some((q) => q.multiSelect)
+
+  // Capability / limit gating.
+  let unsupported: string | null = null
+  if (!supportsStructuredAnswers) {
+    if (isMultiStep) unsupported = 'This host cannot accept multi-step answers. Skip to continue.'
+    else if (anyMulti) unsupported = 'This host cannot accept multi-select answers. Skip to continue.'
+  } else if (questions.length > MAX_ANSWER_QUESTIONS) {
+    unsupported = `The host accepts at most ${MAX_ANSWER_QUESTIONS} questions at once. Skip to continue.`
+  }
+  const freeTextAllowed = supportsStructuredAnswers && !unsupported
+  const legacyFreeTextHidden = !supportsStructuredAnswers && Boolean(currentQ.freeTextInput)
 
   const toggleOption = (qId: string, optId: string, multi: boolean) => {
     nativeBridge.haptic('light')
     setSelectedByQ((prev) => {
       const cur = prev[qId] ?? []
       if (multi) {
-        return {
-          ...prev,
-          [qId]: cur.includes(optId) ? cur.filter((x) => x !== optId) : [...cur, optId]
-        }
+        if (cur.includes(optId)) return { ...prev, [qId]: cur.filter((x) => x !== optId) }
+        if (cur.length >= MAX_ANSWER_OPTION_IDS) return prev
+        return { ...prev, [qId]: [...cur, optId] }
       }
       return { ...prev, [qId]: [optId] }
     })
   }
 
+  const buildAnswers = (): AgentSessionQuestionAnswer[] =>
+    questions.map((q) => {
+      const optionIds = selectedByQ[q.id] ?? []
+      const other = (otherByQ[q.id] ?? '').trim()
+      return { questionId: q.id, optionIds, ...(other ? { other } : {}) }
+    })
+
+  const answers = freeTextAllowed ? buildAnswers() : []
+  const tooLarge =
+    freeTextAllowed &&
+    (answers.some((a) => a.other !== undefined && utf8Bytes(a.other) > MAX_ANSWER_OTHER_BYTES) ||
+      utf8Bytes(JSON.stringify(answers)) > MAX_ANSWERS_JSON_BYTES)
+
   const submitAll = () => {
+    if (locked || !freeTextAllowed || tooLarge) return
     nativeBridge.haptic('success')
-    if (supportsStructuredAnswers || isMultiStep || currentQ.multiSelect) {
-      const answers: AgentSessionQuestionAnswer[] = questions.map((q) => {
-        const optionIds = selectedByQ[q.id] ?? []
-        const other = (otherByQ[q.id] ?? '').trim()
-        return {
-          questionId: q.id,
-          optionIds,
-          ...(other ? { other } : {})
-        }
-      })
-      onRespond({ answers })
-    } else {
-      const firstId = currentSelected[0]
-      const other = currentOther.trim()
-      if (firstId) {
-        onRespond({ optionId: firstId })
-      } else if (other) {
-        onRespond({
-          answers: [{ questionId: currentQ.id, optionIds: [], other }]
-        })
-      }
-    }
+    send(() => onRespond({ answers }))
   }
 
   const hasCurrentAnswer = currentSelected.length > 0 || currentOther.trim().length > 0
@@ -293,17 +496,14 @@ export function QuestionCard({
             <p className="text-xs text-foreground/90 leading-relaxed">{currentQ.question}</p>
           </div>
         </div>
-        {onSkipAsync && (
-          <Button
-            size="xs"
-            variant="ghost"
-            icon={<SkipForward className="w-3 h-3" />}
-            onClick={onSkipAsync}
-          >
-            Skip
-          </Button>
-        )}
+        {skipButton}
       </div>
+
+      {unsupported && (
+        <p className="text-[11px] text-warning-text" role="status">
+          {unsupported}
+        </p>
+      )}
 
       {/* Options */}
       {currentQ.options.length > 0 && (
@@ -314,22 +514,28 @@ export function QuestionCard({
               <button
                 key={opt.id}
                 type="button"
-                disabled={busy}
+                disabled={locked || Boolean(unsupported)}
+                aria-pressed={isSel}
                 onClick={() => {
+                  if (locked || unsupported) return
                   toggleOption(currentQ.id, opt.id, Boolean(currentQ.multiSelect))
-                  if (!isMultiStep && !currentQ.multiSelect && !currentQ.freeTextInput) {
-                    nativeBridge.haptic('success')
+                  if (!isMultiStep && !currentQ.multiSelect) {
                     if (supportsStructuredAnswers) {
-                      onRespond({
-                        answers: [{ questionId: currentQ.id, optionIds: [opt.id] }]
-                      })
+                      // A typed answer needs an explicit Reply; otherwise send now.
+                      if (currentQ.freeTextInput) return
+                      nativeBridge.haptic('success')
+                      send(() =>
+                        onRespond({ answers: [{ questionId: currentQ.id, optionIds: [opt.id] }] })
+                      )
                     } else {
-                      onRespond({ optionId: opt.id })
+                      // Legacy host: optionId only (never answers). No free text exists here.
+                      nativeBridge.haptic('success')
+                      send(() => onRespond({ optionId: opt.id }))
                     }
                   }
                 }}
                 className={cn(
-                  'w-full text-left px-3 py-2.5 rounded-[10px] border transition-colors cursor-pointer space-y-1',
+                  OPTION_BUTTON_CLASS,
                   isSel
                     ? 'border-ai-action bg-ai-action/14 text-foreground'
                     : 'border-border bg-card hover:bg-surface text-foreground'
@@ -355,63 +561,90 @@ export function QuestionCard({
         </div>
       )}
 
-      {/* Free-text / Other Answer */}
-      <div className="flex items-center gap-2">
-        <input
-          type="text"
-          value={currentOther}
-          onChange={(e) =>
-            setOtherByQ((prev) => ({ ...prev, [currentQ.id]: e.target.value }))
-          }
-          onKeyDown={(e) => {
-            if (e.key === 'Enter' && !isMultiStep && hasCurrentAnswer) {
-              e.preventDefault()
-              submitAll()
+      {legacyFreeTextHidden && !unsupported && (
+        <p className="text-[11px] text-muted-foreground" role="status">
+          This host cannot accept typed answers. Choose an option or skip.
+        </p>
+      )}
+
+      {/* Free-text / Other Answer (structured hosts only) */}
+      {freeTextAllowed && (
+        <div className="flex items-center gap-2">
+          <input
+            type="text"
+            value={currentOther}
+            disabled={locked}
+            maxLength={MAX_ANSWER_OTHER_BYTES}
+            aria-label={currentQ.freeTextInput?.placeholder || 'Custom answer'}
+            onChange={(e) =>
+              setOtherByQ((prev) => ({ ...prev, [currentQ.id]: e.target.value }))
             }
-          }}
-          placeholder={currentQ.freeTextInput?.placeholder || 'Type a custom answer...'}
-          className="flex-1 h-9 px-3 rounded-[9px] bg-card border border-border text-xs text-foreground placeholder:text-muted-foreground focus:outline-none focus:ring-2 focus:ring-ring/40"
-        />
-        {isMultiStep ? (
-          <div className="flex items-center gap-1.5 shrink-0">
-            {step > 0 && (
-              <Button size="sm" variant="secondary" onClick={() => setStep((s) => s - 1)}>
-                Back
-              </Button>
-            )}
-            {step < questions.length - 1 ? (
-              <Button
-                size="sm"
-                variant="primary"
-                disabled={!hasCurrentAnswer && !currentQ.skippable}
-                onClick={() => setStep((s) => s + 1)}
-              >
-                Next
-              </Button>
-            ) : (
-              <Button
-                size="sm"
-                variant="primary"
-                disabled={busy || !canSubmitAll}
-                icon={<Send className="w-3.5 h-3.5" />}
-                onClick={submitAll}
-              >
-                Submit
-              </Button>
-            )}
-          </div>
-        ) : (
-          <Button
-            size="sm"
-            variant="primary"
-            disabled={busy || !hasCurrentAnswer}
-            icon={<Send className="w-3.5 h-3.5" />}
-            onClick={submitAll}
-          >
-            Reply
-          </Button>
-        )}
-      </div>
+            onKeyDown={(e) => {
+              if (e.key !== 'Enter') return
+              if (isImeComposing(e) || locked) return
+              if (!isMultiStep && hasCurrentAnswer) {
+                e.preventDefault()
+                submitAll()
+              }
+            }}
+            placeholder={currentQ.freeTextInput?.placeholder || 'Type a custom answer...'}
+            className={cn(INPUT_CLASS, 'flex-1 w-auto')}
+          />
+          {isMultiStep ? (
+            <div className="flex items-center gap-1.5 shrink-0">
+              {step > 0 && (
+                <Button
+                  size="sm"
+                  variant="secondary"
+                  className={TOUCH_MIN}
+                  disabled={locked}
+                  onClick={() => setStep((s) => s - 1)}
+                >
+                  Back
+                </Button>
+              )}
+              {step < questions.length - 1 ? (
+                <Button
+                  size="sm"
+                  variant="primary"
+                  className={TOUCH_MIN}
+                  disabled={locked || (!hasCurrentAnswer && !currentQ.skippable)}
+                  onClick={() => setStep((s) => s + 1)}
+                >
+                  Next
+                </Button>
+              ) : (
+                <Button
+                  size="sm"
+                  variant="primary"
+                  className={TOUCH_MIN}
+                  disabled={locked || !canSubmitAll || tooLarge}
+                  icon={<Send className="w-3.5 h-3.5" />}
+                  onClick={submitAll}
+                >
+                  Submit
+                </Button>
+              )}
+            </div>
+          ) : (
+            <Button
+              size="sm"
+              variant="primary"
+              className={TOUCH_MIN}
+              disabled={locked || !hasCurrentAnswer || tooLarge}
+              icon={<Send className="w-3.5 h-3.5" />}
+              onClick={submitAll}
+            >
+              Reply
+            </Button>
+          )}
+        </div>
+      )}
+      {tooLarge && (
+        <p className="text-[11px] text-destructive" role="alert">
+          Your answer is too large for the host. Shorten it to continue.
+        </p>
+      )}
     </div>
   )
 }

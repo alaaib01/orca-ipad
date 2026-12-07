@@ -1,0 +1,163 @@
+import { useEffect, useState } from 'react'
+import { ChevronDown, ChevronRight, Loader2 } from 'lucide-react'
+import { cn } from '@/components/ui'
+import { ToolCallItemCard } from '../MessageItems'
+import type { ProjectedToolCall } from '../types'
+import {
+  formatToolDuration,
+  summarizeToolRun,
+  toolLineLabel,
+  toolRunOutcomeText
+} from './toolRuns'
+
+function ToolLine({
+  call,
+  onLoadFullOutput,
+  revealId
+}: {
+  call: ProjectedToolCall
+  onLoadFullOutput?: (itemId: string) => Promise<string | null>
+  revealId?: string | null
+}) {
+  const isReveal = revealId === call.itemId
+  const [open, setOpen] = useState(call.state === 'failed' || isReveal)
+  useEffect(() => {
+    if (isReveal) setOpen(true)
+  }, [isReveal])
+  const { verb, target } = toolLineLabel(call)
+  const duration = formatToolDuration(call.durationMs)
+  const failed = call.state === 'failed'
+  return (
+    <div id={`chat-item-${call.itemId}`} className="border-t border-border/60 first:border-t-0">
+      <button
+        type="button"
+        aria-expanded={open}
+        onClick={() => setOpen((o) => !o)}
+        className="w-full min-h-8 pointer-coarse:min-h-11 flex items-center gap-2 px-3 py-1 hover-surface cursor-pointer text-left"
+      >
+        {open ? (
+          <ChevronDown className="w-3 h-3 text-muted-foreground shrink-0" />
+        ) : (
+          <ChevronRight className="w-3 h-3 text-muted-foreground shrink-0" />
+        )}
+        <span className={cn('shrink-0 font-medium', failed ? 'text-destructive' : 'text-foreground')}>
+          {verb}
+          {failed && <span className="sr-only"> (failed)</span>}
+        </span>
+        {target && (
+          <span className="font-mono text-[11px] text-muted-foreground truncate min-w-0 flex-1">
+            {target}
+          </span>
+        )}
+        {!target && <span className="flex-1" />}
+        {call.exitCode !== undefined && call.exitCode !== 0 && (
+          <span className="font-mono text-[10px] text-destructive shrink-0">
+            exit {call.exitCode}
+          </span>
+        )}
+        {call.mcpIdentity && (
+          <span className="font-mono text-[10px] text-muted-foreground shrink-0">
+            mcp:{call.mcpIdentity.server}
+          </span>
+        )}
+        {duration && (
+          <span className="font-mono text-[10px] text-muted-foreground shrink-0">{duration}</span>
+        )}
+        {call.state === 'running' && (
+          <Loader2
+            role="img"
+            aria-label="Running"
+            className="w-3 h-3 text-ai-action animate-spin motion-reduce:animate-none shrink-0"
+          />
+        )}
+      </button>
+      {open && (
+        <div className="border-t border-border/60">
+          <ToolCallItemCard tool={call} bare onLoadFullOutput={onLoadFullOutput} />
+        </div>
+      )}
+    </div>
+  )
+}
+
+/** One collapsible row for consecutive tool calls: summary sentence header, one line per call inside. */
+export function ToolRunRow({
+  calls,
+  onLoadFullOutput,
+  revealId
+}: {
+  calls: ProjectedToolCall[]
+  onLoadFullOutput?: (itemId: string) => Promise<string | null>
+  /** A call id (the active search match) that must be visible: opens the run. */
+  revealId?: string | null
+}) {
+  const summary = summarizeToolRun(calls)
+  const hasReveal = Boolean(revealId && calls.some((c) => c.itemId === revealId))
+  const [open, setOpen] = useState(hasReveal)
+  useEffect(() => {
+    if (hasReveal) setOpen(true)
+  }, [hasReveal, revealId])
+  const outcome = toolRunOutcomeText(summary)
+  const totalMs = calls.reduce((sum, c) => sum + (c.durationMs ?? 0), 0)
+  const duration = summary.live || totalMs <= 0 ? '' : formatToolDuration(totalMs)
+  const latestRunning = summary.live ? [...calls].reverse().find((c) => c.state === 'running') : null
+  const preview = latestRunning ? toolLineLabel(latestRunning).target : ''
+  return (
+    <div className="rounded-[10px] border border-border bg-surface/60 overflow-hidden text-xs">
+      <button
+        type="button"
+        aria-expanded={open}
+        onClick={() => setOpen((o) => !o)}
+        className="w-full min-h-9 pointer-coarse:min-h-11 flex items-center gap-2 px-3 py-1.5 hover-surface cursor-pointer text-left"
+      >
+        {open ? (
+          <ChevronDown className="w-3.5 h-3.5 text-muted-foreground shrink-0" />
+        ) : (
+          <ChevronRight className="w-3.5 h-3.5 text-muted-foreground shrink-0" />
+        )}
+        {summary.live && (
+          <span
+            aria-hidden
+            className="w-1.5 h-1.5 rounded-full bg-ai-action animate-pulse motion-reduce:animate-none shrink-0"
+          />
+        )}
+        <span
+          title={summary.sentence}
+          className="font-medium text-foreground flex-1 min-w-0 truncate"
+        >
+          {summary.sentence}
+        </span>
+        {!open && preview && (
+          <span className="font-mono text-[11px] text-muted-foreground truncate min-w-0 max-w-[40%] hidden min-[480px]:block">
+            {preview}
+          </span>
+        )}
+        {outcome && (
+          <span
+            className={cn(
+              'text-[11px] shrink-0',
+              summary.failed > 0 ? 'text-destructive' : 'text-warning-text'
+            )}
+          >
+            {outcome}
+          </span>
+        )}
+        {duration && (
+          <span className="font-mono text-[10px] text-muted-foreground shrink-0">{duration}</span>
+        )}
+      </button>
+      {open && (
+        <div className="border-t border-border/70 bg-card">
+          {calls.map((call) => (
+            <ToolLine
+              key={call.itemId}
+              call={call}
+              onLoadFullOutput={onLoadFullOutput}
+              revealId={revealId}
+            />
+          ))}
+        </div>
+      )}
+    </div>
+  )
+}

@@ -232,7 +232,7 @@ export const IPAD_CLIENT_CAPABILITIES = [
   'agentSession.create.message.v1',
   'agent-session.pending-send-result.v1',
   'agent-session.accepted-send.v1',
-  'agent-session.optional-model.v1',
+  'agent-session.options.optional-model.v1',
   'agent-session.coherent-model-catalog.v1',
   'agent-session.model-catalog.progress.v1',
   'agent-session.model-catalog.saved-only.v1',
@@ -244,6 +244,9 @@ export const IPAD_CLIENT_CAPABILITIES = [
   'agent-session.send-options.v1',
   'agent-session.switch-provider.v1',
   'agent-session.continue-interrupted.phone.v1',
+  // Complete pending approvals/questions are read through paged agentSession.currentRequests
+  // (session/currentRequests*.ts); the host then leaves them out of frames.
+  'agent-session.current-requests.v1',
   'agent-session.delete.phone.v1',
   // Queued messages, prompt answers, rewind, MCP, naming, goals, usage, attachments, resume
   'agent-session.queued-messages.v2',
@@ -362,7 +365,7 @@ export class OrcaRpcClient {
   disconnect(): void {
     this.manualDisconnect = true
     this.clearAllTimers()
-    this.closeSocketOnly()
+    this.closeSocketOnly('Disconnected from remote Orca host')
     this.rejectAllPending('Disconnected from remote Orca host')
     this.rejectAllWaiters(new Error('Disconnected from remote Orca host'))
     this.closeAllSubscriptions()
@@ -488,12 +491,19 @@ export class OrcaRpcClient {
       if (!this.subscriptions.has(id)) {
         return
       }
-      this.sendRpcEnvelope({
+      const sent = this.sendRpcEnvelope({
         id,
         ...(this.pairing?.deviceToken ? { deviceToken: this.pairing.deviceToken } : {}),
         method,
         ...(params !== undefined ? { params } : {})
       })
+      if (!sent) {
+        // Never leave a subscription silently inactive: tell the consumer so it can resubscribe.
+        this.subscriptions.delete(id)
+        handlers.onError?.(
+          new OrcaRpcError('not_connected', 'Could not send subscribe request to remote Orca host')
+        )
+      }
     }
 
     if (this.state === 'connected') {
@@ -866,7 +876,7 @@ export class OrcaRpcClient {
   private failAuth(message: string): void {
     this.manualDisconnect = true
     this.clearAllTimers()
-    this.closeSocketOnly()
+    this.closeSocketOnly(message)
     this.rejectAllPending(message)
     this.rejectAllWaiters(new OrcaRpcError('unauthorized', message))
     this.closeAllSubscriptions()
@@ -950,7 +960,12 @@ export class OrcaRpcClient {
     }
   }
 
-  private closeSocketOnly(): void {
+  /**
+   * Drops the current socket without the normal close handler (its events are ignored once
+   * `this.ws` is cleared). Because that handler will never run, reject every pending request and
+   * close every subscription here, once, so consumers resubscribe on the next socket.
+   */
+  private closeSocketOnly(reason = 'Connection replaced'): void {
     if (this.ws) {
       const socket = this.ws
       this.ws = null
@@ -960,6 +975,8 @@ export class OrcaRpcClient {
       } catch {
         // ignore
       }
+      this.rejectAllPending(reason)
+      this.closeAllSubscriptions()
     }
   }
 

@@ -118,6 +118,28 @@ export interface ProjectedMessage {
   subagents?: ProjectedSubagentEntry[]
   shortened?: boolean
   optimistic?: boolean
+  /** Optimistic bubbles only: the send's client message id (its identity, never the text). */
+  clientMessageId?: string
+  /** Optimistic bubbles only: the host rejected the send; the bubble stays in place with a reason. */
+  failed?: boolean
+  failureReason?: string
+  /** Why the bubble failed: the host never recorded it, or its delivery could not be confirmed. */
+  failureKind?: 'not-sent' | 'unconfirmed'
+}
+
+/** One user send awaiting the journal: kept by `clientMessageId` so identical texts never merge. */
+export interface OptimisticSend {
+  clientMessageId: string
+  /** The session the send targets; null for the first message of a not-yet-created chat. */
+  sessionId: string | null
+  message: ProjectedMessage
+  status: 'pending' | 'failed'
+  reason?: string
+  failureKind?: 'not-sent' | 'unconfirmed'
+  /** Cursor the host acknowledged the send at; a read at or past it supersedes the bubble. */
+  ackCursor?: { epoch: string; sequence: number }
+  /** Provider item the host adopted for the send (from its submission). */
+  providerItemId?: string
 }
 
 export interface ProjectedStatus {

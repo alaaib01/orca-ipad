@@ -44,10 +44,13 @@
   --primary: #111318;
   --primary-foreground: #fafafa;
 
-  --destructive: #dc2626;
+  --destructive: #c81e1e;
   --destructive-foreground: #fafafa;
   --success: #16a34a;
   --warning: #d97706;
+  /* AA-safe (>=4.5:1) text variants for small copy on card/tinted surfaces */
+  --success-text: #166534;
+  --warning-text: #92400e;
 
   --agent-working: #f59e0b;
   --agent-question: #ea580c;
@@ -113,6 +116,8 @@
   --destructive-foreground: #fafafa;
   --success: #22c55e;
   --warning: #f59e0b;
+  --success-text: #22c55e;
+  --warning-text: #f59e0b;
 
   --agent-working: #fbbf24;
   --agent-question: #fb923c;
@@ -157,6 +162,7 @@
   --color-muted: var(--muted);
   --color-muted-foreground: var(--muted-foreground);
   --color-border: var(--border);
+  --color-border-strong: var(--border-strong);
   --color-ring: var(--ring);
 
   --color-primary: var(--primary);
@@ -166,6 +172,8 @@
   --color-destructive-foreground: var(--destructive-foreground);
   --color-success: var(--success);
   --color-warning: var(--warning);
+  --color-success-text: var(--success-text);
+  --color-warning-text: var(--warning-text);
 
   --color-agent-working: var(--agent-working);
   --color-agent-question: var(--agent-question);
@@ -415,10 +423,36 @@
   animation: orca-pulse 1.8s cubic-bezier(0.4, 0, 0.6, 1) infinite;
 }
 
+/* Loading skeleton: a soft sweep instead of a layout jump when content arrives. */
+@keyframes orca-shimmer {
+  from {
+    background-position: 200% 0;
+  }
+  to {
+    background-position: -200% 0;
+  }
+}
+
+.orca-skeleton {
+  border-radius: 8px;
+  background-color: var(--muted);
+  background-image: linear-gradient(
+    90deg,
+    transparent 0%,
+    color-mix(in srgb, var(--foreground) 7%, transparent) 50%,
+    transparent 100%
+  );
+  background-size: 200% 100%;
+  animation: orca-shimmer 1.6s linear infinite;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .animate-orca-fade,
   .animate-orca-in,
-  .animate-orca-pulse {
+  .animate-orca-pulse,
+  .orca-skeleton,
+  .animate-pulse,
+  .animate-spin {
     animation: none;
   }
   .orca-panel-transition,
@@ -441,7 +475,8 @@
 
 :root[data-reduce-effects="true"] .animate-orca-fade,
 :root[data-reduce-effects="true"] .animate-orca-in,
-:root[data-reduce-effects="true"] .animate-orca-pulse {
+:root[data-reduce-effects="true"] .animate-orca-pulse,
+:root[data-reduce-effects="true"] .orca-skeleton {
   animation: none;
 }
 
@@ -521,6 +556,61 @@
 .orca-markdown > *:last-child {
   margin-bottom: 0;
 }
+.orca-markdown > .orca-md-prose:first-child > *:first-child {
+  margin-top: 0;
+}
+.orca-markdown > .orca-md-prose:last-child > *:last-child {
+  margin-bottom: 0;
+}
+/* Fenced code nested in a list or quote: Copy bar above a wrapping block. */
+.orca-markdown .orca-md-nested-fence {
+  margin: 0.5em 0;
+}
+.orca-markdown .orca-md-nested-copy {
+  display: block;
+  margin: 0 0 2px auto;
+  padding: 2px 8px;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  background: var(--card);
+  color: var(--foreground);
+  font-size: 11px;
+  font-weight: 500;
+  cursor: pointer;
+}
+@media (pointer: coarse) {
+  .orca-markdown .orca-md-nested-copy {
+    min-width: 44px;
+    min-height: 44px;
+    padding: 8px 14px;
+    font-size: 13px;
+  }
+}
+/* Confirmation after a nested-fence Copy (no haptics on iPad); React-owned, never inside streamed HTML. */
+.orca-markdown .orca-md-copied-toast:empty {
+  /* Stays in the tree (a live region must be mounted before its text changes); just invisible. */
+  opacity: 0;
+}
+.orca-markdown .orca-md-copied-toast {
+  position: fixed;
+  left: 50%;
+  bottom: calc(env(safe-area-inset-bottom, 0px) + 96px);
+  transform: translateX(-50%);
+  padding: 6px 14px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: var(--card);
+  color: var(--foreground);
+  font-size: 12px;
+  font-weight: 500;
+  pointer-events: none;
+  z-index: 50;
+}
+.orca-markdown .orca-md-nested-fence pre {
+  margin: 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
 .orca-markdown h1,
 .orca-markdown h2,
 .orca-markdown h3,
@@ -592,17 +682,45 @@
   line-height: 1.55;
   padding: 10px 12px;
 }
+/* Wide tables scroll sideways inside the bubble instead of widening the whole transcript. */
 .orca-markdown table {
-  width: 100%;
+  display: block;
+  max-width: 100%;
+  overflow-x: auto;
   border-collapse: collapse;
   margin: 0.75em 0;
   font-size: 12.5px;
+  -webkit-overflow-scrolling: touch;
 }
 .orca-markdown th,
 .orca-markdown td {
   border: 1px solid var(--border);
   padding: 6px 10px;
   text-align: left;
+  vertical-align: top;
+}
+.orca-markdown tbody tr:nth-child(even) td {
+  background-color: color-mix(in srgb, var(--surface) 45%, transparent);
+}
+.orca-markdown h4 {
+  font-size: 0.875rem;
+}
+.orca-markdown li > ul,
+.orca-markdown li > ol {
+  margin: 0.2em 0;
+}
+.orca-markdown li::marker {
+  color: var(--muted-foreground);
+}
+.orca-markdown a {
+  overflow-wrap: anywhere;
+}
+.orca-markdown pre code {
+  tab-size: 2;
+}
+.orca-markdown a:focus-visible {
+  outline-offset: 2px;
+  border-radius: 2px;
 }
 .orca-markdown th {
   background-color: var(--surface);
@@ -610,6 +728,7 @@
 }
 .orca-markdown img {
   max-width: 100%;
+  height: auto;
   border-radius: 8px;
   outline: 1px solid var(--image-outline);
   outline-offset: -1px;

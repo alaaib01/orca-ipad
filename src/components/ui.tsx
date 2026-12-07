@@ -1,5 +1,12 @@
 import React, { useEffect, useId, useRef } from 'react';
 import { AlertCircle, Loader2, X } from 'lucide-react';
+import {
+  isTopModal,
+  modalKeyAction,
+  pushModal,
+  shouldCloseOnBackdrop,
+  takePendingReturnFocus,
+} from './modalStack';
 
 export function cn(...classes: Array<string | false | null | undefined>): string {
   return classes.filter(Boolean).join(' ');
@@ -54,6 +61,7 @@ export const Button = React.forwardRef<HTMLButtonElement, ButtonProps>(
         ref={ref}
         type={props.type ?? 'button'}
         disabled={disabled || loading}
+        aria-busy={loading || undefined}
         className={cn(
           'inline-flex items-center justify-center font-medium whitespace-nowrap select-none cursor-pointer transition-[background-color,color,border-color,opacity,transform] duration-150 active:scale-[0.985] disabled:opacity-45 disabled:pointer-events-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/45',
           BUTTON_VARIANTS[variant],
@@ -63,7 +71,7 @@ export const Button = React.forwardRef<HTMLButtonElement, ButtonProps>(
         {...props}
       >
         {loading ? (
-          <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
+          <Loader2 aria-hidden className="w-3.5 h-3.5 animate-spin shrink-0 motion-reduce:animate-none" />
         ) : icon ? (
           <span className="shrink-0 flex items-center">{icon}</span>
         ) : null}
@@ -118,8 +126,8 @@ export type BadgeVariant = 'neutral' | 'success' | 'warning' | 'danger' | 'ai' |
 
 const BADGE_VARIANTS: Record<BadgeVariant, string> = {
   neutral: 'bg-surface text-muted-foreground border-border',
-  success: 'bg-success/12 text-success border-success/25',
-  warning: 'bg-warning/12 text-warning border-warning/25',
+  success: 'bg-success/12 text-success-text border-success/25',
+  warning: 'bg-warning/12 text-warning-text border-warning/25',
   danger: 'bg-destructive/12 text-destructive border-destructive/25',
   ai: 'bg-ai-action/14 text-ai-action border-ai-action/25',
   unread: 'bg-unread/12 text-unread border-unread/25',
@@ -340,13 +348,15 @@ export interface LoadingStateProps {
 export function LoadingState({ label = 'Loading…', compact, className }: LoadingStateProps) {
   return (
     <div
+      role="status"
+      aria-live="polite"
       className={cn(
         'flex items-center justify-center gap-2.5 text-muted-foreground',
         compact ? 'py-6 text-xs' : 'py-12 text-[13px]',
         className
       )}
     >
-      <Loader2 className="w-4 h-4 animate-spin shrink-0" />
+      <Loader2 aria-hidden className="w-4 h-4 animate-spin shrink-0 motion-reduce:animate-none" />
       <span>{label}</span>
     </div>
   );
@@ -362,7 +372,14 @@ export interface ModalProps {
   maxWidthClass?: string;
   children: React.ReactNode;
   footer?: React.ReactNode;
+  /** While true the backdrop, Escape and the close button do nothing (e.g. a save is running). */
+  blockClose?: boolean;
+  /** Element to focus when the modal closes, instead of the one focused at open (e.g. a menu's trigger). */
+  returnFocusRef?: React.RefObject<HTMLElement | null>;
 }
+
+const FOCUSABLE_SELECTOR =
+  'a[href],button:not([disabled]),input:not([disabled]),select:not([disabled]),textarea:not([disabled]),[tabindex]:not([tabindex="-1"])';
 
 export function Modal({
   open,
@@ -372,15 +389,30 @@ export function Modal({
   maxWidthClass = 'max-w-lg',
   children,
   footer,
+  blockClose = false,
+  returnFocusRef,
 }: ModalProps) {
   const titleId = useId();
   const dialogRef = useRef<HTMLDivElement>(null);
   const previousFocusRef = useRef<HTMLElement | null>(null);
+  const downOnBackdropRef = useRef<boolean | null>(null);
+
+  // Keep the latest onClose without re-running the focus effect on every parent render.
+  const onCloseRef = useRef(onClose);
+  const blockCloseRef = useRef(blockClose);
+  useEffect(() => {
+    onCloseRef.current = onClose;
+    blockCloseRef.current = blockClose;
+  });
+  const requestClose = () => {
+    if (!blockClose) onClose();
+  };
 
   useEffect(() => {
     if (!open) return;
     previousFocusRef.current =
-      document.activeElement instanceof HTMLElement ? document.activeElement : null;
+      takePendingReturnFocus() ??
+      (document.activeElement instanceof HTMLElement ? document.activeElement : null);
     const raf = requestAnimationFrame(() => {
       const dialog = dialogRef.current;
       if (!dialog) return;
@@ -388,16 +420,52 @@ export function Modal({
         dialog.focus();
       }
     });
+    const modalId = Symbol('modal');
+    const popModal = pushModal(modalId);
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onClose();
+      const action = modalKeyAction({
+        isTop: isTopModal(modalId),
+        key: e.key,
+        blockClose: blockCloseRef.current,
+      });
+      if (action === 'close') {
+        onCloseRef.current();
+        return;
+      }
+      if (action !== 'trap-tab') return;
+      const dialog = dialogRef.current;
+      if (!dialog) return;
+      const items = Array.from(dialog.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR)).filter(
+        (el) => el.offsetParent !== null || el === document.activeElement
+      );
+      if (items.length === 0) {
+        e.preventDefault();
+        dialog.focus();
+        return;
+      }
+      const first = items[0];
+      const last = items[items.length - 1];
+      const active = document.activeElement;
+      if (!dialog.contains(active) || active === dialog) {
+        e.preventDefault();
+        (e.shiftKey ? last : first).focus();
+      } else if (e.shiftKey && active === first) {
+        e.preventDefault();
+        last.focus();
+      } else if (!e.shiftKey && active === last) {
+        e.preventDefault();
+        first.focus();
+      }
     };
     window.addEventListener('keydown', onKey);
     return () => {
       cancelAnimationFrame(raf);
+      popModal();
       window.removeEventListener('keydown', onKey);
-      previousFocusRef.current?.focus();
+      (returnFocusRef?.current ?? previousFocusRef.current)?.focus();
     };
-  }, [open, onClose]);
+    // returnFocusRef is a stable ref object read at close time.
+  }, [open, returnFocusRef]);
 
   if (!open) return null;
 
@@ -405,7 +473,14 @@ export function Modal({
     <div
       className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/55 backdrop-blur-[6px] animate-orca-fade"
       onPointerDown={(e) => {
-        if (e.target === e.currentTarget) onClose();
+        downOnBackdropRef.current = e.target === e.currentTarget;
+      }}
+      onClick={(e) => {
+        const down = downOnBackdropRef.current;
+        downOnBackdropRef.current = null;
+        if (shouldCloseOnBackdrop({ downOnBackdrop: down, clickTarget: e.target, backdrop: e.currentTarget })) {
+          requestClose();
+        }
       }}
     >
       <div
@@ -429,7 +504,13 @@ export function Modal({
               )}
               {subtitle && <p className="text-xs text-muted-foreground truncate mt-0.5">{subtitle}</p>}
             </div>
-            <IconButton label="Close modal" size="xs" onClick={onClose}>
+            <IconButton
+              label="Close modal"
+              size="xs"
+              className="pointer-coarse:h-11 pointer-coarse:w-11"
+              disabled={blockClose}
+              onClick={requestClose}
+            >
               <X className="w-4 h-4" />
             </IconButton>
           </div>

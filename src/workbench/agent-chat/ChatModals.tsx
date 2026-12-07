@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from 'react'
+import React, { useCallback, useEffect, useRef, useState } from 'react'
 import {
   Bot,
   ExternalLink,
@@ -20,6 +20,7 @@ import {
   type AgentSessionMcpServer
 } from '@/rpc'
 import { nativeBridge } from '@/native/bridge'
+import { safeHttpUrl } from '@/components/safeUrl'
 import {
   Badge,
   Button,
@@ -32,6 +33,12 @@ import {
   cn
 } from '@/components/ui'
 import { formatAgentName } from './types'
+
+/** Matches AGENT_SESSION_THREAD_GOAL_OBJECTIVE_MAX_LENGTH in the host wire contract. */
+const THREAD_GOAL_OBJECTIVE_MAX_LENGTH = 4000
+
+const MODAL_INPUT_CLASS =
+  'w-full min-h-[44px] px-3 rounded-[10px] bg-card border border-border text-sm text-foreground placeholder:text-muted-foreground focus:outline-none focus:ring-2 focus:ring-ring/40'
 
 /* --------------------------- Context Usage Modal -------------------------- */
 
@@ -49,11 +56,20 @@ export function ContextUsageModal({
   onCompact: (instructions?: string) => void
 }) {
   const [instructions, setInstructions] = useState('')
+  useEffect(() => {
+    if (open) setInstructions('')
+  }, [open])
+  const used = typeof usage?.usedTokens === 'number' ? usage.usedTokens : null
+  const windowTokens = typeof usage?.windowTokens === 'number' ? usage.windowTokens : null
+  const autoCompactAt =
+    typeof usage?.autoCompactAtTokens === 'number' && usage.autoCompactAtTokens > 0
+      ? usage.autoCompactAtTokens
+      : null
   const pct =
     typeof usage?.percentage === 'number'
       ? Math.min(100, Math.max(0, Math.round(usage.percentage)))
-      : usage?.usedTokens && usage?.windowTokens
-        ? Math.min(100, Math.round((usage.usedTokens / usage.windowTokens) * 100))
+      : used !== null && windowTokens !== null && windowTokens > 0
+        ? Math.min(100, Math.round((used / windowTokens) * 100))
         : 0
 
   return (
@@ -65,7 +81,7 @@ export function ContextUsageModal({
       footer={
         canCompact ? (
           <Button
-            size="sm"
+            size="touch"
             variant="primary"
             icon={<Sparkles className="w-3.5 h-3.5" />}
             onClick={() => {
@@ -95,18 +111,18 @@ export function ContextUsageModal({
             />
           </div>
           <div className="flex items-center justify-between text-[11px] font-mono text-muted-foreground">
+            <span>{used !== null ? `${(used / 1000).toFixed(1)}k used` : 'N/A'}</span>
             <span>
-              {usage?.usedTokens ? `${(usage.usedTokens / 1000).toFixed(1)}k used` : 'N/A'}
-            </span>
-            <span>
-              {usage?.windowTokens ? `${(usage.windowTokens / 1000).toFixed(0)}k window` : ''}
+              {windowTokens !== null && windowTokens > 0
+                ? `${(windowTokens / 1000).toFixed(0)}k window`
+                : ''}
             </span>
           </div>
-          {usage?.autoCompactAtTokens && (
+          {autoCompactAt !== null ? (
             <div className="text-[11px] text-muted-foreground">
-              Auto-compacts at {(usage.autoCompactAtTokens / 1000).toFixed(0)}k tokens
+              Auto-compacts at {(autoCompactAt / 1000).toFixed(0)}k tokens
             </div>
-          )}
+          ) : null}
         </div>
 
         {usage?.categories && usage.categories.length > 0 && (
@@ -130,15 +146,20 @@ export function ContextUsageModal({
 
         {canCompact && (
           <div className="space-y-1">
-            <label className="text-[11px] font-medium text-muted-foreground">
+            <label
+              htmlFor="context-compaction-focus"
+              className="text-[11px] font-medium text-muted-foreground"
+            >
               Compaction Focus (optional)
             </label>
             <input
+              id="context-compaction-focus"
               type="text"
+              aria-label="Compaction focus"
               value={instructions}
               onChange={(e) => setInstructions(e.target.value)}
               placeholder="e.g. Preserve decisions about API schema and test failures"
-              className="w-full h-9 px-3 rounded-[9px] bg-card border border-border text-xs text-foreground placeholder:text-muted-foreground focus:outline-none focus:ring-2 focus:ring-ring/40"
+              className={MODAL_INPUT_CLASS}
             />
           </div>
         )}
@@ -164,24 +185,40 @@ export function McpServersModal({
   const [error, setError] = useState<string | null>(null)
   const [signInUrl, setSignInUrl] = useState<{ server: string; url: string } | null>(null)
 
-  const refresh = useCallback(async () => {
+  // Monotonic request id: a response applies only if it is still the latest request.
+  const seqRef = useRef(0)
+
+  const refresh = useCallback(async (keepError = false) => {
     if (!sessionId) return
+    const seq = ++seqRef.current
     setLoading(true)
-    setError(null)
+    if (!keepError) setError(null)
     try {
       const res = await agentApi.mcp(sessionId, { action: 'status' })
+      if (seq !== seqRef.current) return
       setStatus(res.status)
       setServers(Array.isArray(res.servers) ? res.servers : [])
       if (res.status === 'failed' && res.message) setError(res.message)
     } catch (err) {
+      if (seq !== seqRef.current) return
       setError(err instanceof Error ? err.message : 'Failed to inspect MCP servers')
     } finally {
-      setLoading(false)
+      if (seq === seqRef.current) setLoading(false)
     }
   }, [sessionId])
 
   useEffect(() => {
+    // Reset per-session state whenever the modal opens or the session changes.
+    seqRef.current++
+    setServers([])
+    setStatus('')
+    setError(null)
+    setSignInUrl(null)
+    setLoading(false)
     if (open && sessionId) void refresh()
+    return () => {
+      seqRef.current++
+    }
   }, [open, sessionId, refresh])
 
   const runAction = async (
@@ -190,22 +227,28 @@ export function McpServersModal({
       | { action: 'toggle'; server: string; enabled: boolean }
       | { action: 'signIn'; server: string }
   ) => {
-    if (!sessionId) return
+    if (!sessionId || loading) return
+    const seq = ++seqRef.current
     setLoading(true)
     setError(null)
     try {
       const res = await agentApi.mcp(sessionId, op)
+      if (seq !== seqRef.current) return
       if (Array.isArray(res.servers)) setServers(res.servers)
       if (res.signIn?.url) {
         setSignInUrl({ server: res.signIn.server, url: res.signIn.url })
       }
       if (res.status === 'failed' && res.message) setError(res.message)
     } catch (err) {
+      if (seq !== seqRef.current) return
       setError(err instanceof Error ? err.message : 'MCP action failed')
-    } finally {
-      setLoading(false)
     }
+    if (seq !== seqRef.current) return
+    // Re-read live status so the list reflects the action's effect (keeps an action error visible).
+    await refresh(true)
   }
+
+  const signInHref = safeHttpUrl(signInUrl?.url)
 
   return (
     <Modal open={open} onClose={onClose} title="MCP Servers" maxWidthClass="max-w-lg">
@@ -216,7 +259,12 @@ export function McpServersModal({
               ? 'Send a message to start the agent runtime before inspecting live MCP tools.'
               : 'Connected MCP servers for this session'}
           </span>
-          <IconButton label="Refresh MCP status" size="xs" onClick={() => void refresh()}>
+          <IconButton
+            label="Refresh MCP status"
+            size="touch"
+            disabled={loading}
+            onClick={() => void refresh()}
+          >
             <RefreshCw className={cn('w-3.5 h-3.5', loading && 'animate-spin')} />
           </IconButton>
         </div>
@@ -226,14 +274,18 @@ export function McpServersModal({
         {signInUrl && (
           <div className="rounded-[10px] border border-ai-action/40 bg-ai-action/10 p-3 flex items-center justify-between gap-2 text-xs">
             <span className="truncate">Sign in to {signInUrl.server}</span>
-            <a
-              href={signInUrl.url}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="inline-flex items-center gap-1 font-medium text-ai-action shrink-0"
-            >
-              Open Auth <ExternalLink className="w-3 h-3" />
-            </a>
+            {signInHref ? (
+              <a
+                href={signInHref}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex items-center gap-1 min-h-[44px] font-medium text-ai-action shrink-0"
+              >
+                Open Auth <ExternalLink className="w-3 h-3" />
+              </a>
+            ) : (
+              <span className="truncate text-muted-foreground">{signInUrl.url}</span>
+            )}
           </div>
         )}
 
@@ -252,7 +304,7 @@ export function McpServersModal({
               return (
                 <div
                   key={srv.name}
-                  className="rounded-[10px] border border-border bg-card p-3 flex items-center justify-between gap-2"
+                  className="rounded-[10px] border border-border bg-card p-3 flex flex-wrap items-center justify-between gap-2"
                 >
                   <div className="min-w-0">
                     <div className="flex items-center gap-2">
@@ -274,24 +326,27 @@ export function McpServersModal({
                   <div className="flex items-center gap-1 shrink-0">
                     {srv.needsAuth && (
                       <Button
-                        size="xs"
+                        size="touch"
                         variant="primary"
+                        disabled={loading}
                         onClick={() => void runAction({ action: 'signIn', server: srv.name })}
                       >
                         Sign in
                       </Button>
                     )}
                     <Button
-                      size="xs"
+                      size="touch"
                       variant="secondary"
+                      disabled={loading}
                       onClick={() => void runAction({ action: 'reconnect', server: srv.name })}
                     >
                       Reconnect
                     </Button>
                     {typeof srv.enabled === 'boolean' && (
                       <Button
-                        size="xs"
+                        size="touch"
                         variant="ghost"
+                        disabled={loading}
                         onClick={() =>
                           void runAction({
                             action: 'toggle',
@@ -334,10 +389,17 @@ export function ThreadGoalModal({
 }) {
   const [draft, setDraft] = useState(goal?.objective ?? '')
   const [busy, setBusy] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+  const goalRef = useRef(goal)
+  goalRef.current = goal
 
+  // Reset the draft only when the modal opens, not when the goal object identity changes.
   useEffect(() => {
-    if (open) setDraft(goal?.objective ?? '')
-  }, [open, goal])
+    if (!open) return
+    setDraft(goalRef.current?.objective ?? '')
+    setError(null)
+    setBusy(false)
+  }, [open])
 
   const submit = async (
     change:
@@ -345,10 +407,14 @@ export function ThreadGoalModal({
       | { kind: 'status'; status: 'active' | 'paused' }
       | { kind: 'clear' }
   ) => {
+    if (busy) return
     setBusy(true)
+    setError(null)
     try {
       await onSave(change)
       onClose()
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not save thread goal')
     } finally {
       setBusy(false)
     }
@@ -358,6 +424,7 @@ export function ThreadGoalModal({
     <Modal
       open={open}
       onClose={onClose}
+      blockClose={busy}
       title="Thread Goal"
       maxWidthClass="max-w-md"
       footer={
@@ -365,7 +432,7 @@ export function ThreadGoalModal({
           {goal ? (
             <div className="flex items-center gap-1.5">
               <Button
-                size="xs"
+                size="touch"
                 variant="secondary"
                 disabled={busy}
                 icon={
@@ -385,7 +452,7 @@ export function ThreadGoalModal({
                 {goal.status === 'active' ? 'Pause' : 'Resume'}
               </Button>
               <Button
-                size="xs"
+                size="touch"
                 variant="danger"
                 disabled={busy}
                 icon={<Trash2 className="w-3 h-3" />}
@@ -398,10 +465,10 @@ export function ThreadGoalModal({
             <span />
           )}
           <Button
-            size="sm"
+            size="touch"
             variant="primary"
             loading={busy}
-            disabled={!draft.trim()}
+            disabled={busy || !draft.trim()}
             icon={<Target className="w-3.5 h-3.5" />}
             onClick={() => void submit({ kind: 'set', objective: draft.trim() })}
           >
@@ -414,12 +481,15 @@ export function ThreadGoalModal({
         <p className="text-xs text-muted-foreground">
           Pin a persistent objective so the agent stays aligned across turns and compactions.
         </p>
+        {error && <ErrorBanner message={error} onDismiss={() => setError(null)} />}
         <textarea
+          aria-label="Thread goal"
           value={draft}
+          maxLength={THREAD_GOAL_OBJECTIVE_MAX_LENGTH}
           onChange={(e) => setDraft(e.target.value)}
           rows={3}
           placeholder="Describe the goal for this thread..."
-          className="w-full px-3 py-2 rounded-[10px] bg-card border border-border text-xs text-foreground placeholder:text-muted-foreground focus:outline-none focus:ring-2 focus:ring-ring/40 resize-none"
+          className="w-full px-3 py-2 rounded-[10px] bg-card border border-border text-sm text-foreground placeholder:text-muted-foreground focus:outline-none focus:ring-2 focus:ring-ring/40 resize-none"
         />
       </div>
     </Modal>
@@ -440,16 +510,35 @@ export function AccountUsageModal({
   const [data, setData] = useState<Record<string, unknown> | null>(null)
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  // False until the first response (or failure) for this open: avoids flashing "unavailable".
+  const [loaded, setLoaded] = useState(false)
 
   useEffect(() => {
-    if (!open || !sessionId) return
-    setLoading(true)
+    // Reset per-session state on open / session change; ignore replies from superseded requests.
+    setData(null)
     setError(null)
+    setLoading(false)
+    setLoaded(false)
+    if (!open || !sessionId) return
+    let current = true
+    setLoading(true)
     void agentApi
       .accountUsage(sessionId)
-      .then((res) => setData(res))
-      .catch((err) => setError(err instanceof Error ? err.message : 'Failed to load account usage'))
-      .finally(() => setLoading(false))
+      .then((res) => {
+        if (current) setData(res)
+      })
+      .catch((err) => {
+        if (current) setError(err instanceof Error ? err.message : 'Failed to load account usage')
+      })
+      .finally(() => {
+        if (current) {
+          setLoading(false)
+          setLoaded(true)
+        }
+      })
+    return () => {
+      current = false
+    }
   }, [open, sessionId])
 
   const account = (data?.account ?? null) as Record<string, unknown> | null
@@ -457,7 +546,7 @@ export function AccountUsageModal({
 
   return (
     <Modal open={open} onClose={onClose} title="Session Account Usage" maxWidthClass="max-w-md">
-      {loading ? (
+      {loading || (Boolean(sessionId) && !loaded) ? (
         <LoadingState label="Checking session rate limits..." />
       ) : error ? (
         <ErrorBanner message={error} />
@@ -515,15 +604,17 @@ export function RewindConfirmModal({
     <Modal
       open={open}
       onClose={onClose}
+      blockClose={Boolean(busy)}
       title="Rewind Conversation"
       maxWidthClass="max-w-sm"
       footer={
         <>
-          <Button size="sm" variant="ghost" onClick={onClose}>
+          <Button size="touch" variant="ghost" disabled={busy} onClick={onClose}>
             Cancel
           </Button>
           <Button
-            size="sm"
+            size="touch"
+            disabled={busy}
             variant="danger"
             loading={busy}
             icon={<History className="w-3.5 h-3.5" />}
@@ -596,14 +687,17 @@ export function ChatVaultModal({
   const [loading, setLoading] = useState(false)
   const [busyId, setBusyId] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
+  const loadSeqRef = useRef(0)
 
   const load = useCallback(async () => {
+    const seq = ++loadSeqRef.current
     setLoading(true)
     setError(null)
     try {
       const res = query.trim()
         ? await agentApi.searchVaultSessions(query.trim(), cwd ? [cwd] : undefined)
         : await agentApi.listVaultSessions(cwd ? [cwd] : undefined, 30)
+      if (seq !== loadSeqRef.current) return
       const list = Array.isArray(res)
         ? res
         : Array.isArray((res as { sessions?: unknown[] })?.sessions)
@@ -613,20 +707,34 @@ export function ChatVaultModal({
             : []
       setRows(list as VaultSessionRow[])
     } catch (err) {
+      if (seq !== loadSeqRef.current) return
       setError(err instanceof Error ? err.message : 'Failed to load AI Vault')
       setRows([])
     } finally {
-      setLoading(false)
+      if (seq === loadSeqRef.current) setLoading(false)
     }
   }, [cwd, query])
 
   useEffect(() => {
-    if (!open) return
+    if (!open) {
+      // Closing resets the search and drops any in-flight response.
+      loadSeqRef.current++
+      setQuery('')
+      setRows([])
+      setLoading(false)
+      setError(null)
+      return
+    }
     const t = setTimeout(() => void load(), query ? 220 : 0)
-    return () => clearTimeout(t)
+    return () => {
+      clearTimeout(t)
+      // Invalidate a pending response when the query changes or the modal closes.
+      loadSeqRef.current++
+    }
   }, [open, query, load])
 
   const handleSelect = async (row: VaultSessionRow) => {
+    if (busyId) return
     const id = row.sessionId || row.id
     const providerId = row.providerSessionId || id
     const agent = (row.agent || row.agentId || 'claude').toLowerCase()
@@ -663,10 +771,11 @@ export function ChatVaultModal({
           <Search className="w-3.5 h-3.5 text-muted-foreground absolute left-3 top-1/2 -translate-y-1/2" />
           <input
             type="text"
+            aria-label="Search past conversations"
             value={query}
             onChange={(e) => setQuery(e.target.value)}
             placeholder="Search past conversations..."
-            className="w-full h-9 pl-9 pr-3 rounded-[9px] bg-card border border-border text-xs text-foreground placeholder:text-muted-foreground focus:outline-none focus:ring-2 focus:ring-ring/40"
+            className={cn(MODAL_INPUT_CLASS, 'pl-9')}
           />
         </div>
 
@@ -689,9 +798,10 @@ export function ChatVaultModal({
                 <button
                   key={`${agent}-${id}`}
                   type="button"
-                  disabled={busyId === id}
+                  disabled={busyId !== null}
                   onClick={() => void handleSelect(row)}
-                  className="w-full text-left px-3 py-2.5 rounded-[10px] border border-border bg-card hover:bg-surface cursor-pointer transition-colors flex items-center justify-between gap-2"
+                  aria-label={`Resume ${row.title || id}`}
+                  className="w-full min-h-[44px] text-left px-3 py-2.5 rounded-[10px] border border-border bg-card hover:bg-surface cursor-pointer transition-colors flex items-center justify-between gap-2 disabled:opacity-50 disabled:cursor-not-allowed"
                 >
                   <div className="min-w-0 flex-1">
                     <div className="flex items-center gap-1.5">

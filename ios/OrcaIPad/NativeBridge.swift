@@ -2,6 +2,7 @@ import Foundation
 import WebKit
 
 #if os(iOS)
+import GameController
 import UIKit
 #elseif os(macOS)
 import AppKit
@@ -11,12 +12,36 @@ import AppKit
 final class NativeBridge: NSObject, WKScriptMessageHandler {
     static let handlerName = "orcaBridge"
 
-    weak var webView: WKWebView?
+    weak var webView: WKWebView? {
+        didSet {
+            #if os(iOS)
+            keyboardMonitor?.webViewDidChange()
+            #endif
+        }
+    }
     private let keychain: KeychainStore
+    #if os(iOS)
+    private var keyboardMonitor: KeyboardStateMonitor?
+    #endif
 
     init(keychain: KeychainStore = .shared) {
         self.keychain = keychain
         super.init()
+        #if os(iOS)
+        keyboardMonitor = KeyboardStateMonitor { [weak self] state in
+            self?.dispatchNativeEvent("keyboardState", payload: state)
+        }
+        keyboardMonitor?.window = { [weak self] in self?.webView?.window }
+        #endif
+    }
+
+    /// Keyboard state for `keyboard.state`. The Mac app has no software keyboard: always hardware.
+    private func currentKeyboardState() -> [String: Any] {
+        #if os(iOS)
+        return keyboardMonitor?.state ?? ["hardwareKeyboard": false, "dockedOverlap": 0]
+        #else
+        return ["hardwareKeyboard": true, "dockedOverlap": 0]
+        #endif
     }
 
     func userContentController(
@@ -63,6 +88,12 @@ final class NativeBridge: NSObject, WKScriptMessageHandler {
             let ok = keychain.delete(key)
             if let requestId {
                 resolveJS(requestId: requestId, result: ok, error: ok ? nil : "Keychain delete failed")
+            }
+
+        case "keyboard.state":
+            let state = currentKeyboardState()
+            if let requestId {
+                resolveJS(requestId: requestId, result: state, error: nil)
             }
 
         case "haptic":
@@ -417,6 +448,70 @@ final class NativeBridge: NSObject, WKScriptMessageHandler {
         return String(arr.dropFirst().dropLast())
     }
 }
+
+#if os(iOS)
+/// Tracks hardware-keyboard presence and the docked software keyboard's overlap, and reports every
+/// change. The web view is pinned to `keyboardLayoutGuide`, so the page cannot measure the keyboard.
+final class KeyboardStateMonitor {
+    private(set) var state: [String: Any]
+    var window: () -> UIWindow? = { nil }
+    private let onChange: ([String: Any]) -> Void
+    private var hardware: Bool
+    private var overlap: Double = 0
+    private var observers: [NSObjectProtocol] = []
+
+    init(onChange: @escaping ([String: Any]) -> Void) {
+        self.onChange = onChange
+        hardware = GCKeyboard.coalesced != nil
+        state = ["hardwareKeyboard": hardware, "dockedOverlap": 0.0]
+        let center = NotificationCenter.default
+        let hardwareChanged: (Notification) -> Void = { [weak self] _ in
+            self?.hardware = GCKeyboard.coalesced != nil
+            self?.publish()
+        }
+        observers.append(center.addObserver(forName: .GCKeyboardDidConnect, object: nil, queue: .main, using: hardwareChanged))
+        observers.append(center.addObserver(forName: .GCKeyboardDidDisconnect, object: nil, queue: .main, using: hardwareChanged))
+        observers.append(center.addObserver(forName: UIResponder.keyboardWillChangeFrameNotification, object: nil, queue: .main) { [weak self] note in
+            self?.frameChanged(note)
+        })
+        observers.append(center.addObserver(forName: UIResponder.keyboardWillHideNotification, object: nil, queue: .main) { [weak self] _ in
+            self?.overlap = 0
+            self?.publish()
+        })
+    }
+
+    deinit {
+        for observer in observers { NotificationCenter.default.removeObserver(observer) }
+    }
+
+    /// A (re)attached web view gets the current state.
+    func webViewDidChange() { publish(force: true) }
+
+    private func frameChanged(_ note: Notification) {
+        if let isLocal = note.userInfo?[UIResponder.keyboardIsLocalUserInfoKey] as? Bool, !isLocal { return }
+        guard let frame = (note.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? NSValue)?.cgRectValue else { return }
+        guard let screen = (note.object as? UIScreen) ?? window()?.screen else { return }
+        let screenBounds = screen.bounds
+        // Docked keyboards span the screen width and sit on its bottom edge; a floating one does not.
+        let docked = frame.width >= screenBounds.width * 0.9 && frame.maxY >= screenBounds.maxY - 1
+        if docked, let win = window() {
+            let local = win.convert(frame, from: win.screen.coordinateSpace)
+            overlap = max(0, Double(win.bounds.maxY - local.minY))
+        } else {
+            overlap = docked ? Double(frame.height) : 0
+        }
+        publish()
+    }
+
+    private func publish(force: Bool = false) {
+        let next: [String: Any] = ["hardwareKeyboard": hardware, "dockedOverlap": overlap]
+        let unchanged = (state["hardwareKeyboard"] as? Bool) == hardware && (state["dockedOverlap"] as? Double) == overlap
+        state = next
+        if unchanged && !force { return }
+        onChange(next)
+    }
+}
+#endif
 
 #if os(macOS)
 /// Borderless, transparent, always-on-top NSPanel that lets the Orca Desktop Pet

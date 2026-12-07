@@ -231,8 +231,35 @@ export interface AgentSessionSlashCommand {
   path?: string
 }
 
+/**
+ * Host queued-message card as published in `queuedMessages` (orca-new
+ * `agent-session-queued-message-wire.ts`). The words live in `body.blocks`, never top-level.
+ */
+export interface AgentSessionQueuedMessageWire {
+  messageId: string
+  position: number
+  body: {
+    kind: 'message'
+    role?: string
+    blocks: Array<{ type: string; text?: string; path?: string; url?: string; alt?: string }>
+    skills?: Array<{ name: string; path: string }>
+    [key: string]: unknown
+  }
+  state: 'waiting' | 'returned'
+  batchRevision?: string
+  batchBlock?: string
+  paused?: true
+  pausedReason?: string
+  returnedReason?: string | null
+  returnedRejection?: { kind: string; [key: string]: unknown }
+  steers?: true
+  itemOwner?: unknown
+}
+
+/** Client view of a queued card; build it with `normalizeQueuedMessage` from `@/rpc`. */
 export interface AgentSessionQueuedMessage {
   messageId: string
+  /** The body's text blocks joined with '\n' ('' when the card has none). */
   text: string
   state?: string
   position?: number
@@ -240,10 +267,18 @@ export interface AgentSessionQueuedMessage {
   bodyFingerprint?: string
   held?: boolean
   returnedReason?: string
+  /** Plain label: rejection kind, else returnedReason; never an object. */
   returnedRejection?: string
   skills?: Array<{ name: string; path: string }>
   images?: Array<{ type: 'image-ref'; path?: string; url?: string; alt?: string }>
   createdAt?: number
+  /** Raw host body, kept for `agentSessionSendBodyFingerprint(sessionId, body)`. */
+  body?: AgentSessionQueuedMessageWire['body']
+  batchRevision?: string
+  batchBlock?: string
+  paused?: boolean
+  pausedReason?: string
+  steers?: boolean
   [key: string]: unknown
 }
 
@@ -340,6 +375,73 @@ export interface AgentJournalRenderItem {
   producerKind?: 'agent' | 'background'
   attempt?: number
   textAppend?: { from: number; text: string }
+}
+
+/** `agentSession.find` request (orca-new `FindParams`, minus `sessionId`). */
+export interface AgentSessionFindInput {
+  query: string
+  /** The drawn rows' sequences: the host lists every row it searches between them. */
+  range?: { from: number; to: number }
+  /** Start at the first match at or after this sequence, wrapping to the top. */
+  anchor?: number
+  /** Answer the match at this host index instead of the anchor's. */
+  index?: number
+  /** Stop at the anchor's first match, leaving the count for a second request. */
+  firstOnly?: true
+}
+
+export interface AgentSessionFindEntry {
+  itemId: string
+  sequence: number
+  count: number
+  startIndex: number
+}
+
+/** `index` is -1 while the count is incomplete. */
+export interface AgentSessionFindHit {
+  itemId: string
+  sequence: number
+  occurrence: number
+  index: number
+}
+
+export interface AgentSessionFindResult {
+  totalMatches: number
+  complete: boolean
+  match: AgentSessionFindHit | null
+  /** Matches in rows before `range.from`. */
+  before: number
+  covered: AgentSessionFindEntry[]
+}
+
+/** The dictation methods a paired client may call (orca-new paired-desktop allowlist). */
+export type SpeechDictationMethod =
+  | 'speech.dictation.start'
+  | 'speech.dictation.chunk'
+  | 'speech.dictation.finish'
+  | 'speech.dictation.cancel'
+
+/** orca-new `RuntimeSpeechSetupState` (`speech.models.list`), the fields the composer reads. */
+export interface SpeechSetupState {
+  enabled: boolean
+  selectedModelId: string
+  models: Array<{ id: string; label: string; status: string; recommended?: boolean }>
+}
+
+/** One cursor-paged piece of `agentSession.currentRequests`. */
+export interface AgentSessionCurrentRequestsPiece {
+  marker: {
+    contract: 'agent-session.current-requests.v1'
+    sessionId: string
+    epoch: string
+    publisher: string
+    revision: number
+    owner: string
+    version: string
+  }
+  json: string
+  nextCursor: number | null
+  restart?: true
 }
 
 export interface AgentSessionHistoryPage {

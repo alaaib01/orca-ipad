@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Check, Copy, Edit3, Eye, Save, WrapText } from 'lucide-react';
 import { useUiStore } from '@/state';
 import { Badge, Button, IconButton, cn } from './ui';
@@ -47,8 +47,46 @@ export function detectLanguageFromPath(filePath?: string): string {
   return map[ext] ?? (ext || 'text');
 }
 
+/** The 1-based line a tab asks to open at (`tab.metadata.line`), or undefined when absent or invalid. */
+export function requestedLine(value: unknown): number | undefined {
+  return typeof value === 'number' && Number.isInteger(value) && value > 0 ? value : undefined;
+}
+
+/** `tab.metadata.lineRequest`: a nonce the opener bumps so opening the same file:line again re-jumps. */
+export function requestedLineNonce(value: unknown): number | undefined {
+  return typeof value === 'number' && Number.isFinite(value) ? value : undefined;
+}
+
+/** Identity of one jump request: a new file, line or nonce is a new jump. */
+export function lineJumpKey(filePath: string | undefined, line: number | undefined, request?: number): string | null {
+  return line ? `${filePath ?? ''}:${line}:${request ?? 0}` : null;
+}
+
+/** A jump is only done once the row has layout (a hidden pane or detached row cannot scroll). */
+export function jumpRowHasLayout(row: { getClientRects(): { length: number } }): boolean {
+  return row.getClientRects().length > 0;
+}
+
+/** scrollTop that centres a row in its own scroll container (geometry from getBoundingClientRect). */
+export function centeredScrollTop(
+  rowTop: number,
+  rowHeight: number,
+  containerTop: number,
+  containerHeight: number,
+  scrollTop: number
+): number {
+  return Math.max(0, scrollTop + (rowTop - containerTop) - containerHeight / 2 + rowHeight / 2);
+}
+
+/** How long the jumped-to line stays highlighted. */
+const LINE_HIGHLIGHT_MS = 2000;
+
 export interface CodeViewerProps {
   content: string;
+  /** 1-based line to scroll to and briefly highlight (view mode) when it changes or the file loads. */
+  line?: number;
+  /** Bumped by the opener on every open request, so the same line can be jumped to again. */
+  lineRequest?: number;
   filePath?: string;
   language?: string;
   editable?: boolean;
@@ -59,6 +97,8 @@ export interface CodeViewerProps {
 
 export function CodeViewer({
   content,
+  line,
+  lineRequest,
   filePath,
   language,
   editable = false,
@@ -79,6 +119,44 @@ export function CodeViewer({
   const dirty = editing && draft !== content;
   const resolvedLang = language ?? detectLanguageFromPath(filePath);
   const lines = useMemo(() => (editing ? draft : content).split('\n'), [content, draft, editing]);
+
+  // Jump to `line` once per (file, line) as soon as there is content to show, then flash it.
+  const bodyRef = useRef<HTMLDivElement>(null);
+  const jumpedRef = useRef<string | null>(null);
+  const highlightTimer = useRef<number | undefined>(undefined);
+  const [highlighted, setHighlighted] = useState<number | null>(null);
+  const jumpKey = lineJumpKey(filePath, line, lineRequest);
+  // Bumped when the body gains layout (a hidden pane shown), so a postponed jump runs then.
+  const [layoutTick, setLayoutTick] = useState(0);
+  useEffect(() => {
+    const body = bodyRef.current;
+    if (editing || !body || typeof ResizeObserver === 'undefined') return;
+    const observer = new ResizeObserver(() => {
+      if (body.getClientRects().length > 0) setLayoutTick((n) => n + 1);
+    });
+    observer.observe(body);
+    return () => observer.disconnect();
+  }, [editing]);
+  useEffect(() => {
+    if (!line) {
+      jumpedRef.current = null;
+      return;
+    }
+    if (editing || !content || jumpedRef.current === jumpKey) return;
+    const target = Math.min(line, lines.length);
+    const body = bodyRef.current;
+    const row = body?.querySelector<HTMLElement>(`[data-line="${target}"]`);
+    if (!body || !row || !jumpRowHasLayout(row)) return;
+    jumpedRef.current = jumpKey;
+    // Scroll our own container only: scrollIntoView would also scroll ancestors (the pane, the page).
+    const rowBox = row.getBoundingClientRect();
+    const bodyBox = body.getBoundingClientRect();
+    body.scrollTop = centeredScrollTop(rowBox.top, rowBox.height, bodyBox.top, body.clientHeight, body.scrollTop);
+    setHighlighted(target);
+    window.clearTimeout(highlightTimer.current);
+    highlightTimer.current = window.setTimeout(() => setHighlighted(null), LINE_HIGHLIGHT_MS);
+  }, [line, jumpKey, editing, content, lines.length, layoutTick]);
+  useEffect(() => () => window.clearTimeout(highlightTimer.current), []);
 
   const handleCopy = useCallback(() => {
     navigator.clipboard?.writeText(editing ? draft : content).then(() => {
@@ -179,14 +257,21 @@ export function CodeViewer({
           />
         </div>
       ) : (
-        <div className="flex-1 min-h-0 orca-scroll select-text">
+        <div ref={bodyRef} className="flex-1 min-h-0 orca-scroll select-text">
           <table
             className="w-full border-collapse font-mono leading-[1.6]"
             style={{ fontSize: `${editorFontSize}px` }}
           >
             <tbody>
               {lines.map((line, idx) => (
-                <tr key={idx} className="hover:bg-muted/35">
+                <tr
+                  key={idx}
+                  data-line={idx + 1}
+                  className={cn(
+                    'hover:bg-muted/35 transition-colors duration-500',
+                    highlighted === idx + 1 && 'bg-warning/25'
+                  )}
+                >
                   <td className="select-none text-right pr-3 pl-3 py-0 text-[11px] text-muted-foreground/60 w-12 align-top border-r border-border/50">
                     {idx + 1}
                   </td>
