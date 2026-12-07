@@ -15,6 +15,7 @@ import { CommandPalette } from '@/components/CommandPalette';
 import { DesktopPetOverlay } from '@/components/pet/DesktopPetOverlay';
 import { ErrorBoundary } from '@/components/ErrorBoundary';
 import { Button, LoadingState, StatusDot } from '@/components/ui';
+import { BottomStatusBar } from './BottomStatusBar';
 import { ContextSidebar } from './ContextSidebar';
 import { IconRail } from './IconRail';
 import { RightInspector } from './RightInspector';
@@ -326,6 +327,9 @@ export function AppShell() {
 
           <RightInspector tier={tier} />
         </div>
+
+        {/* Bottom App Status Bar with Quick Popovers */}
+        <BottomStatusBar />
       </div>
 
       {/* Floating Spotlight Command Palette (⌘K) */}

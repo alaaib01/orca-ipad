@@ -260,7 +260,7 @@ export const nativeBridge = {
     if (this.isNativeIPad) {
       try {
         const res = await invokeNative<string | null>('keychain.get', { key: STORAGE_KEY_PAIRING })
-        return typeof res === 'string' && res.length > 0 ? res : null
+        if (typeof res === 'string' && res.length > 0) return res
       } catch {
         // fallback to localStorage if Keychain bridge errors
       }
@@ -272,16 +272,19 @@ export const nativeBridge = {
   },
 
   async savePairingRecord(json: string): Promise<void> {
+    if (typeof localStorage !== 'undefined') {
+      try {
+        localStorage.setItem(STORAGE_KEY_PAIRING, json)
+      } catch {
+        // ignore quota/private mode errors
+      }
+    }
     if (this.isNativeIPad) {
       try {
         await invokeNative<void>('keychain.set', { key: STORAGE_KEY_PAIRING, value: json })
-        return
       } catch {
-        // fallback below
+        // localStorage backup already saved above
       }
-    }
-    if (typeof localStorage !== 'undefined') {
-      localStorage.setItem(STORAGE_KEY_PAIRING, json)
     }
   },
 
