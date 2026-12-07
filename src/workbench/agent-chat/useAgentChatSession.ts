@@ -1027,9 +1027,8 @@ export function useAgentChatSession({ paneId, tab }: UseAgentChatSessionArgs) {
   }, [agentId, selectedModelObj?.supportsAutoMode, permissionMode, interactionMode])
 
   const activeProviderMeta = useMemo(() => getProviderMeta(agentId), [agentId])
-  const canSwitchProviderLive = Boolean(
-    sessionId && orcaRpc.hasServerCapability('agent-session.switch-provider.v1')
-  )
+  // Upstream removed agentSession.switchProvider; provider is fixed once a session is created
+  const canSwitchProviderLive = false
   const visibleTimelineItems = useMemo(
     () => projection.items.filter((it) => it.kind !== 'turn'),
     [projection.items]
@@ -1142,26 +1141,7 @@ export function useAgentChatSession({ paneId, tab }: UseAgentChatSessionArgs) {
       }
       return
     }
-    if (!canSwitchProviderLive) return
-    const sid = sessionId
-    try {
-      setError(null)
-      const res = await agentApi.switchProvider({
-        sessionId: sid,
-        agent: nextAgent,
-        ...(permissionMode && permissionMode !== 'own' ? { permissionMode } : {}),
-        expectedRuntimeFence: fenceRef.current
-      })
-      if (sessionIdRef.current !== sid) return
-      fenceRef.current = res.fence
-      setAgentId(nextAgent)
-      setModel('')
-      updateTab(paneId, tab.id, { agentId: nextAgent })
-      void refreshOptions(sid)
-    } catch (err) {
-      if (sessionIdRef.current !== sid) return
-      setError(err instanceof Error ? err.message : `Failed to switch provider to ${nextAgent}`)
-    }
+    // Live provider switching was removed upstream; ignore on active sessions
   }
 
   const handleStartNewChat = () => {

@@ -219,6 +219,9 @@ const HEARTBEAT_INTERVAL_MS = 15_000
 const HEARTBEAT_TIMEOUT_MS = 6_000
 const RECONNECT_DELAYS_MS = [500, 1000, 2000, 4000, 8000, 15_000]
 
+/** Raised client capability list bound matching upstream orca-new (256, up from 64). */
+export const MAX_CLIENT_CAPABILITIES = 256
+
 /** Client capabilities advertised during E2EE v2 auth to enable structured agent sessions, agent.launch, and full workbench features. */
 export const IPAD_CLIENT_CAPABILITIES = [
   // Core structured Agent Chat
@@ -242,8 +245,10 @@ export const IPAD_CLIENT_CAPABILITIES = [
   'agent-session.turn-item.v1',
   'agent-session.live-text-viewer.v1',
   'agent-session.send-options.v1',
-  'agent-session.switch-provider.v1',
   'agent-session.continue-interrupted.phone.v1',
+  'agent-session.restart-resume.phone.v1',
+  'agent-session.send-usage-limit-continuation.v1',
+  'agent-cli-update.mobile.v1',
   // Complete pending approvals/questions are read through paged agentSession.currentRequests
   // (session/currentRequests*.ts); the host then leaves them out of frames.
   'agent-session.current-requests.v1',
@@ -326,7 +331,9 @@ export class OrcaRpcClient {
   setServerCapabilities(capabilities: readonly string[] | null | undefined): void {
     this._serverCapabilities.clear()
     if (Array.isArray(capabilities)) {
-      for (const cap of capabilities) {
+      const limit = Math.min(capabilities.length, MAX_CLIENT_CAPABILITIES)
+      for (let i = 0; i < limit; i++) {
+        const cap = capabilities[i]
         if (typeof cap === 'string' && cap) {
           this._serverCapabilities.add(cap)
         }
@@ -892,6 +899,14 @@ export class OrcaRpcClient {
     this.closeAllSubscriptions()
 
     if (this.manualDisconnect || this.state === 'error') {
+      return
+    }
+
+    // 4003 = awaiting_auth / E2EE auth rejection from upstream host
+    if (code === 4003 && /awaiting_auth|unauthorized|rejected/i.test(reason)) {
+      const msg = reason || 'Remote host closed connection awaiting authentication (4003)'
+      this.rejectAllWaiters(new OrcaRpcError('unauthorized', msg))
+      this.setState('error', msg)
       return
     }
 

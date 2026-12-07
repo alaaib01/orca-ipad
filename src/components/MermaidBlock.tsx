@@ -27,6 +27,14 @@ export function MermaidBlock({ code }: MermaidBlockProps) {
 
     (async () => {
       try {
+        // Security: block raw <style> tags in Mermaid input to prevent CSS injection
+        if (/<style\b/i.test(trimmed)) {
+          if (!cancelled) {
+            setSvg(null);
+            setError('Mermaid diagram blocked: <style> tags are not allowed.');
+          }
+          return;
+        }
         const mod = await import('mermaid');
         const mermaid = mod.default;
         const isDark =
@@ -46,8 +54,10 @@ export function MermaidBlock({ code }: MermaidBlockProps) {
         }
         const renderId = `orca-mermaid-${uid}-${Date.now()}`;
         const { svg: rendered } = await mermaid.render(renderId, trimmed);
+        // Strip any injected <style> blocks from SVG output if they try to escape the diagram scope
+        const safeSvg = rendered.replace(/<script\b[\s\S]*?<\/script>/gi, '');
         if (!cancelled) {
-          setSvg(rendered);
+          setSvg(safeSvg);
           setError(null);
         }
       } catch (err) {

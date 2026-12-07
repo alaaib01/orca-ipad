@@ -683,6 +683,8 @@ export const workspacesApi = {
     baseBranch?: string
     name?: string
     parentWorktree?: string
+    memberBaseBranches?: Record<string, string>
+    botOwner?: string
   }): Promise<WorktreeSummary> => {
     const res = await orcaRpc.call<WorktreeSummary | { worktree: WorktreeSummary }>(
       'worktree.create',
@@ -691,7 +693,11 @@ export const workspacesApi = {
         ...(params.name ? { name: params.name } : {}),
         ...(params.baseBranch ? { baseBranch: params.baseBranch } : {}),
         ...(params.branch ? { branchNameOverride: params.branch } : {}),
-        ...(params.parentWorktree ? { parentWorktree: params.parentWorktree } : {})
+        ...(params.parentWorktree ? { parentWorktree: params.parentWorktree } : {}),
+        ...(params.memberBaseBranches && Object.keys(params.memberBaseBranches).length > 0
+          ? { memberBaseBranches: params.memberBaseBranches }
+          : {}),
+        ...(params.botOwner ? { botOwner: params.botOwner } : {})
       }
     )
     if (res && typeof res === 'object' && 'worktree' in res && res.worktree) {
@@ -1563,10 +1569,11 @@ export const agentApi = {
 
   close: (sessionId: string) => orcaRpc.call<void>('agentSession.close', { sessionId }),
   delete: (sessionId: string) => orcaRpc.call<void>('agentSession.delete', { sessionId }),
-  rename: (sessionId: string, name: string) =>
+  rename: (sessionId: string, name: string, expectedName?: string | null) =>
     orcaRpc.call<{ name: string | null; applied: boolean }>('agentSession.rename', {
       sessionId,
-      name
+      name,
+      ...(expectedName !== undefined ? { expectedName } : {})
     }),
   regenerateName: (sessionId: string) =>
     orcaRpc.call<{ accepted: boolean }>('agentSession.regenerateName', { sessionId }),
@@ -1762,33 +1769,6 @@ export const agentApi = {
     )
     const raw = await orcaRpc.call<AgentSessionMutationResult<Record<string, unknown>>>(
       'agentSession.threadGoal',
-      { envelope, ...fields }
-    )
-    return unwrapAgentSessionMutation<Record<string, unknown>>(raw)
-  },
-
-  switchProvider: async (params: {
-    sessionId: string
-    agent: string
-    options?: Record<string, string>
-    permissionMode?: string
-    expectedRuntimeFence?: number | null
-  }) => {
-    const cleanOptions =
-      params.options && Object.keys(params.options).length > 0 ? params.options : undefined
-    const fields: Record<string, unknown> = {
-      agent: params.agent,
-      ...(cleanOptions ? { options: cleanOptions } : {}),
-      ...(params.permissionMode ? { permissionMode: params.permissionMode } : {})
-    }
-    const envelope = await createMutationEnvelope(
-      'agentSession.switchProvider',
-      params.sessionId,
-      fields,
-      params.expectedRuntimeFence ?? 1
-    )
-    const raw = await orcaRpc.call<AgentSessionMutationResult<Record<string, unknown>>>(
-      'agentSession.switchProvider',
       { envelope, ...fields }
     )
     return unwrapAgentSessionMutation<Record<string, unknown>>(raw)
@@ -1998,6 +1978,8 @@ export const agentApi = {
       promptSuggestions?: boolean
       liveTextViewerId?: string
       liveTextShown?: boolean
+      /** Stream subscription intent (e.g. 'interactive' | 'background' | 'preview'). */
+      intent?: string
       /**
        * Request `textAppend`/`toolOutputAppend` (default true) when the host advertises them. Frames
        * then carry deltas that MUST be fed in order through `createTextAppendReader`; on a reader
@@ -2035,6 +2017,7 @@ export const agentApi = {
       {
         sessionId,
         ...(opts?.cursor ? { cursor: opts.cursor } : {}),
+        ...(opts?.intent ? { intent: opts.intent } : {}),
         ...(Object.keys(capabilities).length > 0 ? { capabilities } : {})
       },
       handlers
