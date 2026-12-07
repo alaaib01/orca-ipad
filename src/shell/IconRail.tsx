@@ -219,7 +219,7 @@ export function IconRail() {
           ref={menuRef}
           role="menu"
           aria-label={activeGroup.label}
-          className="fixed left-[62px] top-14 w-[280px] max-w-[calc(100vw-76px)] max-h-[calc(100vh-80px)] overflow-y-auto orca-scroll orca-glass rounded-[16px] border border-border-strong p-3 shadow-[0_18px_48px_rgba(0,0,0,0.42)] z-50 space-y-2.5"
+          className="fixed left-[62px] top-14 w-[280px] max-w-[calc(100vw-76px)] max-h-[calc(100vh-80px)] overflow-y-auto orca-scroll bg-card rounded-[16px] border border-border-strong p-3 shadow-[0_20px_50px_rgba(0,0,0,0.55)] z-50 space-y-2.5"
         >
           <div className="flex items-center justify-between gap-2 px-1 pb-2 border-b border-border/70">
             <div className="flex items-center gap-2 min-w-0">
