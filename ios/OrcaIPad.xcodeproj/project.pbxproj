@@ -289,7 +289,7 @@
 					"@executable_path/Frameworks",
 				);
 				MARKETING_VERSION = 1.0.0;
-				PRODUCT_BUNDLE_IDENTIFIER = com.alaa.orca.mobile.ipad;
+				PRODUCT_BUNDLE_IDENTIFIER = com.alaa.orca.mobile;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SDKROOT = iphoneos;
 				SWIFT_EMIT_LOC_STRINGS = YES;
@@ -315,7 +315,7 @@
 					"@executable_path/Frameworks",
 				);
 				MARKETING_VERSION = 1.0.0;
-				PRODUCT_BUNDLE_IDENTIFIER = com.alaa.orca.mobile.ipad;
+				PRODUCT_BUNDLE_IDENTIFIER = com.alaa.orca.mobile;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SDKROOT = iphoneos;
 				SWIFT_EMIT_LOC_STRINGS = YES;
@@ -342,7 +342,7 @@
 				);
 				MACOSX_DEPLOYMENT_TARGET = 14.0;
 				MARKETING_VERSION = 1.0.0;
-				PRODUCT_BUNDLE_IDENTIFIER = com.alaa.orca.mobile.ipad;
+				PRODUCT_BUNDLE_IDENTIFIER = com.alaa.orca.mobile;
 				PRODUCT_NAME = Orca;
 				SDKROOT = macosx;
 				SUPPORTED_PLATFORMS = macosx;
@@ -369,7 +369,7 @@
 				);
 				MACOSX_DEPLOYMENT_TARGET = 14.0;
 				MARKETING_VERSION = 1.0.0;
-				PRODUCT_BUNDLE_IDENTIFIER = com.alaa.orca.mobile.ipad;
+				PRODUCT_BUNDLE_IDENTIFIER = com.alaa.orca.mobile;
 				PRODUCT_NAME = Orca;
 				SDKROOT = macosx;
 				SUPPORTED_PLATFORMS = macosx;
