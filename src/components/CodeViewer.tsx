@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { Check, Copy, Edit3, Eye, Save, WrapText } from 'lucide-react';
+import { useUiStore } from '@/state';
 import { Badge, Button, IconButton, cn } from './ui';
 
 export function detectLanguageFromPath(filePath?: string): string {
@@ -65,6 +66,7 @@ export function CodeViewer({
   onSave,
   className,
 }: CodeViewerProps) {
+  const editorFontSize = useUiStore((s) => s.appearanceSettings.editorFontSize);
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState(content);
   const [wrap, setWrap] = useState(false);
@@ -169,15 +171,19 @@ export function CodeViewer({
             spellCheck={false}
             autoCapitalize="off"
             autoCorrect="off"
+            style={{ fontSize: `${editorFontSize}px` }}
             className={cn(
-              'flex-1 w-full h-full resize-none bg-transparent text-foreground font-mono text-[12.5px] leading-[1.6] p-3 focus:outline-none orca-scroll',
+              'flex-1 w-full h-full resize-none bg-transparent text-foreground font-mono leading-[1.6] p-3 focus:outline-none orca-scroll',
               wrap ? 'whitespace-pre-wrap' : 'whitespace-pre'
             )}
           />
         </div>
       ) : (
         <div className="flex-1 min-h-0 orca-scroll select-text">
-          <table className="w-full border-collapse font-mono text-[12.5px] leading-[1.6]">
+          <table
+            className="w-full border-collapse font-mono leading-[1.6]"
+            style={{ fontSize: `${editorFontSize}px` }}
+          >
             <tbody>
               {lines.map((line, idx) => (
                 <tr key={idx} className="hover:bg-muted/35">

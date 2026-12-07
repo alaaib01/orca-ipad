@@ -71,7 +71,7 @@ Complete inventory of features discovered in `/Volumes/dev/orca-new` (upstream c
 - [x] Right Inspector — **AI Vault** (provider session history)
 - [x] Right Inspector — **Ports** (listening host ports)
 - [x] Right Inspector — **Checks** (CI / PR check runs)
-- [ ] Sparse-checkout preset editor & repository hooks editor
+- [x] Sparse-checkout preset editor & repository hooks editor (Settings → Projects → Single-Project Studio)
 - [ ] Dynamic plugin-contributed right-sidebar panels (`plugin:<id>`)
 
 ---
@@ -90,11 +90,16 @@ Complete inventory of features discovered in `/Volumes/dev/orca-new` (upstream c
 - [x] **Bots** (bot list, connector badges, bot rooms & message stream)
 - [x] **Settings — Remote Host & Device Hub** (instant settings search + clear `Remote Host` vs `This Device` scope badges + live `Saved to host` confirmation):
   - **General & Host**: machine name (`settings.update`), connection/E2EE v2/latency/Reconnect/Disconnect/Unpair, branch prefix (`git-username`/`custom`/`none`), nest workspaces, refresh base ref, PR auto-refresh, host notifications, bots service toggle, workspace deletion cleanup
-  - **Projects & Groups**: Add existing Git/Folder path (`repo.add`), Clone Git URL (`repo.clone`), Project Groups CRUD (`projectGroup.*`), and inline per-project editor (display name, badge color swatches, group assignment, default base branch, worktree base path, agent trust, setup hook startup, fork sync mode, show/hide, confirmed remove)
+  - **Projects & Groups (Single-Project Settings Studio)**: Add existing Git/Folder path (`repo.add`), Clone Git URL (`repo.clone`), Project Groups CRUD (`projectGroup.*`), and a full 5-tab **Single-Project Settings Studio** combining `orca-new` + `ai-setup`:
+    - **General**: Display name, project group, repo icon (`repoIcon`), badge color swatches, editor/formatter override, show/hide, confirmed remove
+    - **Git & Worktrees**: Default base branch (`repo.setBaseRef`), worktree base path, fork sync mode, issue source preference, upstream `owner/repo`, external & agent worktree visibility, symlink paths editor, and full **Sparse Checkout Presets** CRUD (`repo.sparsePresets` / `saveSparsePreset` / `removeSparsePreset`)
+    - **Hooks & Scripts**: Hook mode (`auto`/`override`), setup run & startup policies, command source policy, custom setup & archive scripts, detected `orca.yaml` read-only preview (`repo.hooks`), and **Issue Command Template** editor (`repo.issueCommandRead` / `writeIssueCommand`)
+    - **Agents & Cleanup**: Agent workspace trust, dictation terms tag list, and per-project workspace cleanup policy
+    - **AI Setup (Skills & Context)**: Direct per-project `fork.skills-context.call` integration — Custom Selection vs Legacy Plan toggle, Skill Groups selection, per-skill loading modes (`auto`/`name-only`/`explicit-only`/`off`), Save Config, and two-step `confirmToken` Apply to Project
   - **Agents & Permissions**: Default AI agent (synced to host + device), default launch surface (`terminal`/`chat`), 5-mode Global Permission picker (`own`/`ask`/`accept-edits`/`auto`/`full-access`), native chat host toggles, and per-agent availability/permission/command/CLI args/env vars editor (`settings.mutateAgentLaunch`) + Re-detect CLIs
   - **AI Providers**: Live multi-account Claude, Codex & Antigravity account switcher (`accounts.list` / `selectClaude` / `selectCodex` / `antigravitySelect`) + connected provider status + Codex shared history toggle
-  - **Terminals & Commands**: Host dark/light terminal themes, Rust terminal host toggle, and full Terminal Quick Commands CRUD (`settings.updateTerminalQuickCommands` `upsert`/`delete` for both Shell Commands and Agent Prompts, Global or per-Project)
-  - **Appearance & Layout**: Visual theme preview cards (Obsidian Dark / Paper Light / System), sidebar/inspector toggles, and host worktree card density
+  - **Terminals & Commands**: Live interactive ANSI + Nerd Font terminal preview, 12 curated high-contrast Dark & Light xterm color palettes (synced to both live terminal & remote host `terminalThemeDark`/`terminalThemeLight`/`terminalUseSeparateLightTheme`), Font Family selector with prioritized `OrcaNerdSymbols` fallback & custom font input, Font Size / Line Height / Letter Spacing sliders, WCAG Minimum Contrast Ratio (`1`/`3`/`4.5`/`7`), Bold-as-Bright, Cursor Style & Blink, Scrollback (`1k`–`25k`), GPU WebGL renderer toggle (default crisp DOM/Canvas with `document.fonts.ready` atlas refresh), Rust terminal host toggle, and full Terminal Quick Commands CRUD (`settings.updateTerminalQuickCommands` `upsert`/`delete` for both Shell Commands and Agent Prompts, Global or per-Project)
+  - **Appearance & Layout**: Visual theme preview cards (Obsidian Dark / Paper Light / System), UI Font (`Geist` / `System SF Pro`), UI Zoom (`90%`–`110%`), Code Editor Font Size (`11`–`20px`), Reduce Visual Effects, sidebar/inspector toggles, and host worktree card density (`experimentalWorktreeCardV2`)
   - **Push Notifications**, **Private Fork Studio** grouped toggles, and **Keyboard Shortcuts**
 - [ ] Advanced desktop-only Settings sub-panels (SSH host manager, WSL Move, Ephemeral VMs, Computer-Use permissions, OAuth connector wizard)
 

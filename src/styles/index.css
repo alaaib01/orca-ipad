@@ -427,6 +427,23 @@
   }
 }
 
+/* Appearance Preferences (data attributes applied by uiStore) */
+:root[data-ui-font="system"] {
+  --font-sans: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", sans-serif;
+}
+
+:root[data-reduce-effects="true"] .orca-glass,
+:root[data-reduce-effects="true"] .orca-popover {
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+}
+
+:root[data-reduce-effects="true"] .animate-orca-fade,
+:root[data-reduce-effects="true"] .animate-orca-in,
+:root[data-reduce-effects="true"] .animate-orca-pulse {
+  animation: none;
+}
+
 /* xterm.js Container Polish */
 .orca-xterm-container {
   position: relative;

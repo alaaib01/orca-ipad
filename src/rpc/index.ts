@@ -461,6 +461,17 @@ export const workspacesApi = {
     orcaRpc.call<unknown>('repo.setBaseRef', { repo, ref: ref.trim() }),
   setRepoHidden: (repo: string, hidden: boolean) =>
     orcaRpc.call<unknown>('repo.setHidden', { repo, hidden }),
+  getRepoHooks: (repo: string) => orcaRpc.call<unknown>('repo.hooks', { repo }),
+  listSparsePresets: (repo: string) =>
+    orcaRpc.call<unknown>('repo.sparsePresets', { repo }),
+  saveSparsePreset: (params: { repo: string; id?: string; name: string; directories: string[] }) =>
+    orcaRpc.call<unknown>('repo.saveSparsePreset', params),
+  removeSparsePreset: (repo: string, presetId: string) =>
+    orcaRpc.call<unknown>('repo.removeSparsePreset', { repo, presetId }),
+  readIssueCommand: (repo: string) =>
+    orcaRpc.call<unknown>('repo.issueCommandRead', { repo }),
+  writeIssueCommand: (repo: string, content: string) =>
+    orcaRpc.call<unknown>('repo.issueCommandWrite', { repo, content }),
   removeRepo: (repoId: string) => orcaRpc.call<void>('repo.rm', { repo: repoId }),
 
   listProjectGroups: (opts?: RpcCallOptions) =>

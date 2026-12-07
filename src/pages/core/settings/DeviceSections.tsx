@@ -8,6 +8,7 @@ import {
   Monitor,
   Moon,
   RefreshCw,
+  RotateCcw,
   Send,
   Sun,
 } from 'lucide-react';
@@ -80,13 +81,29 @@ export function AppearanceSection({ ctrl }: { ctrl: HostSettingsController }) {
   const setSidebarOpen = useUiStore((s) => s.setSidebarOpen);
   const inspectorOpen = useUiStore((s) => s.inspectorOpen);
   const setInspectorOpen = useUiStore((s) => s.setInspectorOpen);
+  const appearance = useUiStore((s) => s.appearanceSettings);
+  const updateAppearance = useUiStore((s) => s.updateAppearanceSettings);
+  const resetAppearance = useUiStore((s) => s.resetAppearanceSettings);
 
   return (
     <div className="space-y-5">
       <SectionHeader
         title="Appearance & Layout"
-        description="Customize theme, panel visibility on this device, and host worktree card density."
+        description="Customize theme, UI font, zoom scale, visual effects, panel visibility, and remote host worktree card layout."
         scope="device"
+        actions={
+          <Button
+            size="xs"
+            variant="ghost"
+            icon={<RotateCcw className="w-3 h-3" />}
+            onClick={() => {
+              nativeBridge.haptic('light');
+              resetAppearance();
+            }}
+          >
+            Reset Defaults
+          </Button>
+        }
       />
 
       <SettingCard title="Theme">
@@ -136,6 +153,73 @@ export function AppearanceSection({ ctrl }: { ctrl: HostSettingsController }) {
         </div>
       </SettingCard>
 
+      <SettingCard title="Typography, Scale & Effects (This Device)">
+        <SettingRow
+          title="Interface Font"
+          description="Choose between bundled Geist UI typography or Apple System SF Pro."
+          control={
+            <SegmentedControl
+              size="sm"
+              value={appearance.uiFont}
+              onChange={(uiFont) => updateAppearance({ uiFont })}
+              options={[
+                { value: 'geist', label: 'Geist' },
+                { value: 'system', label: 'System SF Pro' },
+              ]}
+            />
+          }
+        />
+        <SettingRow
+          title="Interface Zoom"
+          description="Scale UI text and controls comfortably for Mac monitors or iPad distance."
+          control={
+            <SegmentedControl
+              size="sm"
+              value={String(appearance.uiScale)}
+              onChange={(v) => updateAppearance({ uiScale: Number(v) })}
+              options={[
+                { value: '90', label: '90%' },
+                { value: '95', label: '95%' },
+                { value: '100', label: '100%' },
+                { value: '105', label: '105%' },
+                { value: '110', label: '110%' },
+              ]}
+            />
+          }
+        />
+        <SettingRow
+          title="Code Editor Font Size"
+          control={
+            <div className="flex items-center gap-2.5">
+              <input
+                type="range"
+                min={11}
+                max={20}
+                step={1}
+                aria-label="Code editor font size"
+                value={appearance.editorFontSize}
+                onChange={(e) => updateAppearance({ editorFontSize: Number(e.target.value) })}
+                className="w-28 accent-foreground"
+              />
+              <span className="font-mono text-xs text-foreground w-10 text-right orca-tabular">
+                {appearance.editorFontSize}px
+              </span>
+            </div>
+          }
+        />
+        <SettingRow
+          title="Reduce Visual Effects"
+          description="Disables frosted-glass backdrop blur and panel animations for maximum snappiness."
+          control={
+            <ToggleSwitch
+              checked={appearance.reduceEffects}
+              onChange={(reduceEffects) => updateAppearance({ reduceEffects })}
+              label="Reduce visual effects"
+            />
+          }
+        />
+      </SettingCard>
+
       <SettingCard title="Workspace Panels (This Device)">
         <SettingRow
           title="Context Sidebar"
@@ -162,7 +246,7 @@ export function AppearanceSection({ ctrl }: { ctrl: HostSettingsController }) {
       </SettingCard>
 
       <SettingCard
-        title="Host Worktree Card Density"
+        title="Host Worktree Card Style & Density"
         description={`Synced to remote host (${ctrl.hostLabel}) so desktop & paired apps match.`}
       >
         <SettingRow
@@ -193,6 +277,23 @@ export function AppearanceSection({ ctrl }: { ctrl: HostSettingsController }) {
                 )
               }
               label="Show worktree details row"
+            />
+          }
+        />
+        <SettingRow
+          title="Modern Worktree Card Style (v2)"
+          description="Enable Orca's updated worktree card layout on your host."
+          control={
+            <ToggleSwitch
+              checked={ctrl.hostSettings.experimentalWorktreeCardV2 === true}
+              disabled={ctrl.saving}
+              onChange={(next) =>
+                void ctrl.updateHostSettings(
+                  { experimentalWorktreeCardV2: next },
+                  'Worktree card style v2'
+                )
+              }
+              label="Worktree card style v2"
             />
           }
         />

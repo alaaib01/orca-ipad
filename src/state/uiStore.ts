@@ -1,7 +1,27 @@
 import { create } from 'zustand'
 import { DEFAULT_FORK_FEATURE_FLAGS, type ForkFeatureFlags } from '../rpc/types'
+import {
+  DEFAULT_TERMINAL_VISUAL_SETTINGS,
+  type TerminalVisualSettings
+} from '../workbench/terminalThemes'
 
 export type ThemePreference = 'dark' | 'light' | 'system'
+
+export interface AppearanceSettings {
+  uiScale: number
+  uiFont: 'geist' | 'system'
+  density: 'comfortable' | 'compact'
+  reduceEffects: boolean
+  editorFontSize: number
+}
+
+export const DEFAULT_APPEARANCE_SETTINGS: AppearanceSettings = {
+  uiScale: 100,
+  uiFont: 'geist',
+  density: 'comfortable',
+  reduceEffects: false,
+  editorFontSize: 13
+}
 
 export type TopLevelViewId =
   | 'workbench'
@@ -38,9 +58,15 @@ export interface UiStoreState {
   forkGroupsOpen: Record<ForkGroupId, boolean>
   featureFlags: ForkFeatureFlags
   defaultAgent: string
+  terminalSettings: TerminalVisualSettings
+  appearanceSettings: AppearanceSettings
 
   setTheme: (theme: ThemePreference) => void
   setDefaultAgent: (agentId: string) => void
+  updateTerminalSettings: (patch: Partial<TerminalVisualSettings>) => void
+  resetTerminalSettings: () => void
+  updateAppearanceSettings: (patch: Partial<AppearanceSettings>) => void
+  resetAppearanceSettings: () => void
   setActiveView: (view: TopLevelViewId) => void
   setSidebarOpen: (open: boolean) => void
   toggleSidebar: () => void
@@ -57,6 +83,42 @@ const THEME_STORAGE_KEY = 'orca.ipad.theme.v1'
 const FEATURE_FLAGS_STORAGE_KEY = 'orca.ipad.forkFlags.v1'
 const FORK_GROUPS_STORAGE_KEY = 'orca.ipad.forkGroups.v1'
 const DEFAULT_AGENT_STORAGE_KEY = 'orca.ipad.defaultAgent.v1'
+const TERMINAL_SETTINGS_STORAGE_KEY = 'orca.ipad.terminalSettings.v1'
+const APPEARANCE_SETTINGS_STORAGE_KEY = 'orca.ipad.appearanceSettings.v1'
+
+function loadInitialTerminalSettings(): TerminalVisualSettings {
+  if (typeof localStorage === 'undefined') return { ...DEFAULT_TERMINAL_VISUAL_SETTINGS }
+  try {
+    const raw = localStorage.getItem(TERMINAL_SETTINGS_STORAGE_KEY)
+    if (!raw) return { ...DEFAULT_TERMINAL_VISUAL_SETTINGS }
+    const parsed = JSON.parse(raw) as Partial<TerminalVisualSettings>
+    return { ...DEFAULT_TERMINAL_VISUAL_SETTINGS, ...parsed }
+  } catch {
+    return { ...DEFAULT_TERMINAL_VISUAL_SETTINGS }
+  }
+}
+
+function loadInitialAppearanceSettings(): AppearanceSettings {
+  if (typeof localStorage === 'undefined') return { ...DEFAULT_APPEARANCE_SETTINGS }
+  try {
+    const raw = localStorage.getItem(APPEARANCE_SETTINGS_STORAGE_KEY)
+    if (!raw) return { ...DEFAULT_APPEARANCE_SETTINGS }
+    const parsed = JSON.parse(raw) as Partial<AppearanceSettings>
+    return { ...DEFAULT_APPEARANCE_SETTINGS, ...parsed }
+  } catch {
+    return { ...DEFAULT_APPEARANCE_SETTINGS }
+  }
+}
+
+export function applyAppearanceToDocument(settings: AppearanceSettings): void {
+  if (typeof document === 'undefined') return
+  const root = document.documentElement
+  root.dataset.uiFont = settings.uiFont
+  root.dataset.density = settings.density
+  root.dataset.reduceEffects = settings.reduceEffects ? 'true' : 'false'
+  const clampedScale = Math.min(115, Math.max(85, settings.uiScale || 100))
+  root.style.fontSize = clampedScale === 100 ? '' : `${clampedScale}%`
+}
 
 function loadInitialDefaultAgent(): string {
   if (typeof localStorage === 'undefined') return 'claude'
@@ -129,6 +191,8 @@ export function applyThemeToDocument(theme: ThemePreference): void {
 
 const initialTheme = loadInitialTheme()
 applyThemeToDocument(initialTheme)
+const initialAppearance = loadInitialAppearanceSettings()
+applyAppearanceToDocument(initialAppearance)
 
 if (typeof window !== 'undefined' && typeof window.matchMedia === 'function') {
   const mediaQuery = window.matchMedia('(prefers-color-scheme: dark)')
@@ -150,6 +214,8 @@ export const useUiStore = create<UiStoreState>((set) => ({
   forkGroupsOpen: loadInitialForkGroups(),
   featureFlags: loadInitialFeatureFlags(),
   defaultAgent: loadInitialDefaultAgent(),
+  terminalSettings: loadInitialTerminalSettings(),
+  appearanceSettings: initialAppearance,
 
   setTheme: (theme) => {
     if (typeof localStorage !== 'undefined') {
@@ -169,6 +235,49 @@ export const useUiStore = create<UiStoreState>((set) => ({
       }
     }
     set({ defaultAgent: clean })
+  },
+
+  updateTerminalSettings: (patch) =>
+    set((s) => {
+      const next = { ...s.terminalSettings, ...patch }
+      if (typeof localStorage !== 'undefined') {
+        try {
+          localStorage.setItem(TERMINAL_SETTINGS_STORAGE_KEY, JSON.stringify(next))
+        } catch {
+          // ignore quota errors
+        }
+      }
+      return { terminalSettings: next }
+    }),
+
+  resetTerminalSettings: () => {
+    if (typeof localStorage !== 'undefined') {
+      localStorage.removeItem(TERMINAL_SETTINGS_STORAGE_KEY)
+    }
+    set({ terminalSettings: { ...DEFAULT_TERMINAL_VISUAL_SETTINGS } })
+  },
+
+  updateAppearanceSettings: (patch) =>
+    set((s) => {
+      const next = { ...s.appearanceSettings, ...patch }
+      if (typeof localStorage !== 'undefined') {
+        try {
+          localStorage.setItem(APPEARANCE_SETTINGS_STORAGE_KEY, JSON.stringify(next))
+        } catch {
+          // ignore quota errors
+        }
+      }
+      applyAppearanceToDocument(next)
+      return { appearanceSettings: next }
+    }),
+
+  resetAppearanceSettings: () => {
+    if (typeof localStorage !== 'undefined') {
+      localStorage.removeItem(APPEARANCE_SETTINGS_STORAGE_KEY)
+    }
+    const next = { ...DEFAULT_APPEARANCE_SETTINGS }
+    applyAppearanceToDocument(next)
+    set({ appearanceSettings: next })
   },
 
   setActiveView: (activeView) => set({ activeView }),

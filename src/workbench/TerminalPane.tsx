@@ -59,6 +59,10 @@ import {
   type ResumeProviderSession,
 } from './agent-terminal';
 import {
+  resolveTerminalFontFamily,
+  resolveTerminalTheme,
+} from './terminalThemes';
+import {
   applySelectionEndpoints,
   cellToOverlayPosition,
   extractVisibleScreenText,
@@ -68,54 +72,6 @@ import {
   viewportPointToCell,
   type TerminalSelectionEndpoints,
 } from './terminalSelection';
-
-const DARK_XTERM_THEME: ITheme = {
-  background: '#07080a',
-  foreground: '#f4f5f8',
-  cursor: '#f4f5f8',
-  cursorAccent: '#07080a',
-  selectionBackground: 'rgba(124, 58, 237, 0.38)',
-  black: '#181a20',
-  red: '#ef4444',
-  green: '#22c55e',
-  yellow: '#f59e0b',
-  blue: '#3b82f6',
-  magenta: '#a78bfa',
-  cyan: '#06b6d4',
-  white: '#e4e6ed',
-  brightBlack: '#5c6370',
-  brightRed: '#f87171',
-  brightGreen: '#4ade80',
-  brightYellow: '#fbbf24',
-  brightBlue: '#60a5fa',
-  brightMagenta: '#c4b5fd',
-  brightCyan: '#22d3ee',
-  brightWhite: '#ffffff',
-};
-
-const LIGHT_XTERM_THEME: ITheme = {
-  background: '#ffffff',
-  foreground: '#0c0e14',
-  cursor: '#111318',
-  cursorAccent: '#ffffff',
-  selectionBackground: 'rgba(124, 58, 237, 0.24)',
-  black: '#18181b',
-  red: '#dc2626',
-  green: '#16a34a',
-  yellow: '#d97706',
-  blue: '#2563eb',
-  magenta: '#7c3aed',
-  cyan: '#0891b2',
-  white: '#e4e4e7',
-  brightBlack: '#71717a',
-  brightRed: '#ef4444',
-  brightGreen: '#22c55e',
-  brightYellow: '#f59e0b',
-  brightBlue: '#3b82f6',
-  brightMagenta: '#8b5cf6',
-  brightCyan: '#06b6d4',
-  brightWhite: '#fafafa',
-};
 
 const LONG_PRESS_MS = 420;
 const MOVE_SLOP_PX = 10;
@@ -166,6 +122,7 @@ export interface TerminalPaneProps {
 
 export function TerminalPane({ paneId, tab }: TerminalPaneProps) {
   const themePref = useUiStore((s) => s.theme);
+  const terminalSettings = useUiStore((s) => s.terminalSettings);
   const connStatus = useConnectionStore((s) => s.status);
   const updateTab = useWorkbenchStore((s) => s.updateTab);
   const openTab = useWorkbenchStore((s) => s.openTab);
@@ -228,7 +185,14 @@ export function TerminalPane({ paneId, tab }: TerminalPaneProps) {
 
   const [ctrlArmed, setCtrlArmed] = useState(false);
   const [altArmed, setAltArmed] = useState(false);
-  const [fontSize, setFontSize] = useState(13);
+  const [fontSize, setFontSize] = useState(() => terminalSettings.fontSize || 13);
+  const webglAddonRef = useRef<WebglAddon | null>(null);
+  const resolvedTheme: ITheme = resolveTerminalTheme(resolveDarkMode(themePref), terminalSettings);
+  const resolvedFontFamily = resolveTerminalFontFamily(terminalSettings);
+
+  useEffect(() => {
+    setFontSize(terminalSettings.fontSize);
+  }, [terminalSettings.fontSize]);
   const [termState, setTermState] = useState<'connecting' | 'live' | 'exited' | 'error'>('connecting');
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [agentMenuOpen, setAgentMenuOpen] = useState(false);
@@ -713,12 +677,17 @@ export function TerminalPane({ paneId, tab }: TerminalPaneProps) {
 
     const term = new XTerm({
       allowProposedApi: true,
-      cursorBlink: true,
+      cursorBlink: terminalSettings.cursorBlink,
+      cursorStyle: terminalSettings.cursorStyle,
       fontSize,
-      fontFamily: '"SF Mono", ui-monospace, "OrcaNerdSymbols", Menlo, Monaco, Consolas, monospace',
-      lineHeight: 1.25,
-      scrollback: 5000,
-      theme: resolveDarkMode(themePref) ? DARK_XTERM_THEME : LIGHT_XTERM_THEME,
+      fontFamily: resolvedFontFamily,
+      lineHeight: terminalSettings.lineHeight,
+      letterSpacing: terminalSettings.letterSpacing,
+      scrollback: terminalSettings.scrollback,
+      minimumContrastRatio: terminalSettings.minimumContrastRatio,
+      drawBoldTextInBrightColors: terminalSettings.drawBoldTextInBrightColors,
+      customGlyphs: true,
+      theme: resolvedTheme,
     });
 
     const fit = new FitAddon();
@@ -766,14 +735,35 @@ export function TerminalPane({ paneId, tab }: TerminalPaneProps) {
       return true;
     });
 
-    try {
-      const webgl = new WebglAddon();
-      webgl.onContextLoss(() => {
-        webgl.dispose();
+    if (terminalSettings.webglRenderer) {
+      try {
+        const webgl = new WebglAddon();
+        webgl.onContextLoss(() => {
+          webgl.dispose();
+          if (webglAddonRef.current === webgl) webglAddonRef.current = null;
+        });
+        term.loadAddon(webgl);
+        webglAddonRef.current = webgl;
+      } catch {
+        // Graceful fallback to default canvas/DOM renderer
+      }
+    }
+
+    // Re-measure and clear glyph atlas once bundled OrcaNerdSymbols / web fonts finish loading
+    let fontsCancelled = false;
+    if (typeof document !== 'undefined' && document.fonts?.ready) {
+      void document.fonts.ready.then(() => {
+        if (fontsCancelled || xtermRef.current !== term) return;
+        try {
+          term.clearTextureAtlas();
+          if (el.clientWidth > 0 && el.clientHeight > 0) {
+            fit.fit();
+          }
+          term.refresh(0, Math.max(0, term.rows - 1));
+        } catch {
+          // ignore
+        }
       });
-      term.loadAddon(webgl);
-    } catch {
-      // Graceful fallback to default canvas/DOM renderer
     }
 
     if (el.clientWidth > 0 && el.clientHeight > 0) {
@@ -855,6 +845,7 @@ export function TerminalPane({ paneId, tab }: TerminalPaneProps) {
     });
 
     return () => {
+      fontsCancelled = true;
       if (rafId !== null) cancelAnimationFrame(rafId);
       if (ta) {
         ta.removeEventListener('focus', onTaFocus);
@@ -866,6 +857,8 @@ export function TerminalPane({ paneId, tab }: TerminalPaneProps) {
       resizeObserver.disconnect();
       window.removeEventListener('blur', onBlur);
       unsubLifecycle();
+      webglAddonRef.current?.dispose();
+      webglAddonRef.current = null;
       term.dispose();
       xtermRef.current = null;
       fitRef.current = null;
@@ -873,13 +866,51 @@ export function TerminalPane({ paneId, tab }: TerminalPaneProps) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [tab.id]);
 
-  // Update xterm theme dynamically when theme changes
+  // Apply theme, typography, cursor, contrast & WebGL renderer live whenever settings change
   useEffect(() => {
-    if (!xtermRef.current) return;
-    xtermRef.current.options.theme = resolveDarkMode(themePref)
-      ? DARK_XTERM_THEME
-      : LIGHT_XTERM_THEME;
-  }, [themePref]);
+    const term = xtermRef.current;
+    if (!term) return;
+    term.options.theme = resolvedTheme;
+    term.options.fontFamily = resolvedFontFamily;
+    term.options.lineHeight = terminalSettings.lineHeight;
+    term.options.letterSpacing = terminalSettings.letterSpacing;
+    term.options.cursorStyle = terminalSettings.cursorStyle;
+    term.options.cursorBlink = terminalSettings.cursorBlink;
+    term.options.scrollback = terminalSettings.scrollback;
+    term.options.minimumContrastRatio = terminalSettings.minimumContrastRatio;
+    term.options.drawBoldTextInBrightColors = terminalSettings.drawBoldTextInBrightColors;
+
+    if (terminalSettings.webglRenderer && !webglAddonRef.current) {
+      try {
+        const webgl = new WebglAddon();
+        webgl.onContextLoss(() => {
+          webgl.dispose();
+          if (webglAddonRef.current === webgl) webglAddonRef.current = null;
+        });
+        term.loadAddon(webgl);
+        webglAddonRef.current = webgl;
+      } catch {
+        // ignore
+      }
+    } else if (!terminalSettings.webglRenderer && webglAddonRef.current) {
+      try {
+        webglAddonRef.current.dispose();
+      } catch {
+        // ignore
+      }
+      webglAddonRef.current = null;
+    }
+
+    try {
+      term.clearTextureAtlas();
+      if (fitRef.current && containerRef.current && containerRef.current.clientWidth > 0) {
+        fitRef.current.fit();
+      }
+      term.refresh(0, Math.max(0, term.rows - 1));
+    } catch {
+      // ignore
+    }
+  }, [resolvedTheme, resolvedFontFamily, terminalSettings]);
 
   // Update font size & refit when visible
   useEffect(() => {
@@ -1862,6 +1893,7 @@ export function TerminalPane({ paneId, tab }: TerminalPaneProps) {
           ref={containerRef}
           onMouseDown={handleTerminalMouseDown}
           onMouseUp={handleTerminalMouseUp}
+          style={{ backgroundColor: resolvedTheme.background }}
           className="h-full w-full orca-xterm-container"
         />
 

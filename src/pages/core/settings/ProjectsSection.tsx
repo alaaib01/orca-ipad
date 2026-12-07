@@ -1,11 +1,7 @@
 import React, { useMemo, useState } from 'react';
 import {
-  Check,
-  ChevronDown,
   ChevronRight,
   Download,
-  Eye,
-  EyeOff,
   Folder,
   FolderGit2,
   FolderPlus,
@@ -16,7 +12,7 @@ import {
   Trash2,
 } from 'lucide-react';
 import { useWorkspaceStore } from '@/state';
-import { workspacesApi, type RepoSummary } from '@/rpc';
+import { workspacesApi } from '@/rpc';
 import { nativeBridge } from '@/native/bridge';
 import {
   Badge,
@@ -29,372 +25,17 @@ import {
   cn,
 } from '@/components/ui';
 import { SectionHeader, SettingCard, type HostSettingsController } from './types';
-
-const BADGE_COLORS = [
-  '#3b82f6',
-  '#22c55e',
-  '#f59e0b',
-  '#a855f7',
-  '#ec4899',
-  '#06b6d4',
-  '#f97316',
-  '#6366f1',
-  '#64748b',
-];
-
-function ProjectEditorCard({
-  repo,
-  groups,
-  worktreeCount,
-  onUpdated,
-  onError,
-}: {
-  repo: RepoSummary;
-  groups: Array<{ id: string; name: string }>;
-  worktreeCount: number;
-  onUpdated: (msg: string) => Promise<void>;
-  onError: (msg: string) => void;
-}) {
-  const raw = repo as unknown as Record<string, unknown>;
-  const [expanded, setExpanded] = useState(false);
-  const [busy, setBusy] = useState(false);
-  const [confirmRemove, setConfirmRemove] = useState(false);
-
-  const [displayName, setDisplayName] = useState(repo.displayName || repo.name || '');
-  const [badgeColor, setBadgeColor] = useState(repo.badgeColor || '');
-  const [baseRef, setBaseRef] = useState(
-    String(raw.worktreeBaseRef ?? repo.defaultBranch ?? '')
-  );
-  const [worktreeBasePath, setWorktreeBasePath] = useState(
-    String(raw.worktreeBasePath ?? '')
-  );
-  const [forkSyncMode, setForkSyncMode] = useState<string>(
-    String(raw.forkSyncMode ?? 'ask')
-  );
-  const [agentTrust, setAgentTrust] = useState<string>(
-    String(raw.agentWorkspaceTrust ?? 'agent-asks')
-  );
-  const [setupPolicy, setSetupPolicy] = useState<string>(
-    String(raw.setupAgentStartupPolicy ?? 'wait-for-setup')
-  );
-  const [groupId, setGroupId] = useState<string>(repo.projectGroupId ?? '');
-  const isHidden = Boolean(raw.hiddenAt);
-
-  const handleSave = async () => {
-    setBusy(true);
-    try {
-      const updates: Record<string, unknown> = {
-        displayName: displayName.trim() || undefined,
-        ...(badgeColor ? { badgeColor } : {}),
-        ...(worktreeBasePath.trim() ? { worktreeBasePath: worktreeBasePath.trim() } : {}),
-        forkSyncMode,
-        agentWorkspaceTrust: agentTrust,
-        setupAgentStartupPolicy: setupPolicy,
-      };
-      await workspacesApi.updateRepo(repo.id, updates);
-
-      const currentBase = String(raw.worktreeBaseRef ?? repo.defaultBranch ?? '');
-      if (baseRef.trim() && baseRef.trim() !== currentBase && repo.kind !== 'folder') {
-        await workspacesApi.setRepoBaseRef(repo.id, baseRef.trim());
-      }
-
-      const prevGroup = repo.projectGroupId ?? '';
-      if (groupId !== prevGroup) {
-        await workspacesApi.moveProjectToGroup(repo.id, groupId || null);
-      }
-
-      nativeBridge.haptic('success');
-      await onUpdated(`Updated ${displayName.trim() || repo.name}`);
-    } catch (err) {
-      onError(err instanceof Error ? err.message : 'Failed to update project');
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const handleToggleHidden = async () => {
-    setBusy(true);
-    try {
-      await workspacesApi.setRepoHidden(repo.id, !isHidden);
-      nativeBridge.haptic('light');
-      await onUpdated(isHidden ? `Shown ${repo.displayName || repo.name}` : `Hidden ${repo.displayName || repo.name}`);
-    } catch (err) {
-      onError(err instanceof Error ? err.message : 'Failed to update project visibility');
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const handleRemove = async () => {
-    setBusy(true);
-    try {
-      await workspacesApi.removeRepo(repo.id);
-      setConfirmRemove(false);
-      nativeBridge.haptic('warning');
-      await onUpdated(`Removed ${repo.displayName || repo.name} from host`);
-    } catch (err) {
-      onError(err instanceof Error ? err.message : 'Failed to remove project');
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  return (
-    <div className={cn('transition-colors', isHidden && 'opacity-65')}>
-      <div className="flex items-center gap-2 px-4 py-3">
-        <button
-          type="button"
-          onClick={() => {
-            nativeBridge.haptic('light');
-            setExpanded((v) => !v);
-          }}
-          aria-expanded={expanded}
-          className="flex-1 min-w-0 flex items-center gap-2.5 text-left cursor-pointer"
-        >
-          {expanded ? (
-            <ChevronDown className="w-3.5 h-3.5 text-muted-foreground shrink-0" />
-          ) : (
-            <ChevronRight className="w-3.5 h-3.5 text-muted-foreground shrink-0" />
-          )}
-          <span
-            className="w-7 h-7 rounded-[8px] border border-border bg-surface flex items-center justify-center shrink-0"
-            style={
-              badgeColor
-                ? { borderColor: `${badgeColor}55`, backgroundColor: `${badgeColor}18`, color: badgeColor }
-                : undefined
-            }
-          >
-            {repo.kind === 'folder' ? (
-              <Folder className="w-3.5 h-3.5" />
-            ) : (
-              <FolderGit2 className="w-3.5 h-3.5" />
-            )}
-          </span>
-          <div className="min-w-0 flex-1">
-            <div className="flex items-center gap-1.5">
-              <span className="text-xs font-semibold text-foreground truncate">
-                {repo.displayName || repo.name}
-              </span>
-              {isHidden && <Badge variant="neutral">Hidden</Badge>}
-              {repo.kind === 'folder' && <Badge variant="outline">Folder</Badge>}
-            </div>
-            <div className="text-[11px] font-mono text-muted-foreground truncate">{repo.path}</div>
-          </div>
-          <div className="hidden sm:flex items-center gap-1.5 shrink-0">
-            {baseRef && (
-              <Badge variant="outline" className="font-mono text-[10px]">
-                <GitBranch className="w-2.5 h-2.5" />
-                {baseRef}
-              </Badge>
-            )}
-            <Badge variant="neutral" className="orca-tabular text-[10px]">
-              {worktreeCount} wt
-            </Badge>
-          </div>
-        </button>
-
-        <IconButton
-          label={isHidden ? 'Show project in sidebar' : 'Hide project from sidebar'}
-          size="xs"
-          disabled={busy}
-          onClick={() => void handleToggleHidden()}
-        >
-          {isHidden ? <Eye className="w-3.5 h-3.5" /> : <EyeOff className="w-3.5 h-3.5" />}
-        </IconButton>
-      </div>
-
-      {expanded && (
-        <div className="px-4 pb-4 pt-2 bg-sidebar/30 border-t border-border/60 space-y-3.5">
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-            <div className="space-y-1">
-              <label className="text-[11px] font-medium text-muted-foreground">Display Name</label>
-              <input
-                type="text"
-                value={displayName}
-                onChange={(e) => setDisplayName(e.target.value)}
-                className="w-full h-8 px-2.5 rounded-[8px] bg-card border border-border text-xs text-foreground focus:outline-none focus:ring-2 focus:ring-ring/40"
-              />
-            </div>
-
-            <div className="space-y-1">
-              <label className="text-[11px] font-medium text-muted-foreground">Project Group</label>
-              <select
-                value={groupId}
-                onChange={(e) => setGroupId(e.target.value)}
-                className="w-full h-8 px-2.5 rounded-[8px] bg-card border border-border text-xs text-foreground focus:outline-none focus:ring-2 focus:ring-ring/40"
-              >
-                <option value="">Ungrouped</option>
-                {groups.map((g) => (
-                  <option key={g.id} value={g.id}>
-                    {g.name}
-                  </option>
-                ))}
-              </select>
-            </div>
-
-            {repo.kind !== 'folder' && (
-              <>
-                <div className="space-y-1">
-                  <label className="text-[11px] font-medium text-muted-foreground">
-                    Default Base Branch
-                  </label>
-                  <input
-                    type="text"
-                    value={baseRef}
-                    onChange={(e) => setBaseRef(e.target.value)}
-                    placeholder="main"
-                    className="w-full h-8 px-2.5 rounded-[8px] bg-card border border-border text-xs font-mono text-foreground focus:outline-none focus:ring-2 focus:ring-ring/40"
-                  />
-                </div>
-
-                <div className="space-y-1">
-                  <label className="text-[11px] font-medium text-muted-foreground">
-                    Worktree Base Path (optional)
-                  </label>
-                  <input
-                    type="text"
-                    value={worktreeBasePath}
-                    onChange={(e) => setWorktreeBasePath(e.target.value)}
-                    placeholder="Host default worktree directory"
-                    className="w-full h-8 px-2.5 rounded-[8px] bg-card border border-border text-xs font-mono text-foreground focus:outline-none focus:ring-2 focus:ring-ring/40"
-                  />
-                </div>
-              </>
-            )}
-          </div>
-
-          {/* Color Swatches */}
-          <div className="space-y-1.5">
-            <div className="text-[11px] font-medium text-muted-foreground">Badge Color</div>
-            <div className="flex flex-wrap items-center gap-1.5">
-              <button
-                type="button"
-                onClick={() => setBadgeColor('')}
-                className={cn(
-                  'h-6 px-2 rounded-md text-[10.5px] border cursor-pointer',
-                  !badgeColor
-                    ? 'bg-card border-foreground text-foreground font-medium'
-                    : 'bg-surface border-border text-muted-foreground'
-                )}
-              >
-                Auto
-              </button>
-              {BADGE_COLORS.map((hex) => (
-                <button
-                  key={hex}
-                  type="button"
-                  aria-label={`Color ${hex}`}
-                  onClick={() => setBadgeColor(hex)}
-                  className={cn(
-                    'w-6 h-6 rounded-full flex items-center justify-center cursor-pointer border-2 transition-transform',
-                    badgeColor === hex ? 'border-foreground scale-110' : 'border-transparent'
-                  )}
-                  style={{ backgroundColor: hex }}
-                >
-                  {badgeColor === hex && <Check className="w-3 h-3 text-white" />}
-                </button>
-              ))}
-            </div>
-          </div>
-
-          {/* Per-Project Agent & Sync Policies */}
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 pt-1">
-            <div className="space-y-1">
-              <label className="text-[11px] font-medium text-muted-foreground">
-                Agent Workspace Trust
-              </label>
-              <select
-                value={agentTrust}
-                onChange={(e) => setAgentTrust(e.target.value)}
-                className="w-full h-8 px-2.5 rounded-[8px] bg-card border border-border text-xs text-foreground"
-              >
-                <option value="pre-trust">Pre-trust worktrees</option>
-                <option value="agent-asks">Agent asks on first run</option>
-              </select>
-            </div>
-            <div className="space-y-1">
-              <label className="text-[11px] font-medium text-muted-foreground">
-                Setup Hook Startup
-              </label>
-              <select
-                value={setupPolicy}
-                onChange={(e) => setSetupPolicy(e.target.value)}
-                className="w-full h-8 px-2.5 rounded-[8px] bg-card border border-border text-xs text-foreground"
-              >
-                <option value="wait-for-setup">Wait for setup</option>
-                <option value="start-immediately">Start agent immediately</option>
-              </select>
-            </div>
-            <div className="space-y-1">
-              <label className="text-[11px] font-medium text-muted-foreground">Fork Sync</label>
-              <select
-                value={forkSyncMode}
-                onChange={(e) => setForkSyncMode(e.target.value)}
-                className="w-full h-8 px-2.5 rounded-[8px] bg-card border border-border text-xs text-foreground"
-              >
-                <option value="ask">Ask before syncing</option>
-                <option value="safe-auto">Safe auto-sync</option>
-                <option value="off">Off</option>
-              </select>
-            </div>
-          </div>
-
-          <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-border/70">
-            <Button
-              size="xs"
-              variant="danger"
-              icon={<Trash2 className="w-3 h-3" />}
-              disabled={busy}
-              onClick={() => setConfirmRemove(true)}
-            >
-              Remove From Orca
-            </Button>
-            <Button
-              size="xs"
-              variant="primary"
-              loading={busy}
-              icon={<Check className="w-3 h-3" />}
-              onClick={() => void handleSave()}
-            >
-              Save Project Changes
-            </Button>
-          </div>
-        </div>
-      )}
-
-      <Modal
-        open={confirmRemove}
-        onClose={() => setConfirmRemove(false)}
-        title="Remove Project From Orca?"
-        maxWidthClass="max-w-sm"
-        footer={
-          <>
-            <Button size="sm" variant="ghost" onClick={() => setConfirmRemove(false)}>
-              Cancel
-            </Button>
-            <Button size="sm" variant="danger" loading={busy} onClick={() => void handleRemove()}>
-              Remove Project
-            </Button>
-          </>
-        }
-      >
-        <p className="text-xs text-muted-foreground leading-relaxed">
-          Removes <strong className="text-foreground">{repo.displayName || repo.name}</strong> from
-          your remote Orca host workspace list. Files on disk at{' '}
-          <code className="font-mono text-foreground">{repo.path}</code> are not deleted.
-        </p>
-      </Modal>
-    </div>
-  );
-}
+import { ProjectDetailEditor } from './ProjectDetailEditor';
 
 export function ProjectsSection({ ctrl }: { ctrl: HostSettingsController }) {
   const repos = useWorkspaceStore((s) => s.repos);
   const worktrees = useWorkspaceStore((s) => s.worktrees);
   const projectGroups = useWorkspaceStore((s) => s.projectGroups);
+  const activeRepoId = useWorkspaceStore((s) => s.activeRepoId);
   const refreshWorkspaces = useWorkspaceStore((s) => s.refresh);
   const loadingWorkspaces = useWorkspaceStore((s) => s.loading);
 
+  const [selectedRepoId, setSelectedRepoId] = useState<string | null>(null);
   const [query, setQuery] = useState('');
   const [showHidden, setShowHidden] = useState(true);
   const [actionError, setActionError] = useState<string | null>(null);
@@ -433,6 +74,11 @@ export function ProjectsSection({ ctrl }: { ctrl: HostSettingsController }) {
       return `${r.displayName ?? ''} ${r.name} ${r.path}`.toLowerCase().includes(q);
     });
   }, [repos, query, showHidden]);
+
+  const selectedRepo = useMemo(
+    () => (selectedRepoId ? repos.find((r) => r.id === selectedRepoId) ?? null : null),
+    [repos, selectedRepoId]
+  );
 
   const notifyUpdated = async (msg: string) => {
     setActionError(null);
@@ -500,15 +146,46 @@ export function ProjectsSection({ ctrl }: { ctrl: HostSettingsController }) {
     }
   };
 
+  // Dedicated Single-Project Settings Studio view
+  if (selectedRepo) {
+    return (
+      <div className="space-y-4">
+        <SectionHeader
+          title={`Project · ${selectedRepo.displayName || selectedRepo.name}`}
+          description="Configure every Orca & ai-setup setting for this project — identity, git, worktrees, hooks, trust, cleanup, and skills."
+          scope="host"
+          hostLabel={ctrl.hostLabel}
+        />
+        <ProjectDetailEditor
+          repo={selectedRepo}
+          allRepos={repos}
+          groups={projectGroups}
+          onSelectRepo={setSelectedRepoId}
+          onBack={() => setSelectedRepoId(null)}
+          onUpdated={notifyUpdated}
+        />
+      </div>
+    );
+  }
+
   return (
     <div className="space-y-5">
       <SectionHeader
         title="Projects & Groups"
-        description="Add or clone repositories on your remote host, organize project groups, and configure per-project colors, branches, and trust policies."
+        description="Select any project to configure all its Orca & ai-setup settings (branches, symlinks, sparse presets, hooks, trust, cleanup & skills)."
         scope="host"
         hostLabel={ctrl.hostLabel}
         actions={
           <>
+            {activeRepoId && repos.some((r) => r.id === activeRepoId) && (
+              <Button
+                size="xs"
+                variant="secondary"
+                onClick={() => setSelectedRepoId(activeRepoId)}
+              >
+                Edit Active Project
+              </Button>
+            )}
             <Button
               size="xs"
               variant="secondary"
@@ -549,7 +226,7 @@ export function ProjectsSection({ ctrl }: { ctrl: HostSettingsController }) {
       {projectGroups.length > 0 && (
         <SettingCard
           title={`Project Groups (${projectGroups.length})`}
-          description="Assign projects to groups inside any project row below."
+          description="Assign projects to groups inside any project's General settings."
         >
           <div className="flex flex-wrap items-center gap-2 p-3.5">
             {projectGroups.map((g) => (
@@ -575,7 +252,7 @@ export function ProjectsSection({ ctrl }: { ctrl: HostSettingsController }) {
       {/* Projects List */}
       <SettingCard
         title={`Remote Projects (${filteredRepos.length}/${repos.length})`}
-        description="Click any project to edit its display name, badge color, group, base branch, or policies."
+        description="Tap any project to open its full 5-tab Project Settings Studio."
         actions={
           <div className="flex items-center gap-1.5">
             <button
@@ -632,16 +309,70 @@ export function ProjectsSection({ ctrl }: { ctrl: HostSettingsController }) {
             }
           />
         ) : (
-          filteredRepos.map((repo) => (
-            <ProjectEditorCard
-              key={repo.id}
-              repo={repo}
-              groups={projectGroups}
-              worktreeCount={worktreeCountByRepo.get(repo.id) ?? 0}
-              onUpdated={notifyUpdated}
-              onError={setActionError}
-            />
-          ))
+          filteredRepos.map((repo) => {
+            const raw = repo as unknown as Record<string, unknown>;
+            const isHidden = Boolean(raw.hiddenAt);
+            const baseRef = String(raw.worktreeBaseRef ?? repo.defaultBranch ?? '');
+            const wtCount = worktreeCountByRepo.get(repo.id) ?? 0;
+            return (
+              <button
+                key={repo.id}
+                type="button"
+                onClick={() => {
+                  nativeBridge.haptic('light');
+                  setSelectedRepoId(repo.id);
+                }}
+                className={cn(
+                  'w-full flex items-center gap-3 px-4 py-3 text-left hover-surface cursor-pointer transition-colors',
+                  isHidden && 'opacity-65'
+                )}
+              >
+                <span
+                  className="w-8 h-8 rounded-[9px] border border-border bg-surface flex items-center justify-center shrink-0"
+                  style={
+                    repo.badgeColor
+                      ? {
+                          borderColor: `${repo.badgeColor}55`,
+                          backgroundColor: `${repo.badgeColor}18`,
+                          color: repo.badgeColor,
+                        }
+                      : undefined
+                  }
+                >
+                  {repo.kind === 'folder' ? (
+                    <Folder className="w-4 h-4" />
+                  ) : (
+                    <FolderGit2 className="w-4 h-4" />
+                  )}
+                </span>
+                <div className="min-w-0 flex-1">
+                  <div className="flex items-center gap-1.5">
+                    <span className="text-xs font-semibold text-foreground truncate">
+                      {repo.displayName || repo.name}
+                    </span>
+                    {repo.id === activeRepoId && <Badge variant="ai">Active</Badge>}
+                    {isHidden && <Badge variant="neutral">Hidden</Badge>}
+                    {repo.kind === 'folder' && <Badge variant="outline">Folder</Badge>}
+                  </div>
+                  <div className="text-[11px] font-mono text-muted-foreground truncate">
+                    {repo.path}
+                  </div>
+                </div>
+                <div className="hidden sm:flex items-center gap-1.5 shrink-0">
+                  {baseRef && (
+                    <Badge variant="outline" className="font-mono text-[10px]">
+                      <GitBranch className="w-2.5 h-2.5" />
+                      {baseRef}
+                    </Badge>
+                  )}
+                  <Badge variant="neutral" className="orca-tabular text-[10px]">
+                    {wtCount} wt
+                  </Badge>
+                </div>
+                <ChevronRight className="w-4 h-4 text-muted-foreground shrink-0" />
+              </button>
+            );
+          })
         )}
       </SettingCard>
 

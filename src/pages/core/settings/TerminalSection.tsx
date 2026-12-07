@@ -2,14 +2,24 @@ import React, { useCallback, useEffect, useState } from 'react';
 import {
   Bot,
   Check,
+  Moon,
   Pencil,
   Plus,
+  RotateCcw,
+  Sun,
   Terminal,
   Trash2,
 } from 'lucide-react';
-import { useWorkspaceStore } from '@/state';
+import { useUiStore, useWorkspaceStore } from '@/state';
 import { settingsApi, type HostTerminalQuickCommand } from '@/rpc';
 import { nativeBridge } from '@/native/bridge';
+import {
+  TERMINAL_FONT_PRESETS,
+  TERMINAL_THEME_PRESETS,
+  resolveTerminalFontFamily,
+  resolveTerminalTheme,
+  type TerminalFontPresetId,
+} from '@/workbench/terminalThemes';
 import {
   Badge,
   Button,
@@ -18,6 +28,7 @@ import {
   IconButton,
   Modal,
   SegmentedControl,
+  cn,
 } from '@/components/ui';
 import {
   SectionHeader,
@@ -27,40 +38,17 @@ import {
   type HostSettingsController,
 } from './types';
 
-const COMMON_DARK_THEMES = [
-  'Ghostty Default Style Dark',
-  'TokyoNight',
-  'Catppuccin Mocha',
-  'Dracula',
-  'One Dark',
-  'Nord',
-  'GruvboxDark',
-  'Solarized Dark Higher Contrast',
-];
-
-const COMMON_LIGHT_THEMES = [
-  'Builtin Tango Light',
-  'Catppuccin Latte',
-  'GitHub Light',
-  'Solarized Light',
-  'GruvboxLight',
-];
-
 export function TerminalSection({ ctrl }: { ctrl: HostSettingsController }) {
   const { hostSettings, saving, hostLabel, updateHostSettings } = ctrl;
   const repos = useWorkspaceStore((s) => s.repos);
+  const appTheme = useUiStore((s) => s.theme);
+  const terminalSettings = useUiStore((s) => s.terminalSettings);
+  const updateTerminalSettings = useUiStore((s) => s.updateTerminalSettings);
+  const resetTerminalSettings = useUiStore((s) => s.resetTerminalSettings);
 
-  const remoteDarkTheme =
-    typeof hostSettings.terminalThemeDark === 'string'
-      ? hostSettings.terminalThemeDark
-      : 'Ghostty Default Style Dark';
-  const remoteLightTheme =
-    typeof hostSettings.terminalThemeLight === 'string'
-      ? hostSettings.terminalThemeLight
-      : 'Builtin Tango Light';
-
-  const [darkDraft, setDarkDraft] = useState(remoteDarkTheme);
-  const [lightDraft, setLightDraft] = useState(remoteLightTheme);
+  const [paletteMode, setPaletteMode] = useState<'dark' | 'light'>(
+    appTheme === 'light' ? 'light' : 'dark'
+  );
 
   // Quick Commands state
   const [commands, setCommands] = useState<HostTerminalQuickCommand[]>([]);
@@ -80,14 +68,6 @@ export function TerminalSection({ ctrl }: { ctrl: HostSettingsController }) {
   const [editRepoId, setEditRepoId] = useState('');
   const [editBusy, setEditBusy] = useState(false);
 
-  useEffect(() => {
-    setDarkDraft(remoteDarkTheme);
-  }, [remoteDarkTheme]);
-
-  useEffect(() => {
-    setLightDraft(remoteLightTheme);
-  }, [remoteLightTheme]);
-
   const loadQuickCommands = useCallback(async () => {
     setCmdsLoading(true);
     setCmdsError(null);
@@ -104,6 +84,23 @@ export function TerminalSection({ ctrl }: { ctrl: HostSettingsController }) {
   useEffect(() => {
     void loadQuickCommands();
   }, [loadQuickCommands]);
+
+  const selectThemePreset = (mode: 'dark' | 'light', id: string) => {
+    nativeBridge.haptic('light');
+    if (mode === 'dark') {
+      updateTerminalSettings({ darkTheme: id });
+      void updateHostSettings({ terminalThemeDark: id }, `Dark terminal theme (${id})`);
+    } else {
+      updateTerminalSettings({ lightTheme: id });
+      void updateHostSettings({ terminalThemeLight: id }, `Light terminal theme (${id})`);
+    }
+  };
+
+  const previewTheme = resolveTerminalTheme(paletteMode === 'dark', terminalSettings);
+  const previewFont = resolveTerminalFontFamily(terminalSettings);
+  const visiblePresets = TERMINAL_THEME_PRESETS.filter((p) => p.mode === paletteMode);
+  const activePresetId =
+    paletteMode === 'dark' ? terminalSettings.darkTheme : terminalSettings.lightTheme;
 
   const openNewModal = () => {
     setEditId(`qc-${Date.now().toString(36)}`);
@@ -173,106 +170,351 @@ export function TerminalSection({ ctrl }: { ctrl: HostSettingsController }) {
   return (
     <div className="space-y-5">
       <SectionHeader
-        title="Terminals & Quick Commands"
-        description="Configure remote host terminal themes, daemon options, and reusable shell or agent quick commands."
+        title="Terminals, Colors, Fonts & Quick Commands"
+        description="Live-tune terminal colors, ANSI contrast, monospace font, Nerd Font symbols, cursor, scrollback, and host quick commands."
         scope="host"
         hostLabel={hostLabel}
+        actions={
+          <Button
+            size="xs"
+            variant="ghost"
+            icon={<RotateCcw className="w-3 h-3" />}
+            onClick={() => {
+              nativeBridge.haptic('light');
+              resetTerminalSettings();
+            }}
+          >
+            Reset Defaults
+          </Button>
+        }
       />
 
-      {/* Host Terminal Themes & Engine */}
+      {/* Live Terminal Preview + Color Themes */}
       <SettingCard
-        title="Host Terminal Appearance & Engine"
-        description="Saved on your remote Orca host."
+        title="Color Theme & Live Preview"
+        description="Changes apply immediately to every open terminal tab and sync theme names to your remote host."
+        actions={
+          <SegmentedControl
+            size="sm"
+            value={paletteMode}
+            onChange={setPaletteMode}
+            options={[
+              { value: 'dark', label: 'Dark Themes', icon: <Moon className="w-3 h-3" /> },
+              { value: 'light', label: 'Light Themes', icon: <Sun className="w-3 h-3" /> },
+            ]}
+          />
+        }
+      >
+        {/* Live Preview Box */}
+        <div className="p-4 space-y-3">
+          <div
+            className="rounded-[12px] border border-border/80 p-3.5 overflow-x-auto"
+            style={{
+              backgroundColor: previewTheme.background,
+              color: previewTheme.foreground,
+              fontFamily: previewFont,
+              fontSize: `${terminalSettings.fontSize}px`,
+              lineHeight: terminalSettings.lineHeight,
+              letterSpacing: `${terminalSettings.letterSpacing}px`,
+            }}
+          >
+            <div>
+              <span style={{ color: previewTheme.cyan }}>~/dev/orca-ipad</span>{' '}
+              <span style={{ color: previewTheme.magenta }}>{'\uE0A0'} main</span>{' '}
+              <span style={{ color: previewTheme.green }}>✓</span>{' '}
+              <span style={{ color: previewTheme.brightBlack }}>24ms</span>
+            </div>
+            <div>
+              <span style={{ color: previewTheme.blue, fontWeight: 600 }}>❯</span>{' '}
+              <span>pnpm test</span>{' '}
+              <span style={{ color: previewTheme.yellow }}>--reporter=dot</span>
+            </div>
+            <div>
+              <span style={{ color: previewTheme.green, fontWeight: 600 }}>PASS</span>{' '}
+              <span>tests/e2e-orcad.test.ts</span>{' '}
+              <span style={{ color: previewTheme.brightBlack }}>(22/22 passed)</span>
+            </div>
+            <div>
+              <span style={{ color: previewTheme.red }}>- old_hardcoded_palette</span>{' '}
+              <span style={{ color: previewTheme.green }}>+ live_theme_and_contrast</span>
+              <span
+                className="inline-block align-middle ml-1"
+                style={{
+                  backgroundColor:
+                    terminalSettings.cursorStyle === 'underline'
+                      ? 'transparent'
+                      : previewTheme.cursor,
+                  borderBottom:
+                    terminalSettings.cursorStyle === 'underline'
+                      ? `2px solid ${previewTheme.cursor}`
+                      : undefined,
+                  width: terminalSettings.cursorStyle === 'bar' ? '2px' : '0.6em',
+                  height: '1.1em',
+                }}
+              />
+            </div>
+          </div>
+
+          {/* Swatch Grid */}
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2">
+            {visiblePresets.map((preset) => {
+              const active = preset.id.toLowerCase() === activePresetId.toLowerCase();
+              const swatches = [
+                preset.theme.red,
+                preset.theme.green,
+                preset.theme.yellow,
+                preset.theme.blue,
+                preset.theme.magenta,
+                preset.theme.cyan,
+              ];
+              return (
+                <button
+                  key={preset.id}
+                  type="button"
+                  onClick={() => selectThemePreset(paletteMode, preset.id)}
+                  className={cn(
+                    'rounded-[11px] p-2.5 text-left border transition-all cursor-pointer space-y-2',
+                    active
+                      ? 'border-foreground/50 bg-card [box-shadow:var(--shadow-card)]'
+                      : 'border-border bg-surface/50 hover-surface'
+                  )}
+                >
+                  <div
+                    className="h-9 rounded-[7px] px-2.5 flex items-center justify-between border border-black/10 dark:border-white/10"
+                    style={{
+                      backgroundColor: preset.theme.background,
+                      color: preset.theme.foreground,
+                    }}
+                  >
+                    <span className="font-mono text-[11px] font-medium">Aa</span>
+                    <div className="flex items-center gap-1">
+                      {swatches.map((hex, i) => (
+                        <span
+                          key={i}
+                          className="w-2 h-2 rounded-full"
+                          style={{ backgroundColor: hex }}
+                        />
+                      ))}
+                    </div>
+                  </div>
+                  <div className="flex items-center justify-between gap-1">
+                    <span className="text-[11.5px] font-medium text-foreground truncate">
+                      {preset.name}
+                    </span>
+                    {active && <Check className="w-3.5 h-3.5 text-success shrink-0" />}
+                  </div>
+                </button>
+              );
+            })}
+          </div>
+        </div>
+
+        <SettingRow
+          title="Use Separate Light Terminal Theme"
+          description="Automatically switch to your Light theme when Orca is in Paper Light mode."
+          control={
+            <ToggleSwitch
+              checked={terminalSettings.useSeparateLightTheme}
+              disabled={saving}
+              onChange={(next) => {
+                updateTerminalSettings({ useSeparateLightTheme: next });
+                void updateHostSettings(
+                  { terminalUseSeparateLightTheme: next },
+                  'Separate light terminal theme'
+                );
+              }}
+              label="Use separate light terminal theme"
+            />
+          }
+        />
+      </SettingCard>
+
+      {/* Typography, Contrast & Cursor */}
+      <SettingCard
+        title="Fonts, Contrast & Rendering"
+        description="Orca automatically appends bundled OrcaNerdSymbols right after your chosen font so Powerline/Starship/Claude icons never show missing boxes."
       >
         <SettingRow
-          title="Dark Terminal Theme"
+          title="Terminal Font Family"
           control={
-            <div className="flex items-center gap-1.5">
+            <select
+              aria-label="Terminal Font Family"
+              value={terminalSettings.fontPreset}
+              onChange={(e) =>
+                updateTerminalSettings({ fontPreset: e.target.value as TerminalFontPresetId })
+              }
+              className="h-8 px-2.5 rounded-[8px] bg-surface border border-border text-xs text-foreground"
+            >
+              {TERMINAL_FONT_PRESETS.map((f) => (
+                <option key={f.id} value={f.id}>
+                  {f.label}
+                </option>
+              ))}
+            </select>
+          }
+        >
+          {terminalSettings.fontPreset === 'custom' && (
+            <input
+              type="text"
+              value={terminalSettings.customFontFamily}
+              onChange={(e) => updateTerminalSettings({ customFontFamily: e.target.value })}
+              placeholder='"MesloLGS NF", "Berkeley Mono"'
+              className="w-full max-w-md h-8 px-2.5 rounded-[8px] bg-surface border border-border text-xs font-mono text-foreground"
+            />
+          )}
+        </SettingRow>
+
+        <SettingRow
+          title="Font Size"
+          description="Applies immediately to all open terminals."
+          control={
+            <div className="flex items-center gap-2.5">
               <input
-                list="orca-dark-terminal-themes"
-                value={darkDraft}
-                onChange={(e) => setDarkDraft(e.target.value)}
-                className="h-8 w-52 px-2.5 rounded-[8px] bg-surface border border-border text-xs text-foreground"
+                type="range"
+                min={10}
+                max={22}
+                step={1}
+                aria-label="Terminal font size"
+                value={terminalSettings.fontSize}
+                onChange={(e) => updateTerminalSettings({ fontSize: Number(e.target.value) })}
+                className="w-28 accent-foreground"
               />
-              <datalist id="orca-dark-terminal-themes">
-                {COMMON_DARK_THEMES.map((t) => (
-                  <option key={t} value={t} />
-                ))}
-              </datalist>
-              <Button
-                size="xs"
-                variant="secondary"
-                disabled={saving || darkDraft.trim() === remoteDarkTheme}
-                icon={<Check className="w-3 h-3" />}
-                onClick={() =>
-                  void updateHostSettings(
-                    { terminalThemeDark: darkDraft.trim() },
-                    'Dark terminal theme'
-                  )
-                }
-              >
-                Save
-              </Button>
+              <span className="font-mono text-xs text-foreground w-10 text-right orca-tabular">
+                {terminalSettings.fontSize}px
+              </span>
             </div>
           }
         />
 
         <SettingRow
-          title="Use Separate Light Terminal Theme"
+          title="Line Height"
           control={
-            <ToggleSwitch
-              checked={hostSettings.terminalUseSeparateLightTheme !== false}
-              disabled={saving}
-              onChange={(next) =>
-                void updateHostSettings(
-                  { terminalUseSeparateLightTheme: next },
-                  'Separate light terminal theme'
-                )
-              }
-              label="Use separate light terminal theme"
+            <div className="flex items-center gap-2.5">
+              <input
+                type="range"
+                min={1.0}
+                max={1.6}
+                step={0.05}
+                aria-label="Terminal line height"
+                value={terminalSettings.lineHeight}
+                onChange={(e) => updateTerminalSettings({ lineHeight: Number(e.target.value) })}
+                className="w-28 accent-foreground"
+              />
+              <span className="font-mono text-xs text-foreground w-10 text-right orca-tabular">
+                {terminalSettings.lineHeight.toFixed(2)}
+              </span>
+            </div>
+          }
+        />
+
+        <SettingRow
+          title="Letter Spacing"
+          control={
+            <div className="flex items-center gap-2.5">
+              <input
+                type="range"
+                min={-1}
+                max={3}
+                step={0.5}
+                aria-label="Terminal letter spacing"
+                value={terminalSettings.letterSpacing}
+                onChange={(e) => updateTerminalSettings({ letterSpacing: Number(e.target.value) })}
+                className="w-28 accent-foreground"
+              />
+              <span className="font-mono text-xs text-foreground w-10 text-right orca-tabular">
+                {terminalSettings.letterSpacing}px
+              </span>
+            </div>
+          }
+        />
+
+        <SettingRow
+          title="Minimum Contrast Enforcement"
+          description="Automatically lifts hard-to-read ANSI foreground/background color pairs (4.5:1 recommended for crisp CLI readability)."
+          control={
+            <SegmentedControl
+              size="sm"
+              value={String(terminalSettings.minimumContrastRatio)}
+              onChange={(v) => updateTerminalSettings({ minimumContrastRatio: Number(v) })}
+              options={[
+                { value: '1', label: 'Off' },
+                { value: '3', label: '3:1' },
+                { value: '4.5', label: '4.5:1 AA' },
+                { value: '7', label: '7:1 AAA' },
+              ]}
             />
           }
         />
 
-        {hostSettings.terminalUseSeparateLightTheme !== false && (
-          <SettingRow
-            title="Light Terminal Theme"
-            control={
-              <div className="flex items-center gap-1.5">
-                <input
-                  list="orca-light-terminal-themes"
-                  value={lightDraft}
-                  onChange={(e) => setLightDraft(e.target.value)}
-                  className="h-8 w-52 px-2.5 rounded-[8px] bg-surface border border-border text-xs text-foreground"
-                />
-                <datalist id="orca-light-terminal-themes">
-                  {COMMON_LIGHT_THEMES.map((t) => (
-                    <option key={t} value={t} />
-                  ))}
-                </datalist>
-                <Button
-                  size="xs"
-                  variant="secondary"
-                  disabled={saving || lightDraft.trim() === remoteLightTheme}
-                  icon={<Check className="w-3 h-3" />}
-                  onClick={() =>
-                    void updateHostSettings(
-                      { terminalThemeLight: lightDraft.trim() },
-                      'Light terminal theme'
-                    )
-                  }
-                >
-                  Save
-                </Button>
-              </div>
-            }
-          />
-        )}
+        <SettingRow
+          title="Draw Bold Text in Bright Colors"
+          control={
+            <ToggleSwitch
+              checked={terminalSettings.drawBoldTextInBrightColors}
+              onChange={(drawBoldTextInBrightColors) =>
+                updateTerminalSettings({ drawBoldTextInBrightColors })
+              }
+              label="Draw bold text in bright colors"
+            />
+          }
+        />
 
         <SettingRow
-          title="Experimental Rust Terminal Host"
+          title="Cursor Style & Blink"
+          control={
+            <div className="flex items-center gap-2.5">
+              <SegmentedControl
+                size="sm"
+                value={terminalSettings.cursorStyle}
+                onChange={(cursorStyle) => updateTerminalSettings({ cursorStyle })}
+                options={[
+                  { value: 'block', label: 'Block' },
+                  { value: 'bar', label: 'Bar' },
+                  { value: 'underline', label: 'Line' },
+                ]}
+              />
+              <ToggleSwitch
+                checked={terminalSettings.cursorBlink}
+                onChange={(cursorBlink) => updateTerminalSettings({ cursorBlink })}
+                label="Cursor blink"
+              />
+            </div>
+          }
+        />
+
+        <SettingRow
+          title="Scrollback Buffer"
+          control={
+            <SegmentedControl
+              size="sm"
+              value={String(terminalSettings.scrollback)}
+              onChange={(v) => updateTerminalSettings({ scrollback: Number(v) })}
+              options={[
+                { value: '1000', label: '1k' },
+                { value: '5000', label: '5k' },
+                { value: '10000', label: '10k' },
+                { value: '25000', label: '25k' },
+              ]}
+            />
+          }
+        />
+
+        <SettingRow
+          title="GPU WebGL Renderer"
+          description="Off (default) uses crisp WebKit DOM/Canvas rendering for sharper macOS/iPadOS fonts and Nerd symbols. Turn on only if streaming huge logs."
+          control={
+            <ToggleSwitch
+              checked={terminalSettings.webglRenderer}
+              onChange={(webglRenderer) => updateTerminalSettings({ webglRenderer })}
+              label="GPU WebGL Renderer"
+            />
+          }
+        />
+
+        <SettingRow
+          title="Experimental Rust Terminal Host (Remote)"
           description="Use the high-throughput Rust PTY host on the remote machine for new terminals."
-          badge={<Badge variant="outline">Experimental</Badge>}
+          badge={<Badge variant="outline">Host</Badge>}
           control={
             <ToggleSwitch
               checked={hostSettings.experimentalRustTerminalHost === true}
@@ -292,7 +534,7 @@ export function TerminalSection({ ctrl }: { ctrl: HostSettingsController }) {
       {/* Terminal Quick Commands */}
       <SettingCard
         title={`Terminal Quick Commands (${commands.length})`}
-        description="One-tap shell snippets and agent prompts available inside every remote terminal."
+        description="One-tap shell snippets and agent prompts saved on your remote host."
         actions={
           <Button
             size="xs"
