@@ -33,6 +33,10 @@ import {
   cn
 } from '@/components/ui'
 import { formatAgentName } from './types'
+import {
+  normalizeProviderLimits,
+  type RateLimitWindow
+} from '@/pages/fork/usage/types'
 
 /** Matches AGENT_SESSION_THREAD_GOAL_OBJECTIVE_MAX_LENGTH in the host wire contract. */
 const THREAD_GOAL_OBJECTIVE_MAX_LENGTH = 4000
@@ -61,6 +65,19 @@ export function ContextUsageModal({
   }, [open])
   const used = typeof usage?.usedTokens === 'number' ? usage.usedTokens : null
   const windowTokens = typeof usage?.windowTokens === 'number' ? usage.windowTokens : null
+  const remainingTokens =
+    used !== null && windowTokens !== null && windowTokens > 0
+      ? Math.max(0, windowTokens - used)
+      : null
+  const usageRaw = usage as Record<string, unknown> | null
+  const inputTokens = typeof usageRaw?.inputTokens === 'number' ? usageRaw.inputTokens : null
+  const outputTokens = typeof usageRaw?.outputTokens === 'number' ? usageRaw.outputTokens : null
+  const cachedTokens =
+    typeof usageRaw?.cachedTokens === 'number'
+      ? usageRaw.cachedTokens
+      : typeof usageRaw?.cacheReadTokens === 'number'
+        ? usageRaw.cacheReadTokens
+        : null
   const autoCompactAt =
     typeof usage?.autoCompactAtTokens === 'number' && usage.autoCompactAtTokens > 0
       ? usage.autoCompactAtTokens
@@ -71,6 +88,7 @@ export function ContextUsageModal({
       : used !== null && windowTokens !== null && windowTokens > 0
         ? Math.min(100, Math.round((used / windowTokens) * 100))
         : 0
+  const remainingPct = Math.max(0, 100 - pct)
 
   return (
     <Modal
@@ -98,8 +116,10 @@ export function ContextUsageModal({
       <div className="space-y-4">
         <div className="rounded-[12px] border border-border bg-card p-3.5 space-y-2">
           <div className="flex items-center justify-between text-xs">
-            <span className="font-medium text-foreground">Utilization</span>
-            <span className="font-mono font-semibold text-foreground">{pct}%</span>
+            <span className="font-medium text-foreground">Context Window Utilization</span>
+            <span className="font-mono font-semibold text-foreground tabular-nums">
+              {pct}% used · {remainingPct}% left
+            </span>
           </div>
           <div className="h-2 rounded-full bg-surface overflow-hidden">
             <div
@@ -110,14 +130,39 @@ export function ContextUsageModal({
               style={{ width: `${pct}%` }}
             />
           </div>
-          <div className="flex items-center justify-between text-[11px] font-mono text-muted-foreground">
+          <div className="flex items-center justify-between text-[11px] font-mono text-muted-foreground tabular-nums">
             <span>{used !== null ? `${(used / 1000).toFixed(1)}k used` : 'N/A'}</span>
             <span>
+              {remainingTokens !== null
+                ? `${(remainingTokens / 1000).toFixed(1)}k free`
+                : ''}
               {windowTokens !== null && windowTokens > 0
-                ? `${(windowTokens / 1000).toFixed(0)}k window`
+                ? `${remainingTokens !== null ? ' / ' : ''}${(windowTokens / 1000).toFixed(0)}k window`
                 : ''}
             </span>
           </div>
+          {(inputTokens !== null || outputTokens !== null || cachedTokens !== null) && (
+            <div className="grid grid-cols-3 gap-1.5 pt-1.5 border-t border-border/60 text-[11px] font-mono tabular-nums">
+              {inputTokens !== null && (
+                <div className="rounded-[7px] bg-surface/70 px-2 py-1">
+                  <div className="text-[9.5px] uppercase text-muted-foreground">Input</div>
+                  <div className="text-foreground">{(inputTokens / 1000).toFixed(1)}k</div>
+                </div>
+              )}
+              {outputTokens !== null && (
+                <div className="rounded-[7px] bg-surface/70 px-2 py-1">
+                  <div className="text-[9.5px] uppercase text-muted-foreground">Output</div>
+                  <div className="text-foreground">{(outputTokens / 1000).toFixed(1)}k</div>
+                </div>
+              )}
+              {cachedTokens !== null && (
+                <div className="rounded-[7px] bg-surface/70 px-2 py-1">
+                  <div className="text-[9.5px] uppercase text-muted-foreground">Cached</div>
+                  <div className="text-foreground">{(cachedTokens / 1000).toFixed(1)}k</div>
+                </div>
+              )}
+            </div>
+          )}
           {autoCompactAt !== null ? (
             <div className="text-[11px] text-muted-foreground">
               Auto-compacts at {(autoCompactAt / 1000).toFixed(0)}k tokens
@@ -543,6 +588,45 @@ export function AccountUsageModal({
 
   const account = (data?.account ?? null) as Record<string, unknown> | null
   const rateLimits = (data?.rateLimits ?? null) as Record<string, unknown> | null
+  const [displayMode, setDisplayMode] = useState<'remaining' | 'used'>('remaining')
+  const normalizedLimits = rateLimits
+    ? normalizeProviderLimits(rateLimits, 'claude')
+    : null
+
+  const renderWindowBar = (label: string, win: RateLimitWindow) => {
+    const usedPct = Math.max(0, Math.min(100, Math.round(win.usedPercent)))
+    const shownPct = displayMode === 'remaining' ? Math.max(0, 100 - usedPct) : usedPct
+    const resetText = win.resetDescription
+      ? win.resetDescription
+      : win.resetsAt
+        ? new Date(win.resetsAt > 1e12 ? win.resetsAt : win.resetsAt * 1000).toLocaleTimeString([], {
+            hour: '2-digit',
+            minute: '2-digit'
+          })
+        : null
+    return (
+      <div key={label} className="space-y-1">
+        <div className="flex items-center justify-between text-[11.5px]">
+          <span className="text-muted-foreground">
+            {label}
+            {resetText ? ` · resets ${resetText}` : ''}
+          </span>
+          <span className="font-mono font-semibold text-foreground tabular-nums">
+            {shownPct}% {displayMode}
+          </span>
+        </div>
+        <div className="h-2 rounded-full bg-surface overflow-hidden">
+          <div
+            className={cn(
+              'h-full rounded-full transition-all',
+              usedPct >= 90 ? 'bg-destructive' : usedPct >= 70 ? 'bg-warning' : 'bg-ai-action'
+            )}
+            style={{ width: `${shownPct}%` }}
+          />
+        </div>
+      </div>
+    )
+  }
 
   return (
     <Modal open={open} onClose={onClose} title="Session Account Usage" maxWidthClass="max-w-md">
@@ -559,18 +643,54 @@ export function AccountUsageModal({
       ) : (
         <div className="space-y-3 text-xs">
           {account && (
-            <div className="rounded-[10px] border border-border bg-card p-3 flex items-center justify-between">
+            <div className="rounded-[10px] border border-border bg-card p-3 flex items-center justify-between gap-2">
               <span className="text-muted-foreground">Account</span>
-              <span className="font-medium text-foreground">
+              <span className="font-medium text-foreground truncate">
                 {String(account.displayName || account.email || account.kind || 'Active')}
               </span>
             </div>
           )}
-          {rateLimits && (
+          {normalizedLimits && (normalizedLimits.session || normalizedLimits.weekly) ? (
+            <div className="rounded-[10px] border border-border bg-card p-3.5 space-y-3">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
+                  Subscription Limits
+                </span>
+                <div className="inline-flex rounded-[7px] border border-border bg-surface p-0.5 text-[10px]">
+                  <button
+                    type="button"
+                    onClick={() => setDisplayMode('remaining')}
+                    className={cn(
+                      'px-2 py-0.5 rounded-[5px] cursor-pointer transition-colors',
+                      displayMode === 'remaining'
+                        ? 'bg-card text-foreground font-medium'
+                        : 'text-muted-foreground hover:text-foreground'
+                    )}
+                  >
+                    Remaining
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setDisplayMode('used')}
+                    className={cn(
+                      'px-2 py-0.5 rounded-[5px] cursor-pointer transition-colors',
+                      displayMode === 'used'
+                        ? 'bg-card text-foreground font-medium'
+                        : 'text-muted-foreground hover:text-foreground'
+                    )}
+                  >
+                    Used
+                  </button>
+                </div>
+              </div>
+              {normalizedLimits.session && renderWindowBar('5h limit', normalizedLimits.session)}
+              {normalizedLimits.weekly && renderWindowBar('Weekly limit', normalizedLimits.weekly)}
+            </div>
+          ) : rateLimits ? (
             <pre className="p-3 rounded-[10px] border border-border bg-surface text-[11px] font-mono overflow-x-auto max-h-60 orca-scroll">
               {JSON.stringify(rateLimits, null, 2)}
             </pre>
-          )}
+          ) : null}
         </div>
       )}
     </Modal>

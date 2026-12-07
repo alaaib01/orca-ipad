@@ -423,7 +423,7 @@ function normalizePrepaidBalance(raw: unknown): PrepaidAccountBalance | null {
   return { available: Boolean(raw.available), entries };
 }
 
-function normalizeProviderLimits(raw: unknown, fallbackProvider?: ProviderId): ProviderRateLimits | null {
+export function normalizeProviderLimits(raw: unknown, fallbackProvider?: ProviderId): ProviderRateLimits | null {
   if (!isRecord(raw)) return null;
   const provider = asStr(raw.provider) ?? fallbackProvider;
   if (!provider) return null;

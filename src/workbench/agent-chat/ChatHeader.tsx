@@ -145,7 +145,7 @@ export function ChatHeader({ session, tab }: ChatHeaderProps) {
         </div>
       )}
       {/* Top Controls Bar — Clean, Non-Cramped Agent Chat Header */}
-      <div className="flex items-center justify-between gap-2 px-3 sm:px-4 h-11 pointer-coarse:h-12 border-b border-border/60 bg-editor-surface/85 backdrop-blur-md shrink-0 select-none">
+      <div className="flex items-center justify-between gap-2 px-3 sm:px-4 h-10 pointer-coarse:h-12 border-b border-border/60 bg-editor-surface/90 backdrop-blur-md shrink-0 select-none">
         <div className="flex items-center gap-1.5 min-w-0 overflow-x-auto orca-scroll">
           {/* Unified Connected Provider + Live Model + Reasoning Effort Popover */}
           <AiProviderModelPicker
@@ -350,12 +350,12 @@ export function ChatHeader({ session, tab }: ChatHeaderProps) {
         </div>
       </div>
 
-      {/* Pinned Thread Goal Banner */}
+      {/* Pinned Thread Goal Banner — subtle neutral strip with crisp accent border */}
       {threadGoal && (
-        <div className="px-3.5 py-1.5 border-b border-border bg-ai-action/8 flex items-center justify-between gap-2 text-xs shrink-0">
+        <div className="px-3.5 py-1.5 border-b border-border/60 border-l-2 border-l-ai-action bg-surface/75 flex items-center justify-between gap-2 text-xs shrink-0">
           <div className="flex items-center gap-2 min-w-0">
             <Target className="w-3.5 h-3.5 text-ai-action shrink-0" />
-            <span className="font-medium text-foreground truncate">{threadGoal.objective}</span>
+            <span className="font-medium text-foreground/90 truncate">{threadGoal.objective}</span>
             {threadGoal.status === 'paused' && <Badge variant="warning">Paused</Badge>}
           </div>
           <Button

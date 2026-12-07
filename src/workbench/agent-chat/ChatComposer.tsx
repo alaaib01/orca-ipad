@@ -745,7 +745,7 @@ export function ChatComposer({ session, tab }: ChatComposerProps) {
           <div className="flex items-center justify-between gap-2 px-2 pb-2 pt-0.5">
             <div className="flex items-center gap-1">
               <IconButton
-                label="Slash commands"
+                label="Slash commands (/)"
                 size={btnSize}
                 active={slashOpen}
                 onClick={() => toggleFromButton('/')}
@@ -771,7 +771,7 @@ export function ChatComposer({ session, tab }: ChatComposerProps) {
                 onChange={(e) => void attachments.addFiles(e.target.files, 'picker')}
               />
               <IconButton
-                label="Attach image"
+                label="Attach image (or paste)"
                 size={btnSize}
                 disabled={attachments.busy || attachedImages.length >= MESSAGE_IMAGE_MAX_COUNT}
                 onClick={() => fileInputRef.current?.click()}
@@ -794,6 +794,14 @@ export function ChatComposer({ session, tab }: ChatComposerProps) {
               >
                 <Wand2 className="w-3.5 h-3.5 text-ai-action" />
               </IconButton>
+              {input.length >= 600 && (
+                <span
+                  className="hidden sm:inline-flex items-center px-1.5 py-0.5 rounded bg-surface border border-border/70 text-[10px] font-mono text-muted-foreground tabular-nums"
+                  title="Draft size"
+                >
+                  {input.split('\n').length}L · {input.length}c
+                </span>
+              )}
             </div>
 
             <SendControl

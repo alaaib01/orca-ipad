@@ -114,12 +114,13 @@ function RailTicks({ items, activeId, onJump }: Props) {
         <div
           role="tooltip"
           style={{ top: hover.top }}
-          className="pointer-events-none absolute right-9 w-64 rounded-[10px] orca-popover border border-border px-3 py-2 text-xs text-foreground shadow-md"
+          className="pointer-events-none absolute right-9 w-64 rounded-[10px] bg-card border border-border-strong px-3 py-2 text-xs text-foreground shadow-[0_12px_32px_rgba(0,0,0,0.4)]"
         >
-          <div className="line-clamp-3 break-words">{itemLabel(shown)}</div>
-          {timeOf(shown) && (
-            <div className="mt-1 text-[10px] text-muted-foreground orca-tabular">{timeOf(shown)}</div>
-          )}
+          <div className="line-clamp-3 break-words leading-snug">{itemLabel(shown)}</div>
+          <div className="mt-1 flex items-center justify-between text-[10px] text-muted-foreground orca-tabular">
+            <span>#{items.findIndex((i) => i.id === shown.id) + 1}</span>
+            {timeOf(shown) && <span>{timeOf(shown)}</span>}
+          </div>
         </div>
       )}
     </div>

@@ -52,6 +52,8 @@ function rowKey(row: TranscriptRow): string {
 export function ChatTranscript({ session, tab }: ChatTranscriptProps) {
   const chatMatchTerminal = useUiStore((s) => s.appearanceSettings.chatMatchTerminal)
   const [showJumpToLatest, setShowJumpToLatest] = useState(false)
+  const [unreadBelowCount, setUnreadBelowCount] = useState(0)
+  const seenRowsWhenDetachedRef = useRef(0)
   const {
     agentId,
     sessionId,
@@ -95,6 +97,15 @@ export function ChatTranscript({ session, tab }: ChatTranscriptProps) {
     prevRowsRef.current = next
     return next
   }, [projection.items])
+
+  useEffect(() => {
+    if (!showJumpToLatest) {
+      seenRowsWhenDetachedRef.current = rows.length
+      setUnreadBelowCount(0)
+    } else if (rows.length > seenRowsWhenDetachedRef.current) {
+      setUnreadBelowCount(rows.length - seenRowsWhenDetachedRef.current)
+    }
+  }, [showJumpToLatest, rows.length])
 
   // Items that arrived after the opening history load: only those may announce failures to screen
   // readers. Decided once per id, so the memoized rows never see it change.
@@ -388,11 +399,11 @@ export function ChatTranscript({ session, tab }: ChatTranscriptProps) {
         role="feed"
         aria-busy={loading || loadingOlder}
         aria-label="Conversation"
-        className="flex-1 min-h-0 overflow-y-auto overscroll-contain orca-scroll px-4 sm:px-6 py-5 focus:outline-none"
+        className="flex-1 min-h-0 overflow-y-auto overscroll-contain orca-scroll px-3.5 sm:px-5 py-4 focus:outline-none"
       >
         <div
           ref={contentRef}
-          className={cn('orca-chat-stream mx-auto space-y-5', chatMatchTerminal && 'font-mono')}
+          className={cn('orca-chat-stream mx-auto space-y-3.5', chatMatchTerminal && 'font-mono')}
         >
           {hasOlder && (
             <div className="flex justify-center">
@@ -416,7 +427,7 @@ export function ChatTranscript({ session, tab }: ChatTranscriptProps) {
           ) : empty && !streaming ? (
             <ChatSetupCard session={session} tab={tab} />
           ) : (
-            <div ref={stackRef} className={win.slice ? undefined : 'space-y-5'}>
+            <div ref={stackRef} className={win.slice ? undefined : 'space-y-3.5'}>
               {win.slice ? (
                 <>
                   <div aria-hidden style={{ height: win.slice.topSpace }} />
@@ -471,20 +482,30 @@ export function ChatTranscript({ session, tab }: ChatTranscriptProps) {
         </div>
       </div>
 
-      {/* Floating Jump-to-Latest Pill: only when detached with content below */}
+      {/* Floating Jump-to-Latest Pill: indicates new events or live streaming below viewport */}
       {showJumpToLatest && (
         <button
           type="button"
           onClick={() => {
             stickToBottomRef.current = true
             setShowJumpToLatest(false)
+            setUnreadBelowCount(0)
             scrollToBottom(true)
           }}
           aria-label="Jump to latest message"
-          className="animate-orca-in absolute right-4 bottom-3 z-20 h-8 pointer-coarse:h-11 px-3 pointer-coarse:px-4 rounded-full orca-popover border border-border text-xs font-medium text-foreground inline-flex items-center gap-1.5 cursor-pointer shadow-md active:scale-95 transition-transform motion-reduce:transition-none"
+          className="animate-orca-in absolute right-4 bottom-3 z-20 h-8 pointer-coarse:h-11 px-3 pointer-coarse:px-4 rounded-full bg-card border border-border-strong text-xs font-medium text-foreground inline-flex items-center gap-1.5 cursor-pointer shadow-[0_8px_24px_rgba(0,0,0,0.35)] active:scale-95 transition-transform motion-reduce:transition-none"
         >
-          <ArrowDown className="w-3.5 h-3.5" aria-hidden />
-          <span>Latest</span>
+          {streaming ? (
+            <span className="w-1.5 h-1.5 rounded-full bg-ai-action animate-pulse shrink-0" aria-hidden />
+          ) : null}
+          <ArrowDown className="w-3.5 h-3.5 shrink-0" aria-hidden />
+          <span>
+            {streaming
+              ? 'Working · Latest'
+              : unreadBelowCount > 0
+                ? `${unreadBelowCount} new · Latest`
+                : 'Latest'}
+          </span>
         </button>
       )}
 
