@@ -10,7 +10,7 @@ final class AppSchemeHandler: NSObject, WKURLSchemeHandler {
 
     private let bundleRoot: URL
 
-    init(bundleRoot: URL = Bundle.main.bundleURL.appendingPathComponent("WebBundle", isDirectory: true)) {
+    init(bundleRoot: URL = (Bundle.main.resourceURL ?? Bundle.main.bundleURL).appendingPathComponent("WebBundle", isDirectory: true)) {
         self.bundleRoot = bundleRoot.standardizedFileURL
         super.init()
     }
