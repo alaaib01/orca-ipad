@@ -117,7 +117,7 @@ export function IconRail() {
       {/* Orca Brand Mark with Subtle Sheen */}
       <button
         type="button"
-        title="Orca Workbench (⌘1)"
+        title="Nexora Workbench (⌘1)"
         onClick={() => {
           nativeBridge.haptic('light');
           setActiveView('workbench');

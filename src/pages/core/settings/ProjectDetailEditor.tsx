@@ -32,6 +32,11 @@ import {
   cn,
 } from '@/components/ui';
 import {
+  IconPickerInput,
+  extractRepoIconName,
+  toHostRepoIcon,
+} from '@/components/IconPicker';
+import {
   OVERRIDE_MODES,
   allSkillGroups,
   buildEffectiveSkillRows,
@@ -132,7 +137,7 @@ export function ProjectDetailEditor({
   // General & Identity
   const [displayName, setDisplayName] = useState(repo.displayName || repo.name || '');
   const [badgeColor, setBadgeColor] = useState(repo.badgeColor || '');
-  const [repoIcon, setRepoIcon] = useState(typeof raw.repoIcon === 'string' ? raw.repoIcon : '');
+  const [repoIcon, setRepoIcon] = useState(extractRepoIconName(raw.repoIcon));
   const [groupId, setGroupId] = useState(repo.projectGroupId ?? '');
   const [editorFormatter, setEditorFormatter] = useState(
     typeof raw.editorFormatter === 'string' ? raw.editorFormatter : 'auto'
@@ -232,7 +237,7 @@ export function ProjectDetailEditor({
     const r = repo as unknown as Record<string, unknown>;
     setDisplayName(repo.displayName || repo.name || '');
     setBadgeColor(repo.badgeColor || '');
-    setRepoIcon(typeof r.repoIcon === 'string' ? r.repoIcon : '');
+    setRepoIcon(extractRepoIconName(r.repoIcon));
     setGroupId(repo.projectGroupId ?? '');
     setEditorFormatter(typeof r.editorFormatter === 'string' ? r.editorFormatter : 'auto');
     setBaseRef(String(r.worktreeBaseRef ?? repo.defaultBranch ?? ''));
@@ -380,7 +385,7 @@ export function ProjectDetailEditor({
       {
         displayName: displayName.trim() || undefined,
         ...(badgeColor ? { badgeColor } : {}),
-        ...(repoIcon.trim() ? { repoIcon: repoIcon.trim() } : {}),
+        repoIcon: toHostRepoIcon(repoIcon),
         ...(editorFormatter !== 'auto' ? { editorFormatter } : {}),
       },
       'General & Identity',
@@ -680,15 +685,16 @@ export function ProjectDetailEditor({
               }
             />
             <SettingRow
-              title="Project Icon (Emoji / Short Tag)"
-              description="Optional badge glyph shown beside this project."
+              title="Project Icon"
+              description="Vector icon shown beside this project in the sidebar and settings."
               control={
-                <input
-                  type="text"
+                <IconPickerInput
                   value={repoIcon}
-                  onChange={(e) => setRepoIcon(e.target.value)}
-                  placeholder="e.g. 🐋 or api"
-                  className="h-8 w-36 px-2.5 rounded-[8px] bg-surface border border-border text-xs text-foreground"
+                  onChange={setRepoIcon}
+                  placeholder="Pick project icon…"
+                  fallbackIcon={repo.kind === 'folder' ? Folder : FolderGit2}
+                  accentColor={badgeColor || null}
+                  className="w-56"
                 />
               }
             />

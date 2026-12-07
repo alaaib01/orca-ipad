@@ -73,7 +73,7 @@ struct OrcaIPadApp: App {
     @Environment(\.scenePhase) private var scenePhase
 
     var body: some Scene {
-        WindowGroup("Orca") {
+        WindowGroup("Nexora") {
             ContentView(coordinator: coordinator)
                 .onAppear {
                     PushNotificationManager.shared.bridge = coordinator.bridge
@@ -98,7 +98,7 @@ struct OrcaIPadApp: App {
         .windowStyle(.titleBar)
         #endif
         .commands {
-            CommandMenu("Orca") {
+            CommandMenu("Nexora") {
                 Button("Command Palette") {
                     coordinator.bridge.dispatchShortcut(key: "k", meta: true, command: "commandPalette")
                 }

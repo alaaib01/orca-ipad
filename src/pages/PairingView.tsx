@@ -177,7 +177,7 @@ export function PairingView() {
 
               <div className="space-y-1.5">
                 <h1 className="text-2xl sm:text-3xl font-semibold tracking-tight text-foreground">
-                  {nativeBridge.isNativeMac ? 'Orca Remote' : 'Orca for iPad'}
+                  Nexora
                 </h1>
                 <p className="text-sm text-muted-foreground leading-relaxed max-w-xl">
                   Connect to your Mac or Linux Orca host over LAN or Tailscale for

@@ -142,7 +142,7 @@ export function DesktopPetOverlay() {
             handlers.onUpdatePetSettings({ peekMinimized: false });
           }}
           className="h-9 px-3 rounded-full orca-popover flex items-center gap-2 text-xs font-medium text-foreground hover:scale-[1.03] transition-transform cursor-pointer"
-          title="Restore Orca Desktop Pet"
+          title="Restore Nexora Desktop Pet"
         >
           <StatusDot
             kind={
@@ -389,7 +389,7 @@ export function DesktopPetOverlay() {
       <div
         role="button"
         tabIndex={0}
-        aria-label="Orca Desktop Pet — click to chat or open Command Hub, double-click to pet, drag to move"
+        aria-label="Nexora Desktop Pet — click to chat or open Command Hub, double-click to pet, drag to move"
         onPointerDown={onPointerDown}
         onPointerMove={onPointerMove}
         onPointerUp={onPointerUp}

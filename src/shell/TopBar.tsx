@@ -198,7 +198,7 @@ export function TopBar({ tier }: TopBarProps) {
                 }}
                 className="text-muted-foreground hover-text-fg font-medium cursor-pointer transition-colors shrink-0"
               >
-                Orca
+                Nexora
               </button>
               <ChevronRight className="w-3.5 h-3.5 text-muted-foreground/55 shrink-0" />
             </>
@@ -255,7 +255,7 @@ export function TopBar({ tier }: TopBarProps) {
             </div>
           ) : (
             <span className="font-semibold tracking-tight text-foreground truncate">
-              {navItem?.label ?? 'Orca'}
+              {navItem?.label ?? 'Nexora'}
             </span>
           )}
         </nav>

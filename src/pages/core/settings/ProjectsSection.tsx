@@ -4,6 +4,7 @@ import {
   Download,
   Folder,
   FolderGit2,
+  FolderOpen,
   FolderPlus,
   GitBranch,
   Pencil,
@@ -12,9 +13,10 @@ import {
   Search,
   Trash2,
 } from 'lucide-react';
-import { useWorkspaceStore } from '@/state';
+import { useUiStore, useWorkspaceStore } from '@/state';
 import { workspacesApi } from '@/rpc';
 import { nativeBridge } from '@/native/bridge';
+import { DynamicIcon, IconPickerInput } from '@/components/IconPicker';
 import {
   Badge,
   Button,
@@ -50,6 +52,8 @@ export function ProjectsSection({ ctrl }: { ctrl: HostSettingsController }) {
   const createProjectGroupStore = useWorkspaceStore((s) => s.createProjectGroup);
   const updateProjectGroupStore = useWorkspaceStore((s) => s.updateProjectGroup);
   const deleteProjectGroupStore = useWorkspaceStore((s) => s.deleteProjectGroup);
+  const groupIcons = useUiStore((s) => s.groupIcons);
+  const setGroupIcon = useUiStore((s) => s.setGroupIcon);
 
   const repos = useMemo(() => [...visibleRepos, ...hiddenRepos], [visibleRepos, hiddenRepos]);
 
@@ -75,6 +79,7 @@ export function ProjectsSection({ ctrl }: { ctrl: HostSettingsController }) {
   const [editingGroupId, setEditingGroupId] = useState<string | null>(null);
   const [groupName, setGroupName] = useState('');
   const [groupColor, setGroupColor] = useState<string | null>('#3b82f6');
+  const [groupIcon, setGroupIconDraft] = useState('');
   const [groupBusy, setGroupBusy] = useState(false);
 
   const worktreeCountByRepo = useMemo(() => {
@@ -150,12 +155,20 @@ export function ProjectsSection({ ctrl }: { ctrl: HostSettingsController }) {
           name: groupName.trim(),
           color: groupColor,
         });
+        setGroupIcon(editingGroupId, groupIcon);
         await notifyUpdated(`Updated group "${groupName.trim()}"`);
       } else {
-        await createProjectGroupStore({ name: groupName.trim(), color: groupColor });
+        const created = await createProjectGroupStore({
+          name: groupName.trim(),
+          color: groupColor,
+        });
+        if (created?.id && groupIcon.trim()) {
+          setGroupIcon(created.id, groupIcon);
+        }
         await notifyUpdated(`Created group "${groupName.trim()}"`);
       }
       setGroupName('');
+      setGroupIconDraft('');
       setEditingGroupId(null);
       setGroupOpen(false);
     } catch (err) {
@@ -301,15 +314,25 @@ export function ProjectsSection({ ctrl }: { ctrl: HostSettingsController }) {
           <div className="flex flex-wrap items-center gap-2 p-3.5">
             {projectGroups.map((g) => {
               const memberCount = repos.filter((r) => r.projectGroupId === g.id).length;
+              const chosenIcon = groupIcons[g.id];
               return (
                 <div
                   key={g.id}
                   className="inline-flex items-center gap-2 px-2.5 py-1.5 rounded-[10px] bg-surface border border-border text-xs"
                 >
-                  <span
-                    className="w-2.5 h-2.5 rounded-full shrink-0"
-                    style={{ backgroundColor: g.color || '#71717a' }}
-                  />
+                  {chosenIcon ? (
+                    <DynamicIcon
+                      name={chosenIcon}
+                      className="w-3.5 h-3.5 shrink-0"
+                      style={{ color: g.color || undefined }}
+                      fallback={FolderOpen}
+                    />
+                  ) : (
+                    <span
+                      className="w-2.5 h-2.5 rounded-full shrink-0"
+                      style={{ backgroundColor: g.color || '#71717a' }}
+                    />
+                  )}
                   <span className="font-medium text-foreground">{g.name}</span>
                   <span className="text-[10px] font-mono text-muted-foreground orca-tabular">
                     {memberCount}
@@ -321,6 +344,7 @@ export function ProjectsSection({ ctrl }: { ctrl: HostSettingsController }) {
                       setEditingGroupId(g.id);
                       setGroupName(g.name);
                       setGroupColor(g.color ?? null);
+                      setGroupIconDraft(groupIcons[g.id] ?? '');
                       setGroupOpen(true);
                     }}
                     className="text-muted-foreground hover:text-foreground cursor-pointer transition-colors"
@@ -432,11 +456,11 @@ export function ProjectsSection({ ctrl }: { ctrl: HostSettingsController }) {
                       : undefined
                   }
                 >
-                  {repo.kind === 'folder' ? (
-                    <Folder className="w-4 h-4" />
-                  ) : (
-                    <FolderGit2 className="w-4 h-4" />
-                  )}
+                  <DynamicIcon
+                    name={typeof raw.repoIcon === 'string' ? raw.repoIcon : undefined}
+                    className="w-4 h-4"
+                    fallback={repo.kind === 'folder' ? Folder : FolderGit2}
+                  />
                 </span>
                 <div className="min-w-0 flex-1">
                   <div className="flex items-center gap-1.5">
@@ -624,6 +648,16 @@ export function ProjectsSection({ ctrl }: { ctrl: HostSettingsController }) {
               placeholder="Core Platform"
               className="w-full h-9 px-3 rounded-[9px] bg-surface border border-border text-xs text-foreground focus:outline-none focus:ring-2 focus:ring-ring/40"
               autoFocus
+            />
+          </div>
+          <div className="space-y-1.5">
+            <label className="text-xs font-medium text-foreground">Group Icon</label>
+            <IconPickerInput
+              value={groupIcon}
+              onChange={setGroupIconDraft}
+              placeholder="Pick group icon…"
+              fallbackIcon={FolderOpen}
+              accentColor={groupColor}
             />
           </div>
           <div className="space-y-1.5">

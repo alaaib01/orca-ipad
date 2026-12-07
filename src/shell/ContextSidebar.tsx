@@ -51,6 +51,7 @@ import {
   StatusDot,
   cn,
 } from '@/components/ui';
+import { DynamicIcon } from '@/components/IconPicker';
 import {
   CORE_NAV_ITEMS,
   FORK_NAV_GROUPS,
@@ -77,6 +78,7 @@ interface ProjectNode {
   path?: string;
   kind: 'git' | 'folder';
   badgeColor?: string;
+  repoIcon?: unknown;
   projectGroupId?: string | null;
   projectGroupName?: string | null;
   activeItems: WorktreeSummary[];
@@ -176,6 +178,8 @@ export function ContextSidebar({ tier, onNavigate }: ContextSidebarProps) {
   const toggleForkGroup = useUiStore((s) => s.toggleForkGroup);
   const featureFlags = useUiStore((s) => s.featureFlags);
   const defaultAgent = useUiStore((s) => s.defaultAgent);
+  const groupIcons = useUiStore((s) => s.groupIcons);
+  const setGroupIcon = useUiStore((s) => s.setGroupIcon);
 
   const hostSessionCountsByWorktree = useWorkbenchStore((s) => s.hostSessionCountsByWorktree);
   const openTab = useWorkbenchStore((s) => s.openTab);
@@ -285,6 +289,7 @@ export function ContextSidebar({ tier, onNavigate }: ContextSidebarProps) {
         path: repo.path,
         kind: repo.kind === 'folder' ? 'folder' : 'git',
         badgeColor: repo.badgeColor,
+        repoIcon: (repo as Record<string, unknown>).repoIcon ?? undefined,
         projectGroupId: repo.projectGroupId ?? null,
         projectGroupName: repo.projectGroupId
           ? (groupNameById.get(repo.projectGroupId) ?? null)
@@ -907,7 +912,14 @@ export function ContextSidebar({ tier, onNavigate }: ContextSidebarProps) {
             ) : (
               <ChevronDown className="w-3.5 h-3.5 text-muted-foreground shrink-0" />
             )}
-            {project.badgeColor ? (
+            {project.repoIcon ? (
+              <DynamicIcon
+                name={project.repoIcon}
+                className="w-3.5 h-3.5 shrink-0"
+                style={project.badgeColor ? { color: project.badgeColor } : undefined}
+                fallback={project.kind === 'folder' ? Folder : FolderGit2}
+              />
+            ) : project.badgeColor ? (
               <span
                 className="w-2 h-2 rounded-full shrink-0"
                 style={{ backgroundColor: project.badgeColor }}
@@ -1601,7 +1613,14 @@ export function ContextSidebar({ tier, onNavigate }: ContextSidebarProps) {
                         ) : (
                           <ChevronDown className="w-3 h-3 text-muted-foreground shrink-0" />
                         )}
-                        {group.color ? (
+                        {groupIcons[group.id] ? (
+                          <DynamicIcon
+                            name={groupIcons[group.id]}
+                            className="w-3.5 h-3.5 shrink-0"
+                            style={group.color ? { color: group.color } : undefined}
+                            fallback={FolderOpen}
+                          />
+                        ) : group.color ? (
                           <span
                             className="w-2.5 h-2.5 rounded-[4px] shrink-0"
                             style={{ backgroundColor: group.color }}
@@ -1985,6 +2004,7 @@ export function ContextSidebar({ tier, onNavigate }: ContextSidebarProps) {
       <SidebarGroupModal
         open={groupModalOpen}
         editingGroup={editingGroup}
+        initialIcon={editingGroup ? (groupIcons[editingGroup.id] ?? '') : ''}
         initialRepoId={groupInitialRepoId}
         repos={repos}
         onClose={() => {
@@ -1992,12 +2012,14 @@ export function ContextSidebar({ tier, onNavigate }: ContextSidebarProps) {
           setEditingGroup(null);
           setGroupInitialRepoId(null);
         }}
-        onSave={async ({ groupId, name, color, parentPath, initialRepoId }) => {
+        onSave={async ({ groupId, name, color, icon, parentPath, initialRepoId }) => {
           if (groupId) {
             await updateProjectGroup(groupId, { name, color });
+            setGroupIcon(groupId, icon);
             flashToast(`Updated group "${name}"`);
           } else {
-            await createProjectGroup({ name, color, parentPath, initialRepoId });
+            const created = await createProjectGroup({ name, color, parentPath, initialRepoId });
+            if (created?.id && icon) setGroupIcon(created.id, icon);
             flashToast(`Created group "${name}"`);
           }
         }}

@@ -200,7 +200,7 @@ export function PetCommandHub({
           </div>
           <div className="min-w-0">
             <div className="flex items-center gap-1.5">
-              <span className="text-xs font-semibold text-foreground">Orca Companion</span>
+              <span className="text-xs font-semibold text-foreground">Nexora Companion</span>
               <Badge variant="ai" className="text-[9.5px]">
                 Lv.{level}
               </Badge>
@@ -217,7 +217,7 @@ export function PetCommandHub({
                   ? `${Math.max(1, workingCount)} agent running remotely`
                   : vitals.connected
                     ? `${vitals.hostLabel} · Connected`
-                    : 'Offline — open Orca to reconnect'}
+                    : 'Offline — open Nexora to reconnect'}
             </div>
           </div>
         </div>
@@ -225,7 +225,7 @@ export function PetCommandHub({
         <div className="flex items-center gap-1 shrink-0">
           {nativeBridge.isNativeMac && (
             <IconButton
-              label="Open main Orca window"
+              label="Open main Nexora window"
               size="xs"
               onClick={() => handlers.onOpenMainWindow()}
             >
@@ -330,7 +330,7 @@ export function PetCommandHub({
                   <Plus className="w-3 h-3" />
                 </IconButton>
                 <IconButton
-                  label="Open this chat in main Orca window"
+                  label="Open this chat in main Nexora window"
                   size="xs"
                   onClick={() => {
                     handlers.onPopOutChatToMain();
@@ -395,7 +395,7 @@ export function PetCommandHub({
                     Chat directly from your Desktop Pet
                   </div>
                   <p className="text-[11px] text-muted-foreground leading-relaxed px-4">
-                    Ask {chat.agentId} anything about your remote workspace without opening the main Orca app.
+                    Ask {chat.agentId} anything about your remote workspace without opening the main Nexora app.
                   </p>
                 </div>
               ) : (
@@ -1012,7 +1012,7 @@ export function PetCommandHub({
                   icon={<AppWindow className="w-3 h-3" />}
                   onClick={() => handlers.onOpenMainWindow()}
                 >
-                  Show Orca App
+                  Show Nexora App
                 </Button>
                 <Button
                   size="xs"

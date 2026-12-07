@@ -30,7 +30,7 @@ Complete inventory of features discovered in `/Volumes/dev/orca-new` (upstream c
 - [x] Adaptive 3-tier iPad layout (Compact/Portrait/Slide Over `<=768px`, Standard 11"/mini Landscape `769–1199px`, iPad Pro 13" Landscape `>=1200px`)
 - [x] Split View, Slide Over, and Stage Manager support (`UIRequiresFullScreen = false`, all 4 orientations)
 - [x] Recursive horizontal & vertical split-pane workbench with touch/pointer-resizable dividers
-- [x] Orca visual identity: neutral monochrome Light & Dark themes, `Geist` + `SF Mono` + `Orca Nerd Font Symbols`, semantic agent & git-lane colors
+- [x] **Nexora** brand identity & app icon (`Nexora.png` → iPadOS/macOS `AppIcon.appiconset` + `public/nexora-icon.png` + `OrcaLogo`): neutral monochrome Light & Dark themes, `Geist` + `SF Mono` + `Orca Nerd Font Symbols`, semantic agent & git-lane colors
 - [x] Hardware keyboard shortcuts (`⌘K`, `⌘T`, `⌘\`, `⌘B`, `⌘I`, `⌘⇧F`, `⌘1–5`, `⌘S`)
 - [x] Spotlight-style Command Palette (`⌘K`) across actions, worktrees, core views, and fork pages
 - [x] Native iPadOS Haptics (`UIImpactFeedbackGenerator` / `UINotificationFeedbackGenerator`)
@@ -64,7 +64,7 @@ Complete inventory of features discovered in `/Volumes/dev/orca-new` (upstream c
 ## 4. Workspaces, Repositories, Git & Right Inspector
 
 - [x] **Projects, Groups & Git Worktrees Left Sidebar** (`ContextSidebar` + `SidebarModals`):
-  - **First-class Project Groups** (`projectGroup.list`/`create`/`update`/`delete`/`moveProject`/`scanNested`/`importNested`): lists ALL groups (including empty groups), collapsible with color badges, project counts & rolled-up agent dots, `+ New Project Group` right in the sidebar `+` Add menu & Settings, inline group `⋯` menu (Rename/Recolor, Move Project Into Group, Scan Nested Repos, Delete Group)
+  - **First-class Project Groups** (`projectGroup.list`/`create`/`update`/`delete`/`moveProject`/`scanNested`/`importNested`): lists ALL groups (including empty groups), collapsible with color badges, searchable vector **Icon Picker popover** (72 Lucide icons across 6 categories, zero built-in emojis), project counts & rolled-up agent dots, `+ New Project Group` right in the sidebar `+` Add menu & Settings, inline group `⋯` menu (Rename/Recolor, Move Project Into Group, Scan Nested Repos, Delete Group)
   - **Sidebar Toolbar & Extras**: `+` Add Menu (New Group, New Worktree, Add Existing Project, Clone Git URL), Live Active-Agents filter chip (`needs input · running`), **Pinned Worktrees** section, Filter chips (`All`/`Active`/`Pinned`/`Unread`), Sort modes (`Activity`/`Recent`/`Name`), Compact/Detailed row toggle, Collapse/Expand All, Scroll-to-Active (`Crosshair`), and collapsible **Hidden Projects** section with 1-click **Show**
   - **Full Project & Worktree `⋯` / Right-Click Menus**: New Worktree, New Child Worktree, New Agent Chat / Terminal directly in any project or worktree, Pin/Unpin, Rename & Workspace Notes (`worktree.set`), Mark Read/Unread, Sleep Workspace (`worktree.sleep`), Copy Branch/Path, Move to/Remove from Group, Project Settings, Hide/Remove Project, Archive/Restore (`worktree.archive`/`restore`), and confirmed Delete Worktree
 - [x] Folder workspaces & execution host metadata display
@@ -94,7 +94,7 @@ Complete inventory of features discovered in `/Volumes/dev/orca-new` (upstream c
 - [x] **Settings — Remote Host & Device Hub** (instant settings search + clear `Remote Host` vs `This Device` scope badges + live `Saved to host` confirmation):
   - **General & Host**: machine name (`settings.update`), connection/E2EE v2/latency/Reconnect/Disconnect/Unpair, branch prefix (`git-username`/`custom`/`none`), nest workspaces, refresh base ref, PR auto-refresh, host notifications, bots service toggle, workspace deletion cleanup
   - **Projects & Groups (Single-Project Settings Studio)**: Add existing Git/Folder path (`repo.add`), Clone Git URL (`repo.clone`), Project Groups CRUD (`projectGroup.*`), and a full 5-tab **Single-Project Settings Studio** combining `orca-new` + `ai-setup`:
-    - **General**: Display name, project group, repo icon (`repoIcon`), badge color swatches, editor/formatter override, show/hide, confirmed remove
+    - **General**: Display name, project group, **Project Icon** searchable 72-icon Lucide vector picker popover (`repoIcon`, synced natively as `{ type: 'lucide', name }` to `orca-new`), badge color swatches, editor/formatter override, show/hide, confirmed remove
     - **Git & Worktrees**: Default base branch (`repo.setBaseRef`), worktree base path, fork sync mode, issue source preference, upstream `owner/repo`, external & agent worktree visibility, symlink paths editor, and full **Sparse Checkout Presets** CRUD (`repo.sparsePresets` / `saveSparsePreset` / `removeSparsePreset`)
     - **Hooks & Scripts**: Hook mode (`auto`/`override`), setup run & startup policies, command source policy, custom setup & archive scripts, detected `orca.yaml` read-only preview (`repo.hooks`), and **Issue Command Template** editor (`repo.issueCommandRead` / `writeIssueCommand`)
     - **Agents & Cleanup**: Agent workspace trust, dictation terms tag list, and per-project workspace cleanup policy

@@ -119,7 +119,7 @@ export function FloatingPetSurface() {
       return new Promise<T>((resolve) => {
         const timer = setTimeout(() => {
           pendingResultsRef.current.delete(id);
-          resolve({ ok: false, error: 'Timed out waiting for Orca main window' } as T);
+          resolve({ ok: false, error: 'Timed out waiting for Nexora main window' } as T);
         }, timeoutMs);
         pendingResultsRef.current.set(id, {
           resolve: (val) => resolve(val as T),
@@ -447,7 +447,7 @@ export function FloatingPetSurface() {
     <div
       role="button"
       tabIndex={0}
-      aria-label="Orca Floating Desktop Pet — drag anywhere across macOS desktop, click to chat, double-click to pet"
+      aria-label="Nexora Floating Desktop Pet — drag anywhere across macOS desktop, click to chat, double-click to pet"
       onPointerDown={onPointerDown}
       onPointerMove={onPointerMove}
       onPointerUp={onPointerUp}

@@ -1,7 +1,8 @@
 import React, { useEffect, useState } from 'react';
-import { Download, FolderGit2, FolderPlus } from 'lucide-react';
+import { Download, FolderGit2, FolderOpen, FolderPlus } from 'lucide-react';
 import type { ProjectGroupSummary, RepoSummary, WorktreeSummary } from '@/rpc';
 import { Button, ErrorBanner, Modal, SegmentedControl, cn } from '@/components/ui';
+import { IconPickerInput } from '@/components/IconPicker';
 
 export const SIDEBAR_GROUP_COLORS = [
   '#3b82f6',
@@ -18,6 +19,7 @@ export const SIDEBAR_GROUP_COLORS = [
 export function SidebarGroupModal({
   open,
   editingGroup,
+  initialIcon = '',
   initialRepoId,
   repos,
   onClose,
@@ -25,6 +27,7 @@ export function SidebarGroupModal({
 }: {
   open: boolean;
   editingGroup: ProjectGroupSummary | null;
+  initialIcon?: string;
   initialRepoId?: string | null;
   repos: RepoSummary[];
   onClose: () => void;
@@ -32,12 +35,14 @@ export function SidebarGroupModal({
     groupId?: string;
     name: string;
     color: string | null;
+    icon: string;
     parentPath?: string;
     initialRepoId?: string;
   }) => Promise<void>;
 }) {
   const [name, setName] = useState('');
   const [color, setColor] = useState<string | null>('#3b82f6');
+  const [icon, setIcon] = useState('');
   const [parentPath, setParentPath] = useState('');
   const [pickedRepoId, setPickedRepoId] = useState('');
   const [busy, setBusy] = useState(false);
@@ -47,10 +52,11 @@ export function SidebarGroupModal({
     if (!open) return;
     setName(editingGroup?.name ?? '');
     setColor(editingGroup ? (editingGroup.color ?? null) : '#3b82f6');
+    setIcon(initialIcon || '');
     setParentPath(editingGroup?.parentPath ?? '');
     setPickedRepoId(initialRepoId ?? '');
     setErr(null);
-  }, [open, editingGroup, initialRepoId]);
+  }, [open, editingGroup, initialIcon, initialRepoId]);
 
   const submit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -62,6 +68,7 @@ export function SidebarGroupModal({
         groupId: editingGroup?.id,
         name: name.trim(),
         color,
+        icon: icon.trim(),
         parentPath: parentPath.trim() || undefined,
         initialRepoId: !editingGroup && pickedRepoId ? pickedRepoId : undefined,
       });
@@ -113,6 +120,17 @@ export function SidebarGroupModal({
             placeholder="e.g. Core Platform, Mobile Apps"
             autoFocus
             className="w-full h-9 px-3 rounded-[9px] bg-surface border border-border text-xs text-foreground placeholder:text-muted-foreground focus:outline-none focus:ring-2 focus:ring-ring/40"
+          />
+        </div>
+
+        <div className="space-y-1.5">
+          <label className="block text-xs font-medium text-foreground">Group Icon</label>
+          <IconPickerInput
+            value={icon}
+            onChange={setIcon}
+            placeholder="Pick group icon…"
+            fallbackIcon={FolderOpen}
+            accentColor={color}
           />
         </div>
 

@@ -29,7 +29,7 @@ export function App() {
 
   if (isFloatingPet) {
     return (
-      <ErrorBoundary title="Orca Companion error">
+      <ErrorBoundary title="Nexora Companion error">
         <FloatingPetSurface />
       </ErrorBoundary>
     );
@@ -39,13 +39,13 @@ export function App() {
     return (
       <div className="h-full w-full bg-background text-foreground flex flex-col items-center justify-center gap-3">
         <OrcaLogo className="w-9 h-9 text-foreground opacity-90" />
-        <LoadingState compact label="Initializing Orca for iPad…" />
+        <LoadingState compact label="Initializing Nexora…" />
       </div>
     );
   }
 
   return (
-    <ErrorBoundary title="Orca for iPad encountered an error">
+    <ErrorBoundary title="Nexora encountered an error">
       {!pairing ? <PairingView /> : <AppShell />}
     </ErrorBoundary>
   );

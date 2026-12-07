@@ -152,9 +152,11 @@ export interface UiStoreState {
   terminalSettings: TerminalVisualSettings
   appearanceSettings: AppearanceSettings
   petSettings: DesktopPetSettings
+  groupIcons: Record<string, string>
 
   setTheme: (theme: ThemePreference) => void
   setDefaultAgent: (agentId: string) => void
+  setGroupIcon: (groupId: string, icon: string | null) => void
   updateTerminalSettings: (patch: Partial<TerminalVisualSettings>) => void
   resetTerminalSettings: () => void
   updateAppearanceSettings: (patch: Partial<AppearanceSettings>) => void
@@ -181,6 +183,19 @@ const DEFAULT_AGENT_STORAGE_KEY = 'orca.ipad.defaultAgent.v1'
 const TERMINAL_SETTINGS_STORAGE_KEY = 'orca.ipad.terminalSettings.v1'
 const APPEARANCE_SETTINGS_STORAGE_KEY = 'orca.ipad.appearanceSettings.v1'
 const PET_SETTINGS_STORAGE_KEY = 'orca.ipad.petSettings.v1'
+const GROUP_ICONS_STORAGE_KEY = 'orca.ipad.groupIcons.v1'
+
+function loadInitialGroupIcons(): Record<string, string> {
+  if (typeof localStorage === 'undefined') return {}
+  try {
+    const raw = localStorage.getItem(GROUP_ICONS_STORAGE_KEY)
+    if (!raw) return {}
+    const parsed = JSON.parse(raw)
+    return parsed && typeof parsed === 'object' ? (parsed as Record<string, string>) : {}
+  } catch {
+    return {}
+  }
+}
 
 const SYNTH_TOKEN_KEYS = [
   '--background',
@@ -399,6 +414,7 @@ export const useUiStore = create<UiStoreState>((set) => ({
   terminalSettings: initialTerminal,
   appearanceSettings: initialAppearance,
   petSettings: loadInitialPetSettings(),
+  groupIcons: loadInitialGroupIcons(),
 
   setTheme: (theme) =>
     set((s) => {
@@ -421,6 +437,22 @@ export const useUiStore = create<UiStoreState>((set) => ({
     }
     set({ defaultAgent: clean })
   },
+
+  setGroupIcon: (groupId, icon) =>
+    set((s) => {
+      const next = { ...s.groupIcons }
+      const clean = icon?.trim() || ''
+      if (clean) next[groupId] = clean
+      else delete next[groupId]
+      if (typeof localStorage !== 'undefined') {
+        try {
+          localStorage.setItem(GROUP_ICONS_STORAGE_KEY, JSON.stringify(next))
+        } catch {
+          // ignore
+        }
+      }
+      return { groupIcons: next }
+    }),
 
   updateTerminalSettings: (patch) =>
     set((s) => {
