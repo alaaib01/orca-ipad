@@ -2,6 +2,7 @@ import type { LucideIcon } from 'lucide-react';
 import {
   Activity,
   BarChart3,
+  BookOpen,
   Bot,
   Brain,
   CheckSquare,
@@ -31,8 +32,55 @@ export interface NavItemDef {
   shortcut?: string;
   group: 'core' | 'workflows' | 'agentTools' | 'engineering';
   flagKey?: string;
+  isCustom?: boolean;
   description?: string;
 }
+
+export interface RailNavGroupDef {
+  key: 'code' | 'agents' | 'ops' | 'knowledge';
+  label: string;
+  icon: LucideIcon;
+  description: string;
+  itemIds: TopLevelViewId[];
+}
+
+export const RAIL_NAV_GROUPS: RailNavGroupDef[] = [
+  {
+    key: 'code',
+    label: 'Code & Planning',
+    icon: GitBranch,
+    description: 'Git control, plans, tasks & build artifacts',
+    itemIds: ['fork:git-control', 'fork:plans', 'tasks', 'artifacts'],
+  },
+  {
+    key: 'agents',
+    label: 'AI & Agents',
+    icon: Sparkles,
+    description: 'Orchestra, skills, plugins, prompt refiner & bots',
+    itemIds: [
+      'fork:orchestra',
+      'fork:prompt-refiner',
+      'skills',
+      'fork:skills-context',
+      'plugins',
+      'bots',
+    ],
+  },
+  {
+    key: 'ops',
+    label: 'Monitoring & Ops',
+    icon: Activity,
+    description: 'Activity feed, automations, host monitor, usage & disk space',
+    itemIds: ['activity', 'automations', 'monitor', 'fork:usage', 'space'],
+  },
+  {
+    key: 'knowledge',
+    label: 'Knowledge & Growth',
+    icon: BookOpen,
+    description: 'Engineering reports, memory maintenance & mastery',
+    itemIds: ['fork:reports', 'fork:memory-maintenance', 'fork:mastery'],
+  },
+];
 
 export const CORE_NAV_ITEMS: NavItemDef[] = [
   {
