@@ -1,32 +1,54 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
-  AlertTriangle,
+  ArrowDown,
   AtSign,
   Bot,
   Check,
-  CheckCircle2,
-  ChevronDown,
-  ChevronRight,
   Clock,
-  HelpCircle,
+  Gauge,
   History,
+  ImagePlus,
+  Loader2,
+  Pencil,
+  Plug,
+  Search,
   Send,
   Slash,
+  Sparkles,
   Square,
+  Target,
   Terminal,
-  Wrench,
   X,
-  XCircle,
-} from 'lucide-react';
+  Zap
+} from 'lucide-react'
 import {
+  resolveWorktreeSelector,
   useConnectionStore,
   useUiStore,
   useWorkbenchStore,
-  type PaneTab,
-} from '@/state';
-import { agentApi, type AgentToolCall, type AgentTurn } from '@/rpc';
-import { nativeBridge } from '@/native/bridge';
-import { MarkdownView } from '@/components/MarkdownView';
+  type PaneTab
+} from '@/state'
+import {
+  agentApi,
+  filesApi,
+  orcaRpc,
+  type AgentJournalCursor,
+  type AgentJournalRenderItem,
+  type AgentJournalThreadGoal,
+  type AgentSendBlock,
+  type AgentSendSkillRef,
+  type AgentSessionBackgroundTask,
+  type AgentSessionContextUsage,
+  type AgentSessionHistoryPage,
+  type AgentSessionModelOption,
+  type AgentSessionOptionsResult,
+  type AgentSessionQueuedMessage,
+  type AgentSessionQueuePause,
+  type AgentSessionQuestionAnswer,
+  type AgentSessionSlashCommand,
+  type RegisteredStructuredAgent
+} from '@/rpc'
+import { nativeBridge } from '@/native/bridge'
 import {
   Badge,
   Button,
@@ -36,1184 +58,1941 @@ import {
   LoadingState,
   Modal,
   StatusDot,
-  cn,
-} from '@/components/ui';
+  cn
+} from '@/components/ui'
+import {
+  AccountUsageModal,
+  ApprovalCard,
+  BackgroundTasksDock,
+  ChatVaultModal,
+  ContextUsageModal,
+  DiffItemCard,
+  FALLBACK_CHAT_AGENTS,
+  formatAgentName,
+  McpServersModal,
+  MessageBubbleItem,
+  PERMISSION_MODES,
+  projectJournalItems,
+  QuestionCard,
+  QueuedMessagesRail,
+  RewindConfirmModal,
+  StatusDividerItem,
+  ThreadGoalModal,
+  ToolCallItemCard,
+  type ProjectedMessage
+} from './agent-chat'
+import { providerSessionKeyForAgent } from './agent-terminal'
 
-const AGENTS = [
-  { id: 'claude', label: 'Claude' },
-  { id: 'codex', label: 'Codex' },
-  { id: 'gemini', label: 'Gemini' },
-  { id: 'opencode', label: 'OpenCode' },
-  { id: 'cursor', label: 'Cursor' },
-];
+const BUILTIN_SLASH_COMMANDS: AgentSessionSlashCommand[] = [
+  { name: 'clear', kind: 'command', description: 'Clear conversation context', builtin: true },
+  {
+    name: 'compact',
+    kind: 'command',
+    description: 'Compact conversation context',
+    argumentHint: '[focus instructions]',
+    builtin: true
+  },
+  { name: 'mcp', kind: 'command', description: 'Inspect & manage MCP servers', builtin: true },
+  { name: 'usage', kind: 'command', description: 'Check session account rate limits', builtin: true },
+  { name: 'goal', kind: 'command', description: 'Set or edit thread goal', builtin: true },
+  { name: 'resume', kind: 'command', description: 'Resume a session from AI Vault', builtin: true }
+]
 
-const EFFORTS = ['low', 'medium', 'high'] as const;
+const STARTER_PROMPTS = [
+  'Summarize the current repository structure and recent changes.',
+  'Review my unstaged git changes for bugs or regressions.',
+  'Help me plan the implementation for a new feature step by step.'
+]
 
-interface ActionOption {
-  id: string;
-  label: string;
-}
-
-interface PendingApproval {
-  itemId: string;
-  revision: number;
-  toolName?: string;
-  description?: string;
-  input?: unknown;
-  options: ActionOption[];
-}
-
-interface PendingQuestion {
-  itemId: string;
-  revision: number;
-  prompt: string;
-  options: ActionOption[];
-}
-
-/* --------------------- Journal Item Projection Helpers -------------------- */
-
-function extractTextFromBlocks(item: Record<string, unknown>): string {
-  const blocks = Array.isArray(item.blocks)
-    ? item.blocks
-    : Array.isArray((item.body as Record<string, unknown> | undefined)?.blocks)
-      ? ((item.body as Record<string, unknown>).blocks as unknown[])
-      : null;
-
-  if (blocks) {
-    const parts: string[] = [];
-    for (const b of blocks) {
-      if (typeof b === 'string') {
-        parts.push(b);
-      } else if (b && typeof b === 'object') {
-        const bo = b as Record<string, unknown>;
-        if (typeof bo.text === 'string') {
-          parts.push(bo.text);
-        } else if (typeof bo.content === 'string') {
-          parts.push(bo.content);
-        }
-      }
-    }
-    if (parts.length > 0) return parts.join('\n');
+function extractFullTextFromItem(item: Record<string, unknown> | null): string | null {
+  if (!item) return null
+  const body =
+    typeof item.body === 'object' && item.body !== null
+      ? (item.body as Record<string, unknown>)
+      : item
+  if (typeof body.output === 'object' && body.output !== null) {
+    const head = (body.output as { head?: unknown }).head
+    if (typeof head === 'string') return head
   }
-
-  if (typeof item.text === 'string') return item.text;
-  if (typeof item.content === 'string') return item.content;
-  if (typeof (item.body as Record<string, unknown> | undefined)?.text === 'string') {
-    return String((item.body as Record<string, unknown>).text);
+  if (typeof body.patch === 'object' && body.patch !== null) {
+    const head = (body.patch as { head?: unknown }).head
+    if (typeof head === 'string') return head
   }
-  return '';
-}
-
-function normalizeOptions(raw: unknown): ActionOption[] {
-  if (!Array.isArray(raw)) return [];
-  return raw
-    .map((o) => {
-      if (typeof o === 'string') return { id: o, label: o };
-      if (o && typeof o === 'object') {
-        const obj = o as Record<string, unknown>;
-        const id = String(obj.id ?? obj.optionId ?? obj.value ?? obj.label ?? '');
-        const label = String(obj.label ?? obj.title ?? obj.name ?? id);
-        return id ? { id, label } : null;
-      }
-      return null;
-    })
-    .filter((o): o is ActionOption => Boolean(o));
-}
-
-function projectJournal(items: Array<Record<string, unknown>>): {
-  turns: AgentTurn[];
-  approval: PendingApproval | null;
-  question: PendingQuestion | null;
-  streaming: boolean;
-} {
-  const turns: AgentTurn[] = [];
-  let approval: PendingApproval | null = null;
-  let question: PendingQuestion | null = null;
-  let streaming = false;
-
-  const pushToolToLastAssistant = (tool: AgentToolCall) => {
-    const last = turns[turns.length - 1];
-    if (last && last.role === 'assistant') {
-      const existing = last.toolCalls ?? [];
-      const idx = existing.findIndex((t) => t.id === tool.id);
-      const nextTools =
-        idx >= 0
-          ? existing.map((t, i) => (i === idx ? { ...t, ...tool } : t))
-          : [...existing, tool];
-      turns[turns.length - 1] = { ...last, toolCalls: nextTools };
-    } else {
-      turns.push({
-        id: `tool-turn-${tool.id}`,
-        role: 'assistant',
-        text: '',
-        toolCalls: [tool],
-        streaming: tool.status === 'running' || tool.status === 'pending',
-      });
-    }
-  };
-
-  for (const raw of items) {
-    const id = String(raw.id ?? raw.itemId ?? `item-${turns.length}`);
-    const kind = String(raw.kind ?? raw.type ?? 'message').toLowerCase();
-    const status = String(raw.status ?? '').toLowerCase();
-    const revision = typeof raw.revision === 'number' ? raw.revision : 1;
-
-    if (status === 'streaming' || status === 'running' || status === 'in_progress') {
-      streaming = true;
-    }
-
-    if (kind === 'approval' || kind === 'approval_request') {
-      const resolved =
-        status === 'resolved' ||
-        status === 'approved' ||
-        status === 'denied' ||
-        status === 'completed' ||
-        status === 'cancelled';
-      if (!resolved) {
-        const opts = normalizeOptions(raw.options);
-        approval = {
-          itemId: id,
-          revision,
-          toolName:
-            typeof raw.toolName === 'string'
-              ? raw.toolName
-              : typeof raw.title === 'string'
-                ? raw.title
-                : undefined,
-          description:
-            typeof raw.description === 'string'
-              ? raw.description
-              : typeof raw.summary === 'string'
-                ? raw.summary
-                : undefined,
-          input: raw.input ?? raw.command ?? raw.args,
-          options:
-            opts.length > 0
-              ? opts
-              : [
-                  { id: 'approve', label: 'Approve' },
-                  { id: 'deny', label: 'Deny' },
-                ],
-        };
-      }
-      continue;
-    }
-
-    if (kind === 'question' || kind === 'user_question') {
-      const resolved =
-        status === 'resolved' || status === 'answered' || status === 'completed';
-      if (!resolved) {
-        question = {
-          itemId: id,
-          revision,
-          prompt:
-            typeof raw.prompt === 'string'
-              ? raw.prompt
-              : typeof raw.question === 'string'
-                ? raw.question
-                : extractTextFromBlocks(raw) || 'Agent needs your input:',
-          options: normalizeOptions(raw.options),
-        };
-      }
-      continue;
-    }
-
-    if (kind === 'tool' || kind === 'tool_call' || kind === 'toolcall') {
-      const toolStatus: AgentToolCall['status'] =
-        status === 'completed' || status === 'done' || status === 'success'
-          ? 'completed'
-          : status === 'error' || status === 'failed'
-            ? 'error'
-            : status === 'awaiting_approval'
-              ? 'awaiting_approval'
-              : status === 'pending'
-                ? 'pending'
-                : 'running';
-      pushToolToLastAssistant({
-        id,
-        name: String(raw.toolName ?? raw.name ?? raw.title ?? 'tool'),
-        status: toolStatus,
-        input: raw.input ?? raw.args ?? raw.arguments,
-        output: raw.output ?? raw.result,
-        error: typeof raw.error === 'string' ? raw.error : undefined,
-      });
-      continue;
-    }
-
-    // Message / Turn item
-    const roleRaw = String(raw.role ?? (kind === 'user' ? 'user' : 'assistant')).toLowerCase();
-    const role: AgentTurn['role'] =
-      roleRaw === 'user' ? 'user' : roleRaw === 'system' ? 'system' : 'assistant';
-    const text = extractTextFromBlocks(raw);
-    const toolCalls = Array.isArray(raw.toolCalls)
-      ? (raw.toolCalls as AgentToolCall[])
-      : undefined;
-
-    if (!text && (!toolCalls || toolCalls.length === 0)) continue;
-
-    turns.push({
-      id,
-      role,
-      text,
-      toolCalls,
-      streaming: status === 'streaming' || status === 'running' || Boolean(raw.streaming),
-      timestamp:
-        typeof raw.timestamp === 'string'
-          ? raw.timestamp
-          : typeof raw.createdAt === 'string'
-            ? raw.createdAt
-            : undefined,
-    });
-  }
-
-  return { turns, approval, question, streaming };
-}
-
-function ToolCallCard({ tool }: { tool: AgentToolCall }) {
-  const [open, setOpen] = useState(false);
-  const badgeVariant =
-    tool.status === 'completed'
-      ? 'success'
-      : tool.status === 'error'
-        ? 'danger'
-        : tool.status === 'awaiting_approval'
-          ? 'warning'
-          : 'ai';
-
-  const StatusIcon =
-    tool.status === 'completed'
-      ? CheckCircle2
-      : tool.status === 'error'
-        ? XCircle
-        : tool.status === 'running' || tool.status === 'pending'
-          ? Clock
-          : Wrench;
-
-  return (
-    <div className="rounded-[10px] border border-border bg-surface/75 overflow-hidden text-xs">
-      <button
-        type="button"
-        onClick={() => setOpen((o) => !o)}
-        className="w-full flex items-center gap-2 px-3 py-2 hover-surface cursor-pointer text-left transition-colors"
-      >
-        {open ? (
-          <ChevronDown className="w-3.5 h-3.5 text-muted-foreground shrink-0" />
-        ) : (
-          <ChevronRight className="w-3.5 h-3.5 text-muted-foreground shrink-0" />
-        )}
-        <StatusIcon
-          className={cn(
-            'w-3.5 h-3.5 shrink-0',
-            tool.status === 'completed'
-              ? 'text-success'
-              : tool.status === 'error'
-                ? 'text-destructive'
-                : 'text-ai-action'
-          )}
-        />
-        <span className="font-mono font-medium text-foreground truncate flex-1">
-          {tool.name}
-        </span>
-        <Badge variant={badgeVariant}>{tool.status}</Badge>
-      </button>
-      {open && (
-        <div className="px-3.5 py-2.5 border-t border-border/80 bg-card space-y-2.5 font-mono text-[11px] overflow-x-auto orca-scroll">
-          {tool.input !== undefined && (
-            <div>
-              <div className="text-[10px] uppercase tracking-wider text-muted-foreground mb-1">
-                Input
-              </div>
-              <pre className="whitespace-pre-wrap break-words text-foreground/90">
-                {typeof tool.input === 'string'
-                  ? tool.input
-                  : JSON.stringify(tool.input, null, 2)}
-              </pre>
-            </div>
-          )}
-          {tool.output !== undefined && (
-            <div>
-              <div className="text-[10px] uppercase tracking-wider text-muted-foreground mb-1">
-                Output
-              </div>
-              <pre className="whitespace-pre-wrap break-words text-foreground/90 max-h-60 overflow-y-auto orca-scroll">
-                {typeof tool.output === 'string'
-                  ? tool.output
-                  : JSON.stringify(tool.output, null, 2)}
-              </pre>
-            </div>
-          )}
-          {tool.error && (
-            <div className="text-destructive whitespace-pre-wrap break-words">
-              {tool.error}
-            </div>
-          )}
-        </div>
-      )}
-    </div>
-  );
+  if (typeof body.output === 'string') return body.output
+  if (typeof body.patch === 'string') return body.patch
+  if (typeof body.text === 'string') return body.text
+  return null
 }
 
 export interface AgentChatPaneProps {
-  paneId: string;
-  tab: PaneTab;
+  paneId: string
+  tab: PaneTab
 }
 
 export function AgentChatPane({ paneId, tab }: AgentChatPaneProps) {
-  const connStatus = useConnectionStore((s) => s.status);
-  const updateTab = useWorkbenchStore((s) => s.updateTab);
-  const openTab = useWorkbenchStore((s) => s.openTab);
+  const connStatus = useConnectionStore((s) => s.status)
+  const updateTab = useWorkbenchStore((s) => s.updateTab)
+  const openTab = useWorkbenchStore((s) => s.openTab)
+  const defaultAgent = useUiStore((s) => s.defaultAgent || 'claude')
 
-  const worktreeTarget =
-    tab.cwd || (tab.worktreeId ? `id:${tab.worktreeId}` : undefined);
+  const worktreeTarget = resolveWorktreeSelector({
+    worktreeId: tab.worktreeId,
+    cwd: tab.cwd
+  })
 
-  const defaultAgent = useUiStore((s) => s.defaultAgent);
-  const [agentId, setAgentId] = useState(tab.agentId || defaultAgent || 'claude');
-  const [model, setModel] = useState<string>('');
-  const [models, setModels] = useState<string[]>([]);
-  const [effort, setEffort] = useState<(typeof EFFORTS)[number]>('medium');
-  const [sessionId, setSessionId] = useState<string | null>(tab.sessionId ?? null);
+  // Registered agents & options
+  const [registeredAgents, setRegisteredAgents] = useState<RegisteredStructuredAgent[]>([])
+  const [agentId, setAgentId] = useState(tab.agentId || defaultAgent || 'claude')
+  const [sessionId, setSessionId] = useState<string | null>(tab.sessionId ?? null)
+  const [sessionOpts, setSessionOpts] = useState<AgentSessionOptionsResult | null>(null)
+  const [catalogModels, setCatalogModels] = useState<AgentSessionModelOption[]>([])
+  const [model, setModel] = useState<string>('')
+  const [effort, setEffort] = useState<string>('medium')
+  const [interactionMode, setInteractionMode] = useState<'default' | 'plan'>('default')
+  const [permissionMode, setPermissionMode] = useState<string>('own')
+  const [fastMode, setFastMode] = useState<boolean>(false)
 
-  const [turns, setTurns] = useState<AgentTurn[]>([]);
-  const [streaming, setStreaming] = useState(false);
-  const [loading, setLoading] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  // Live journal & session state
+  const [journalVersion, setJournalVersion] = useState(0)
+  const [optimisticMessages, setOptimisticMessages] = useState<ProjectedMessage[]>([])
+  const [serverWorking, setServerWorking] = useState<boolean | null>(null)
+  const [hasOlder, setHasOlder] = useState(false)
+  const [oldestCursor, setOldestCursor] = useState<AgentJournalCursor | null>(null)
+  const [loadingOlder, setLoadingOlder] = useState(false)
+  const [queuedMessages, setQueuedMessages] = useState<AgentSessionQueuedMessage[]>([])
+  const [queuePause, setQueuePause] = useState<AgentSessionQueuePause | null>(null)
+  const [backgroundTasks, setBackgroundTasks] = useState<AgentSessionBackgroundTask[]>([])
+  const [liveContextUsage, setLiveContextUsage] = useState<AgentSessionContextUsage | null>(null)
+  const [promptSuggestion, setPromptSuggestion] = useState<{ id: string; text: string } | null>(
+    null
+  )
+  const [threadGoal, setThreadGoal] = useState<AgentJournalThreadGoal | null>(null)
+  const [activityLabel, setActivityLabel] = useState<string | null>(null)
+  const [loading, setLoading] = useState(false)
+  const [busyAction, setBusyAction] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+
+  // Composer state
   const [input, setInput] = useState<string>(() =>
     typeof tab.metadata?.initialPrompt === 'string' ? tab.metadata.initialPrompt : ''
-  );
+  )
+  const [attachedSkills, setAttachedSkills] = useState<AgentSendSkillRef[]>([])
+  const [attachedImages, setAttachedImages] = useState<
+    Array<{ path: string; name: string }>
+  >([])
+  const [uploadingImage, setUploadingImage] = useState(false)
 
-  const [approval, setApproval] = useState<PendingApproval | null>(null);
-  const [question, setQuestion] = useState<PendingQuestion | null>(null);
-  const [questionAnswer, setQuestionAnswer] = useState('');
+  // Autocomplete popovers
+  const [slashCommands, setSlashCommands] = useState<AgentSessionSlashCommand[]>(
+    BUILTIN_SLASH_COMMANDS
+  )
+  const [slashOpen, setSlashOpen] = useState(false)
+  const [mentionOpen, setMentionOpen] = useState(false)
+  const [mentionQuery, setMentionQuery] = useState('')
+  const [mentionFiles, setMentionFiles] = useState<string[]>([])
 
-  const [slashOpen, setSlashOpen] = useState(false);
-  const [slashCommands, setSlashCommands] = useState<string[]>([
-    '/plan',
-    '/review',
-    '/compact',
-    '/clear',
-  ]);
+  // Transcript search & scroll
+  const [searchOpen, setSearchOpen] = useState(false)
+  const [searchQuery, setSearchQuery] = useState('')
+  const [searchIdx, setSearchIdx] = useState(0)
+  const [showJumpToLatest, setShowJumpToLatest] = useState(false)
 
-  const [vaultOpen, setVaultOpen] = useState(false);
-  const [vaultSessions, setVaultSessions] = useState<
-    Array<{ id: string; title?: string; agentId?: string; updatedAt?: string }>
-  >([]);
-  const [vaultLoading, setVaultLoading] = useState(false);
+  // Modals
+  const [contextModalOpen, setContextModalOpen] = useState(false)
+  const [mcpModalOpen, setMcpModalOpen] = useState(false)
+  const [usageModalOpen, setUsageModalOpen] = useState(false)
+  const [goalModalOpen, setGoalModalOpen] = useState(false)
+  const [vaultModalOpen, setVaultModalOpen] = useState(false)
+  const [renameModalOpen, setRenameModalOpen] = useState(false)
+  const [renameDraft, setRenameDraft] = useState(tab.title)
+  const [rewindTarget, setRewindTarget] = useState<{
+    itemId: string
+    canRestoreFiles: boolean
+    reason?: string
+  } | null>(null)
 
-  const scrollRef = useRef<HTMLDivElement>(null);
-  const composerRef = useRef<HTMLTextAreaElement>(null);
-  const slashMenuRef = useRef<HTMLDivElement>(null);
-  const fenceRef = useRef<string | null>(null);
-  const journalMapRef = useRef<Map<string, Record<string, unknown>>>(new Map());
+  // Refs
+  const scrollRef = useRef<HTMLDivElement>(null)
+  const composerRef = useRef<HTMLTextAreaElement>(null)
+  const fileInputRef = useRef<HTMLInputElement>(null)
+  const slashMenuRef = useRef<HTMLDivElement>(null)
+  const mentionMenuRef = useRef<HTMLDivElement>(null)
+  const fenceRef = useRef<number>(1)
+  const epochRef = useRef<string>('')
+  const journalMapRef = useRef<Map<string, AgentJournalRenderItem | Record<string, unknown>>>(
+    new Map()
+  )
+  const stickToBottomRef = useRef<boolean>(true)
+  const [elapsedTick, setElapsedTick] = useState(0)
 
-  const scrollToBottom = useCallback(() => {
+  const scrollToBottom = useCallback((force = false) => {
+    if (!force && !stickToBottomRef.current) return
     requestAnimationFrame(() => {
-      if (scrollRef.current) {
-        scrollRef.current.scrollTop = scrollRef.current.scrollHeight;
+      const el = scrollRef.current
+      if (el) {
+        el.scrollTop = el.scrollHeight
       }
-    });
-  }, []);
+    })
+  }, [])
 
-  const syncFromJournal = useCallback(() => {
-    const items = Array.from(journalMapRef.current.values());
-    const projected = projectJournal(items);
-    setTurns(projected.turns);
-    setApproval(projected.approval);
-    setQuestion(projected.question);
-    setStreaming(projected.streaming);
-    scrollToBottom();
-  }, [scrollToBottom]);
+  const applyPageState = useCallback(
+    (page: AgentSessionHistoryPage | undefined, mode: 'replace' | 'prepend') => {
+      if (!page) return
+      if (typeof page.fence === 'number' && page.fence >= 1) {
+        fenceRef.current = page.fence
+      }
+      if (typeof page.epoch === 'string' && page.epoch) {
+        epochRef.current = page.epoch
+      }
+      if (mode === 'replace') {
+        journalMapRef.current.clear()
+      }
+      if (Array.isArray(page.items)) {
+        for (const item of page.items) {
+          const key = String(item.itemId ?? (item as { id?: unknown }).id ?? '')
+          if (key) journalMapRef.current.set(key, item)
+        }
+      }
+      if (Array.isArray(page.removedItemIds)) {
+        for (const rid of page.removedItemIds) {
+          journalMapRef.current.delete(rid)
+        }
+      }
+      if (mode === 'replace' || mode === 'prepend') {
+        setHasOlder(Boolean(page.hasOlder))
+        setOldestCursor(page.window?.oldest ?? null)
+      }
+      if (mode === 'replace') {
+        if (page.queuedMessages !== undefined) {
+          setQueuedMessages(Array.isArray(page.queuedMessages) ? page.queuedMessages : [])
+        }
+        if (page.queuePause !== undefined) {
+          setQueuePause(page.queuePause ?? null)
+        }
+        if (page.backgroundTasks !== undefined) {
+          setBackgroundTasks(
+            Array.isArray(page.backgroundTasks?.tasks) ? page.backgroundTasks!.tasks! : []
+          )
+        }
+        if (typeof page.working === 'boolean') {
+          setServerWorking(page.working)
+        }
+        setOptimisticMessages([])
+      }
+      setJournalVersion((v) => v + 1)
+      if (mode === 'replace') scrollToBottom()
+    },
+    [scrollToBottom]
+  )
+
+  const refreshOptions = useCallback(async (sid: string) => {
+    try {
+      const opts = await agentApi.options(sid)
+      setSessionOpts(opts)
+      if (opts.current?.model) setModel(opts.current.model)
+      if (opts.current?.effort) setEffort(opts.current.effort)
+      if (opts.current?.interactionMode) setInteractionMode(opts.current.interactionMode)
+      if (opts.current?.permissionMode) setPermissionMode(opts.current.permissionMode)
+      if (typeof opts.current?.fastMode === 'boolean') setFastMode(opts.current.fastMode)
+      if (opts.contextUsage?.current) setLiveContextUsage(opts.contextUsage.current)
+      if (opts.threadGoal !== undefined) {
+        setThreadGoal(opts.threadGoal.current ?? null)
+      } else if (opts.reportedThreadGoal !== undefined) {
+        setThreadGoal(opts.reportedThreadGoal ?? null)
+      }
+    } catch {
+      // Optional live options refresh
+    }
+  }, [])
+
+  const refreshCommands = useCallback(async (sid: string) => {
+    try {
+      const res = await agentApi.commands(sid)
+      const dynamic = Array.isArray(res?.commands) ? res.commands : []
+      const merged = new Map<string, AgentSessionSlashCommand>()
+      for (const b of BUILTIN_SLASH_COMMANDS) merged.set(b.name, b)
+      for (const c of dynamic) {
+        if (c?.name) merged.set(c.name.replace(/^\//, ''), c)
+      }
+      setSlashCommands(Array.from(merged.values()))
+    } catch {
+      // Keep built-in commands
+    }
+  }, [])
+
+  // Project live timeline from journalMapRef
+  const projection = useMemo(
+    () =>
+      projectJournalItems(journalMapRef.current.values(), {
+        serverWorking,
+        optimisticMessages
+      }),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [journalVersion, serverWorking, optimisticMessages]
+  )
+
+  const streaming = projection.streaming
+  const activeContextUsage = liveContextUsage ?? projection.latestContextUsage
+
+  // Tick elapsed timer once per second while a turn is running
+  useEffect(() => {
+    if (!streaming || !projection.activeTurn?.startedAt) return
+    const t = setInterval(() => setElapsedTick((n) => n + 1), 1000)
+    return () => clearInterval(t)
+  }, [streaming, projection.activeTurn?.startedAt])
+
+  // Load registered structured agents on connect
+  useEffect(() => {
+    if (connStatus !== 'connected') return
+    let cancelled = false
+    void agentApi
+      .listRegisteredAgents()
+      .then((list) => {
+        if (!cancelled && list.length > 0) {
+          setRegisteredAgents(list)
+        }
+      })
+      .catch(() => {})
+    return () => {
+      cancelled = true
+    }
+  }, [connStatus])
+
+  // Load model catalog for drafting / pre-session picker
+  useEffect(() => {
+    if (connStatus !== 'connected') return
+    let cancelled = false
+    void agentApi
+      .modelCatalog(agentId, sessionId ?? undefined, worktreeTarget)
+      .then((res) => {
+        if (cancelled || !res || typeof res !== 'object') return
+        const rawList = Array.isArray((res as { models?: unknown[] }).models)
+          ? ((res as { models: unknown[] }).models as AgentSessionModelOption[])
+          : []
+        const valid = rawList.filter((m) => m && typeof m.id === 'string' && m.id)
+        setCatalogModels(valid)
+        if (!sessionId && valid.length > 0) {
+          const def = valid.find((m) => m.isDefault) ?? valid[0]!
+          setModel((prev) => (prev && valid.some((m) => m.id === prev) ? prev : def.id))
+        }
+      })
+      .catch(() => {})
+    return () => {
+      cancelled = true
+    }
+  }, [agentId, sessionId, worktreeTarget, connStatus])
 
   // Focus composer if tab opened with an initialPrompt handoff
   useEffect(() => {
     if (typeof tab.metadata?.initialPrompt === 'string' && tab.metadata.initialPrompt.trim()) {
-      setInput(tab.metadata.initialPrompt);
-      requestAnimationFrame(() => composerRef.current?.focus());
+      setInput(tab.metadata.initialPrompt)
+      requestAnimationFrame(() => composerRef.current?.focus())
     }
-  }, [tab.metadata?.initialPrompt]);
+  }, [tab.metadata?.initialPrompt])
 
-  // Dismiss slash popover on pointerdown outside
+  // Subscribe & hydrate journal when sessionId is active
   useEffect(() => {
-    if (!slashOpen) return;
-    const onPointerDown = (e: PointerEvent) => {
-      if (!slashMenuRef.current?.contains(e.target as Node)) {
-        setSlashOpen(false);
-      }
-    };
-    window.addEventListener('pointerdown', onPointerDown);
-    return () => window.removeEventListener('pointerdown', onPointerDown);
-  }, [slashOpen]);
+    if (connStatus !== 'connected' || !sessionId) return
+    let cancelled = false
 
-  // Load model catalog when agent or worktree changes (without `model` in deps!)
-  useEffect(() => {
-    if (connStatus !== 'connected') return;
-    let cancelled = false;
-    void agentApi
-      .modelCatalog(agentId, sessionId ?? undefined, worktreeTarget)
-      .then((res) => {
-        if (cancelled) return;
-        const list = Array.isArray(res)
-          ? res
-          : Array.isArray((res as { models?: unknown[] })?.models)
-            ? (res as { models: unknown[] }).models
-            : [];
-        const names = list
-          .map((m) =>
-            typeof m === 'string'
-              ? m
-              : (m as { id?: string; name?: string })?.id ||
-                (m as { name?: string })?.name ||
-                ''
-          )
-          .filter(Boolean);
-        setModels(names);
-        setModel((prev) => (prev && names.includes(prev) ? prev : names[0] ?? ''));
-      })
-      .catch(() => {
-        // Optional catalog; host default model will be used
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [agentId, sessionId, worktreeTarget, connStatus]);
+    setLoading(journalMapRef.current.size === 0)
+    setError(null)
 
-  // Load history + subscribe to real Orca AgentSessionSubscribeEvent journal stream
-  useEffect(() => {
-    if (connStatus !== 'connected' || !sessionId) return;
-    let cancelled = false;
-    journalMapRef.current.clear();
-
-    setLoading(true);
-    setError(null);
+    void refreshOptions(sessionId)
+    void refreshCommands(sessionId)
 
     void agentApi
-      .history(sessionId, 'tail', undefined, 100)
+      .history(sessionId, 'tail', undefined, 75)
       .then((res) => {
-        if (cancelled) return;
-        const obj = res && typeof res === 'object' ? (res as Record<string, unknown>) : null;
-        if (typeof obj?.fence === 'string') {
-          fenceRef.current = obj.fence;
+        if (cancelled) return
+        if (typeof res?.fence === 'number' && res.fence >= 1) {
+          fenceRef.current = res.fence
         }
-        const pageItems = Array.isArray((obj?.page as Record<string, unknown> | undefined)?.items)
-          ? ((obj!.page as Record<string, unknown>).items as Array<Record<string, unknown>>)
-          : Array.isArray(obj?.items)
-            ? (obj!.items as Array<Record<string, unknown>>)
-            : Array.isArray(obj?.turns)
-              ? (obj!.turns as Array<Record<string, unknown>>)
-              : Array.isArray(obj?.messages)
-                ? (obj!.messages as Array<Record<string, unknown>>)
-                : Array.isArray(res)
-                  ? (res as Array<Record<string, unknown>>)
-                  : [];
-
-        if (pageItems.length > 0) {
-          journalMapRef.current.clear();
-          pageItems.forEach((item, idx) => {
-            const key = String(item.id ?? item.itemId ?? `hist-${idx}`);
-            journalMapRef.current.set(key, item);
-          });
-          syncFromJournal();
+        if (res?.page) {
+          applyPageState(res.page, 'replace')
         }
       })
       .catch((err) => {
         if (!cancelled) {
-          setError(
-            err instanceof Error ? err.message : 'Failed to load agent session history'
-          );
+          setError(err instanceof Error ? err.message : 'Failed to load conversation history')
         }
       })
       .finally(() => {
-        if (!cancelled) setLoading(false);
-      });
-
-    void agentApi
-      .commands(sessionId)
-      .then((res) => {
-        if (cancelled) return;
-        const list = Array.isArray(res)
-          ? res
-          : Array.isArray((res as { commands?: unknown[] })?.commands)
-            ? (res as { commands: unknown[] }).commands
-            : [];
-        const cmds = list
-          .map((c) => (typeof c === 'string' ? c : (c as { name?: string })?.name || ''))
-          .filter(Boolean)
-          .map((c) => (c.startsWith('/') ? c : `/${c}`));
-        if (cmds.length > 0) setSlashCommands(cmds);
+        if (!cancelled) setLoading(false)
       })
-      .catch(() => {});
 
     const sub = agentApi.subscribe(sessionId, {
       onData: (evt) => {
-        if (cancelled || !evt || typeof evt !== 'object') return;
-        const e = evt as Record<string, unknown>;
-        const type = String(e.type ?? e.event ?? '');
+        if (cancelled || !evt || typeof evt !== 'object') return
+        const e = evt as Record<string, unknown>
+        const type = String(e.type ?? '')
 
-        if (typeof e.fence === 'string') {
-          fenceRef.current = e.fence;
+        if (typeof e.fence === 'number' && e.fence >= 1) {
+          fenceRef.current = e.fence
         }
 
-        // Canonical orca-new journal protocol frames: snapshot | reset | batch | end
         if (type === 'snapshot' || type === 'reset') {
-          const page = e.page as { items?: Array<Record<string, unknown>> } | undefined;
-          const items = Array.isArray(page?.items)
-            ? page.items
-            : Array.isArray(e.items)
-              ? (e.items as Array<Record<string, unknown>>)
-              : [];
-          journalMapRef.current.clear();
-          items.forEach((item, idx) => {
-            const key = String(item.id ?? item.itemId ?? `snap-${idx}`);
-            journalMapRef.current.set(key, item);
-          });
-          syncFromJournal();
-          return;
+          const page = e.page as AgentSessionHistoryPage | undefined
+          applyPageState(page, 'replace')
+          if (e.queuedMessages !== undefined) {
+            setQueuedMessages(
+              Array.isArray(e.queuedMessages)
+                ? (e.queuedMessages as AgentSessionQueuedMessage[])
+                : []
+            )
+          }
+          if (e.queuePause !== undefined) {
+            setQueuePause((e.queuePause as AgentSessionQueuePause | null) ?? null)
+          }
+          if (e.backgroundTasks !== undefined) {
+            const bt = e.backgroundTasks as { tasks?: AgentSessionBackgroundTask[] } | null
+            setBackgroundTasks(Array.isArray(bt?.tasks) ? bt!.tasks! : [])
+          }
+          if (e.commandsChanged) void refreshCommands(sessionId)
+          setLoading(false)
+          return
         }
 
         if (type === 'batch') {
-          const batch = (e.batch ?? e) as {
-            items?: Array<Record<string, unknown>>;
-            removedItemIds?: string[];
-          };
+          const batch = (e.batch ?? {}) as {
+            items?: AgentJournalRenderItem[]
+            removedItemIds?: string[]
+          }
           if (Array.isArray(batch.removedItemIds)) {
             for (const rid of batch.removedItemIds) {
-              journalMapRef.current.delete(rid);
+              journalMapRef.current.delete(rid)
             }
           }
           if (Array.isArray(batch.items)) {
             for (const item of batch.items) {
-              const key = String(item.id ?? item.itemId ?? `batch-${Date.now()}`);
-              journalMapRef.current.set(key, item);
+              const key = String(item.itemId ?? (item as { id?: unknown }).id ?? '')
+              if (key) journalMapRef.current.set(key, item)
             }
           }
-          syncFromJournal();
-          return;
+          if (typeof e.working === 'boolean') {
+            setServerWorking(e.working)
+          }
+          if (e.queuedMessages !== undefined) {
+            setQueuedMessages(
+              Array.isArray(e.queuedMessages)
+                ? (e.queuedMessages as AgentSessionQueuedMessage[])
+                : []
+            )
+          }
+          if (e.queuePause !== undefined) {
+            setQueuePause((e.queuePause as AgentSessionQueuePause | null) ?? null)
+          }
+          if (e.backgroundTasks !== undefined) {
+            const bt = e.backgroundTasks as { tasks?: AgentSessionBackgroundTask[] } | null
+            setBackgroundTasks(Array.isArray(bt?.tasks) ? bt!.tasks! : [])
+          }
+          if (e.promptSuggestion !== undefined) {
+            setPromptSuggestion(
+              (e.promptSuggestion as { id: string; text: string } | null) ?? null
+            )
+          }
+          if (e.contextUsage !== undefined) {
+            setLiveContextUsage((e.contextUsage as AgentSessionContextUsage | null) ?? null)
+          }
+          if (e.activity !== undefined) {
+            const act = e.activity as Record<string, unknown> | null
+            if (!act) setActivityLabel(null)
+            else if (typeof act.label === 'string') setActivityLabel(act.label)
+            else if (typeof act.kind === 'string') setActivityLabel(act.kind)
+          }
+          if (e.commandsChanged) void refreshCommands(sessionId)
+
+          setOptimisticMessages([])
+          setJournalVersion((v) => v + 1)
+          scrollToBottom()
+          return
         }
 
         if (type === 'end') {
-          setStreaming(false);
-          setTurns((prev) =>
-            prev.map((t) => (t.streaming ? { ...t, streaming: false } : t))
-          );
-          return;
-        }
-
-        // Fallback compatibility for delta-style test payloads
-        if (type === 'delta' || type === 'text_delta' || typeof e.delta === 'string') {
-          const chunk = String(e.delta ?? e.text ?? '');
-          setStreaming(true);
-          setTurns((prev) => {
-            const last = prev[prev.length - 1];
-            if (last && last.role === 'assistant' && last.streaming) {
-              return [...prev.slice(0, -1), { ...last, text: last.text + chunk }];
-            }
-            return [
-              ...prev,
-              {
-                id: String(e.turnId ?? `turn-${Date.now()}`),
-                role: 'assistant',
-                text: chunk,
-                streaming: true,
-                timestamp: new Date().toISOString(),
-              },
-            ];
-          });
-          scrollToBottom();
-        } else if (type === 'tool_call' || type === 'tool_update') {
-          const tool = (e.toolCall ?? e.tool ?? e) as AgentToolCall;
-          if (!tool?.name) return;
-          setTurns((prev) => {
-            const last = prev[prev.length - 1];
-            if (last && last.role === 'assistant') {
-              const existing = last.toolCalls ?? [];
-              const idx = existing.findIndex((t) => t.id === tool.id);
-              const nextTools =
-                idx >= 0
-                  ? existing.map((t, i) => (i === idx ? { ...t, ...tool } : t))
-                  : [...existing, tool];
-              return [...prev.slice(0, -1), { ...last, toolCalls: nextTools }];
-            }
-            return [
-              ...prev,
-              {
-                id: `turn-${Date.now()}`,
-                role: 'assistant',
-                text: '',
-                toolCalls: [tool],
-                streaming: true,
-              },
-            ];
-          });
-          scrollToBottom();
-        } else if (type === 'approval_request') {
-          setApproval({
-            itemId: String(e.itemId ?? e.requestId ?? e.id ?? ''),
-            revision: typeof e.revision === 'number' ? e.revision : 1,
-            toolName: typeof e.toolName === 'string' ? e.toolName : undefined,
-            description: typeof e.description === 'string' ? e.description : undefined,
-            input: e.input,
-            options: normalizeOptions(e.options).length
-              ? normalizeOptions(e.options)
-              : [
-                  { id: 'approve', label: 'Approve' },
-                  { id: 'deny', label: 'Deny' },
-                ],
-          });
-          scrollToBottom();
-        } else if (type === 'question') {
-          setQuestion({
-            itemId: String(e.itemId ?? e.requestId ?? e.id ?? ''),
-            revision: typeof e.revision === 'number' ? e.revision : 1,
-            prompt: String(e.prompt ?? e.question ?? 'Agent needs your input:'),
-            options: normalizeOptions(e.options),
-          });
-          scrollToBottom();
-        } else if (type === 'done' || type === 'turn_complete' || type === 'idle') {
-          setStreaming(false);
-          setTurns((prev) =>
-            prev.map((t) => (t.streaming ? { ...t, streaming: false } : t))
-          );
-        } else if (type === 'error') {
-          setStreaming(false);
-          setError(String(e.message ?? e.error ?? 'Agent error'));
+          setServerWorking(false)
+          setActivityLabel(null)
         }
       },
       onError: (err) => {
         if (!cancelled) {
-          setStreaming(false);
-          setError(err.message);
+          setServerWorking(false)
+          setError(err.message)
         }
-      },
-    });
+      }
+    })
 
     return () => {
-      cancelled = true;
-      sub.unsubscribe();
-      void agentApi.unsubscribe(sessionId).catch(() => {});
-    };
-  }, [connStatus, sessionId, scrollToBottom, syncFromJournal]);
+      cancelled = true
+      sub.unsubscribe()
+      void agentApi.unsubscribe(sessionId).catch(() => {})
+    }
+  }, [connStatus, sessionId, applyPageState, refreshCommands, refreshOptions, scrollToBottom])
 
-  const buildSessionOptions = (): Record<string, string> => {
-    const opts: Record<string, string> = { reasoningEffort: effort };
-    if (model) opts.model = model;
-    return opts;
-  };
+  // Dismiss autocomplete popovers on outside click
+  useEffect(() => {
+    if (!slashOpen && !mentionOpen) return
+    const onDown = (e: PointerEvent) => {
+      const target = e.target as Node
+      if (slashOpen && !slashMenuRef.current?.contains(target)) setSlashOpen(false)
+      if (mentionOpen && !mentionMenuRef.current?.contains(target)) setMentionOpen(false)
+    }
+    window.addEventListener('pointerdown', onDown)
+    return () => window.removeEventListener('pointerdown', onDown)
+  }, [slashOpen, mentionOpen])
 
-  const handleSend = async () => {
-    const text = input.trim();
-    if (!text || streaming) return;
-    setError(null);
-    setInput('');
-    setSlashOpen(false);
-    nativeBridge.haptic('light');
+  // File search for `@` mention popover
+  useEffect(() => {
+    if (!mentionOpen || !worktreeTarget || connStatus !== 'connected') {
+      setMentionFiles([])
+      return
+    }
+    let cancelled = false
+    const timer = setTimeout(() => {
+      void filesApi
+        .searchPaths(worktreeTarget, mentionQuery)
+        .then((paths) => {
+          if (!cancelled) setMentionFiles(paths.slice(0, 15))
+        })
+        .catch(() => {
+          if (!cancelled) setMentionFiles([])
+        })
+    }, 140)
+    return () => {
+      cancelled = true
+      clearTimeout(timer)
+    }
+  }, [mentionOpen, mentionQuery, worktreeTarget, connStatus])
 
-    const optimisticUserTurn: AgentTurn = {
-      id: `user-${Date.now()}`,
-      role: 'user',
-      text,
-      timestamp: new Date().toISOString(),
-    };
-    setTurns((prev) => [...prev, optimisticUserTurn]);
-    setStreaming(true);
-    scrollToBottom();
+  // Available models & effort choices (honoring model ceiling: never auto-select high)
+  const availableModels = useMemo(() => {
+    const list = sessionOpts?.models && sessionOpts.models.length > 0 ? sessionOpts.models : catalogModels
+    return list
+  }, [sessionOpts?.models, catalogModels])
+
+  const selectedModelObj = useMemo(
+    () => availableModels.find((m) => m.id === model),
+    [availableModels, model]
+  )
+
+  const effortChoices = useMemo(() => {
+    const raw = selectedModelObj?.chatEfforts ?? selectedModelObj?.efforts ?? []
+    const allowed = raw.filter((e) => e.id === 'low' || e.id === 'medium')
+    if (allowed.length > 0) return allowed
+    return [
+      { id: 'low', label: 'Low' },
+      { id: 'medium', label: 'Medium' }
+    ]
+  }, [selectedModelObj])
+
+  const agentOptions = useMemo(() => {
+    if (registeredAgents.length > 0) {
+      return registeredAgents.map((a) => ({ id: a.agent, label: formatAgentName(a.agent) }))
+    }
+    return [...FALLBACK_CHAT_AGENTS]
+  }, [registeredAgents])
+
+  // Transcript search matches
+  const searchMatches = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase()
+    if (!q) return [] as string[]
+    return projection.items
+      .filter((it) => {
+        if (it.kind === 'message') return it.text.toLowerCase().includes(q)
+        if (it.kind === 'tool-call') {
+          return (
+            it.name.toLowerCase().includes(q) ||
+            (it.outputHead?.toLowerCase().includes(q) ?? false)
+          )
+        }
+        return false
+      })
+      .map((it) => it.itemId)
+  }, [projection.items, searchQuery])
+
+  const activeSearchMatchId =
+    searchMatches.length > 0 ? searchMatches[searchIdx % searchMatches.length] : null
+
+  useEffect(() => {
+    if (!activeSearchMatchId) return
+    const el = document.getElementById(`chat-item-${activeSearchMatchId}`)
+    el?.scrollIntoView({ behavior: 'smooth', block: 'center' })
+  }, [activeSearchMatchId])
+
+  /* ------------------------------- Actions -------------------------------- */
+
+  const handleLoadOlder = async () => {
+    if (!sessionId || !oldestCursor || loadingOlder) return
+    setLoadingOlder(true)
+    try {
+      const res = await agentApi.history(sessionId, 'before', oldestCursor, 75)
+      if (res?.page) applyPageState(res.page, 'prepend')
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to load earlier messages')
+    } finally {
+      setLoadingOlder(false)
+    }
+  }
+
+  const handleOptionChange = async (key: string, value: string) => {
+    if (key === 'model') setModel(value)
+    if (key === 'effort') setEffort(value)
+    if (key === 'interactionMode') setInteractionMode(value as 'default' | 'plan')
+    if (key === 'permissionMode') setPermissionMode(value)
+    if (key === 'fastMode') setFastMode(value === 'true')
+
+    if (!sessionId) return
+    try {
+      const res = await agentApi.setOption(sessionId, key, value, fenceRef.current)
+      fenceRef.current = res.fence
+      void refreshOptions(sessionId)
+    } catch (err) {
+      setError(err instanceof Error ? err.message : `Failed to set ${key}`)
+    }
+  }
+
+  const runSlashAction = async (rawLine: string): Promise<boolean> => {
+    const trimmed = rawLine.trim()
+    if (!trimmed.startsWith('/')) return false
+    const [cmdRaw, ...rest] = trimmed.slice(1).split(/\s+/)
+    const cmd = (cmdRaw ?? '').toLowerCase()
+    const argText = rest.join(' ').trim()
+
+    if (cmd === 'mcp') {
+      setMcpModalOpen(true)
+      return true
+    }
+    if (cmd === 'usage') {
+      setUsageModalOpen(true)
+      return true
+    }
+    if (cmd === 'goal') {
+      setGoalModalOpen(true)
+      return true
+    }
+    if (cmd === 'resume') {
+      setVaultModalOpen(true)
+      return true
+    }
+    if ((cmd === 'clear' || cmd === 'compact') && sessionId) {
+      setError(null)
+      try {
+        const res = await agentApi.conversationCommand({
+          sessionId,
+          command: cmd,
+          ...(cmd === 'compact' && argText ? { instructions: argText } : {}),
+          ...(cmd === 'compact' &&
+          streaming &&
+          orcaRpc.hasServerCapability('agent-session.queued-commands.v1')
+            ? { delivery: 'queue-if-active' }
+            : {}),
+          expectedRuntimeFence: fenceRef.current
+        })
+        fenceRef.current = res.fence
+        const replacement = (res.value as { replacementSessionId?: string })?.replacementSessionId
+        if (cmd === 'clear' && replacement) {
+          journalMapRef.current.clear()
+          setSessionId(replacement)
+          updateTab(paneId, tab.id, { sessionId: replacement })
+        }
+      } catch (err) {
+        setError(err instanceof Error ? err.message : `/${cmd} failed`)
+      }
+      return true
+    }
+    return false
+  }
+
+  const buildDraftOptions = (): Record<string, string> => {
+    const opts: Record<string, string> = {}
+    if (model) opts.model = model
+    if (effort) opts.effort = effort
+    if (interactionMode !== 'default') opts.interactionMode = interactionMode
+    if (permissionMode && permissionMode !== 'own') opts.permissionMode = permissionMode
+    if (fastMode) opts.fastMode = 'true'
+    return opts
+  }
+
+  const handleSend = async (overrideText?: string) => {
+    const text = (overrideText ?? input).trim()
+    if (!text && attachedImages.length === 0) return
+
+    setSlashOpen(false)
+    setMentionOpen(false)
+    setPromptSuggestion(null)
+
+    // Handle built-in slash commands before sending as chat message
+    if (!overrideText && text.startsWith('/') && attachedImages.length === 0) {
+      const handled = await runSlashAction(text)
+      if (handled) {
+        setInput('')
+        return
+      }
+    }
+
+    setError(null)
+    if (!overrideText) setInput('')
+    const sendSkills = [...attachedSkills]
+    const sendImages = [...attachedImages]
+    setAttachedSkills([])
+    setAttachedImages([])
+    nativeBridge.haptic('light')
+
+    const blocks: AgentSendBlock[] = []
+    if (text) blocks.push({ type: 'text', text })
+    for (const img of sendImages) {
+      blocks.push({ type: 'image-ref', path: img.path, alt: img.name })
+    }
+
+    const shouldQueue = Boolean(sessionId && streaming)
+    if (!shouldQueue) {
+      const optMsg: ProjectedMessage = {
+        kind: 'message',
+        itemId: `opt-${Date.now()}`,
+        sequence: Number.MAX_SAFE_INTEGER - 1,
+        observedAt: Date.now(),
+        role: 'user',
+        text,
+        images: sendImages.map((i) => ({ path: i.path, alt: i.name })),
+        skills: sendSkills.length > 0 ? sendSkills : undefined,
+        optimistic: true
+      }
+      setOptimisticMessages((prev) => [...prev, optMsg])
+      setServerWorking(true)
+      stickToBottomRef.current = true
+      scrollToBottom(true)
+    }
 
     try {
-      const options = buildSessionOptions();
+      const options = buildDraftOptions()
       if (!sessionId) {
         if (!worktreeTarget) {
-          throw new Error('Select a worktree in the sidebar before starting an AI agent session.');
+          throw new Error('Select a project or worktree in the sidebar before starting a chat.')
         }
-        // Pass firstMessage directly into agentSession.create to avoid create/subscribe race
         const created = await agentApi.create({
           worktree: worktreeTarget,
           agent: agentId,
-          prompt: text,
-          options,
-        });
-        const nextId = created.id;
-        setSessionId(nextId);
+          blocks,
+          skills: sendSkills.length > 0 ? sendSkills : undefined,
+          options
+        })
+        fenceRef.current = created.fence ?? 1
+        if (created.page) {
+          applyPageState(created.page, 'replace')
+        }
+        setSessionId(created.id)
         updateTab(paneId, tab.id, {
-          sessionId: nextId,
+          sessionId: created.id,
           agentId,
-          title: created.title || `${agentId} · chat`,
-        });
+          title: created.title || `${formatAgentName(agentId)} · chat`
+        })
       } else {
-        await agentApi.send({
+        const res = await agentApi.send({
           sessionId,
-          text,
-          options,
-          expectedRuntimeFence: fenceRef.current,
-        });
+          blocks,
+          skills: sendSkills.length > 0 ? sendSkills : undefined,
+          ...(shouldQueue ? { delivery: 'queue-if-active' as const } : {}),
+          expectedRuntimeFence: fenceRef.current
+        })
+        fenceRef.current = res.fence
       }
     } catch (err) {
-      setStreaming(false);
-      setError(err instanceof Error ? err.message : 'Failed to send prompt');
+      if (!shouldQueue) {
+        setOptimisticMessages([])
+        setServerWorking(false)
+      }
+      if (!overrideText) setInput(text)
+      setError(err instanceof Error ? err.message : 'Failed to send message')
     }
-  };
+  }
 
   const handleCancel = async () => {
-    if (!sessionId) return;
-    nativeBridge.haptic('medium');
+    if (!sessionId) return
+    nativeBridge.haptic('medium')
     try {
-      await agentApi.cancel(sessionId, fenceRef.current);
+      const res = await agentApi.cancel(sessionId, fenceRef.current)
+      fenceRef.current = res.fence
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to stop turn')
     } finally {
-      setStreaming(false);
+      setServerWorking(false)
     }
-  };
+  }
 
-  const handleApproval = async (optionId: string) => {
-    if (!sessionId || !approval) return;
-    const isApprove = optionId.toLowerCase().includes('approv') || optionId.toLowerCase().includes('allow');
-    nativeBridge.haptic(isApprove ? 'success' : 'warning');
-    const req = approval;
-    setApproval(null);
+  const handleApprovalRespond = async (
+    itemId: string,
+    revision: number,
+    optionId: string,
+    feedback?: string
+  ) => {
+    if (!sessionId) return
+    setBusyAction(true)
+    setError(null)
     try {
-      await agentApi.respondToApproval({
+      const res = await agentApi.respondToApproval({
         sessionId,
-        itemId: req.itemId,
-        expectedRevision: req.revision,
+        itemId,
+        expectedRevision: revision,
         optionId,
-        expectedRuntimeFence: fenceRef.current,
-      });
+        feedback,
+        expectedRuntimeFence: fenceRef.current
+      })
+      fenceRef.current = res.fence
     } catch (err) {
-      setError(
-        err instanceof Error ? err.message : 'Failed to respond to approval'
-      );
-    }
-  };
-
-  const handleAnswerQuestion = async (answerText: string, optionId?: string) => {
-    if (!sessionId || !question || (!answerText.trim() && !optionId)) return;
-    nativeBridge.haptic('light');
-    const q = question;
-    setQuestion(null);
-    setQuestionAnswer('');
-    try {
-      await agentApi.respondToQuestion({
-        sessionId,
-        itemId: q.itemId,
-        expectedRevision: q.revision,
-        ...(optionId ? { optionId } : {}),
-        ...(answerText.trim() ? { answers: answerText.trim() } : {}),
-        expectedRuntimeFence: fenceRef.current,
-      });
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to answer question');
-    }
-  };
-
-  const openVaultModal = async () => {
-    setVaultOpen(true);
-    setVaultLoading(true);
-    try {
-      const res = await agentApi.listVaultSessions(
-        tab.cwd ? [tab.cwd] : undefined,
-        30
-      );
-      const list = Array.isArray(res)
-        ? res
-        : Array.isArray((res as { sessions?: unknown[] })?.sessions)
-          ? (res as { sessions: unknown[] }).sessions
-          : [];
-      setVaultSessions(
-        list as Array<{
-          id: string;
-          title?: string;
-          agentId?: string;
-          updatedAt?: string;
-        }>
-      );
-    } catch {
-      setVaultSessions([]);
+      setError(err instanceof Error ? err.message : 'Failed to respond to approval')
     } finally {
-      setVaultLoading(false);
+      setBusyAction(false)
     }
-  };
+  }
+
+  const handleQuestionRespond = async (
+    itemId: string,
+    revision: number,
+    payload: { optionId?: string; answers?: AgentSessionQuestionAnswer[] }
+  ) => {
+    if (!sessionId) return
+    setBusyAction(true)
+    setError(null)
+    try {
+      const res = await agentApi.respondToQuestion({
+        sessionId,
+        itemId,
+        expectedRevision: revision,
+        ...payload,
+        expectedRuntimeFence: fenceRef.current
+      })
+      fenceRef.current = res.fence
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to answer question')
+    } finally {
+      setBusyAction(false)
+    }
+  }
+
+  const handleLoadFullOutput = useCallback(
+    async (itemId: string): Promise<string | null> => {
+      if (!sessionId) return null
+      try {
+        const res = await agentApi.item(sessionId, itemId)
+        return extractFullTextFromItem(res?.item ?? null)
+      } catch {
+        return null
+      }
+    },
+    [sessionId]
+  )
+
+  const handleOpenRewind = async (itemId: string) => {
+    if (!sessionId) return
+    try {
+      const check = await agentApi.rewindCheckpoint(sessionId, itemId)
+      setRewindTarget({
+        itemId,
+        canRestoreFiles: Boolean(check?.canRestoreFiles),
+        reason: check?.reason
+      })
+    } catch {
+      setRewindTarget({ itemId, canRestoreFiles: false })
+    }
+  }
+
+  const handleConfirmRewind = async (restoreFiles: boolean) => {
+    if (!sessionId || !rewindTarget) return
+    setBusyAction(true)
+    setError(null)
+    try {
+      const res = await agentApi.rewind({
+        sessionId,
+        itemId: rewindTarget.itemId,
+        expectedEpoch: epochRef.current || '0',
+        restoreFiles,
+        expectedRuntimeFence: fenceRef.current
+      })
+      fenceRef.current = res.fence
+      setRewindTarget(null)
+      nativeBridge.haptic('success')
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Rewind failed')
+    } finally {
+      setBusyAction(false)
+    }
+  }
+
+  const handleForkFromItem = async (throughItemId: string) => {
+    if (!sessionId || !worktreeTarget) return
+    setBusyAction(true)
+    setError(null)
+    try {
+      const forked = await agentApi.create({
+        worktree: worktreeTarget,
+        agent: agentId,
+        forkFrom: { sessionId, throughItemId }
+      })
+      nativeBridge.haptic('success')
+      openTab(
+        {
+          kind: 'agent-session',
+          sessionId: forked.id,
+          agentId,
+          title: `${tab.title} (fork)`,
+          worktreeId: tab.worktreeId,
+          cwd: tab.cwd
+        },
+        paneId
+      )
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to fork conversation')
+    } finally {
+      setBusyAction(false)
+    }
+  }
+
+  const handleContinueInTerminal = async () => {
+    nativeBridge.haptic('light')
+    if (sessionId && tab.worktreeId) {
+      try {
+        const prep = await agentApi.prepareSessionResume({
+          sourceChat: { sessionId, workspaceId: tab.worktreeId },
+          fork: true
+        })
+        const providerId = typeof prep?.sessionId === 'string' ? prep.sessionId : ''
+        if (providerId) {
+          openTab(
+            {
+              kind: 'terminal',
+              title: `${formatAgentName(agentId)} · CLI`,
+              agentId,
+              worktreeId: tab.worktreeId,
+              cwd: tab.cwd,
+              metadata: {
+                resumeProviderSession: {
+                  key: providerSessionKeyForAgent(agentId),
+                  id: providerId,
+                  ...(typeof prep.filePath === 'string' &&
+                  (agentId === 'pi' || agentId === 'prime-agent')
+                    ? { transcriptPath: prep.filePath }
+                    : {})
+                }
+              }
+            },
+            paneId
+          )
+          return
+        }
+      } catch {
+        // Fall through to launching fresh Agent Terminal in this worktree
+      }
+    }
+    openTab(
+      {
+        kind: 'terminal',
+        title: `${formatAgentName(agentId)} · TUI`,
+        agentId,
+        worktreeId: tab.worktreeId,
+        cwd: tab.cwd
+      },
+      paneId
+    )
+  }
+
+  const handleUploadFiles = async (files: FileList | null) => {
+    if (!files || files.length === 0) return
+    if (!sessionId) {
+      setError('Send a first message or open a session before uploading image attachments.')
+      return
+    }
+    setUploadingImage(true)
+    setError(null)
+    try {
+      for (const file of Array.from(files)) {
+        const buf = new Uint8Array(await file.arrayBuffer())
+        const uploaded = await agentApi.uploadAttachment(sessionId, {
+          name: file.name,
+          bytes: buf
+        })
+        setAttachedImages((prev) => [...prev, uploaded])
+      }
+      nativeBridge.haptic('success')
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to upload attachment')
+    } finally {
+      setUploadingImage(false)
+      if (fileInputRef.current) fileInputRef.current.value = ''
+    }
+  }
+
+  const handleInputChange = (val: string) => {
+    setInput(val)
+    if (val.startsWith('/') && !val.includes(' ')) {
+      setSlashOpen(true)
+      setMentionOpen(false)
+      return
+    }
+    setSlashOpen(false)
+
+    const atMatch = val.match(/(?:^|\s)@([^\s]*)$/)
+    if (atMatch) {
+      setMentionQuery(atMatch[1] ?? '')
+      setMentionOpen(true)
+    } else {
+      setMentionOpen(false)
+    }
+  }
+
+  const insertFileMention = (filePath: string) => {
+    const replaced = input.replace(/(^|\s)@([^\s]*)$/, `$1@${filePath} `)
+    setInput(replaced)
+    setMentionOpen(false)
+    composerRef.current?.focus()
+  }
+
+  const selectSlashCommand = (cmd: AgentSessionSlashCommand) => {
+    if (cmd.kind === 'skill' && cmd.path) {
+      setAttachedSkills((prev) =>
+        prev.some((s) => s.path === cmd.path) ? prev : [...prev, { name: cmd.name, path: cmd.path! }]
+      )
+      setInput('')
+    } else {
+      setInput(`/${cmd.name} `)
+    }
+    setSlashOpen(false)
+    composerRef.current?.focus()
+  }
+
+  const filteredSlashCommands = useMemo(() => {
+    const q = input.startsWith('/') ? input.slice(1).toLowerCase() : ''
+    return slashCommands.filter(
+      (c) =>
+        !q ||
+        c.name.toLowerCase().includes(q) ||
+        (c.description?.toLowerCase().includes(q) ?? false)
+    )
+  }, [slashCommands, input])
+
+  const elapsedSeconds = useMemo(() => {
+    void elapsedTick
+    if (!streaming || !projection.activeTurn?.startedAt) return null
+    return Math.max(0, Math.floor((Date.now() - projection.activeTurn.startedAt) / 1000))
+  }, [streaming, projection.activeTurn?.startedAt, elapsedTick])
+
+  const contextPct =
+    typeof activeContextUsage?.percentage === 'number'
+      ? Math.min(100, Math.round(activeContextUsage.percentage))
+      : activeContextUsage?.usedTokens && activeContextUsage?.windowTokens
+        ? Math.min(100, Math.round((activeContextUsage.usedTokens / activeContextUsage.windowTokens) * 100))
+        : null
+
+  const canRewind = Boolean(sessionId && sessionOpts?.rewind?.supported)
+  const canFork = Boolean(sessionId && sessionOpts?.forkSupport !== 'unsupported')
+  const canCompact = Boolean(
+    sessionId &&
+      (!sessionOpts?.conversationCommands ||
+        sessionOpts.conversationCommands.includes('compact'))
+  )
 
   return (
-    <div className="flex flex-col h-full w-full min-h-0 bg-editor-surface overflow-hidden">
+    <div className="flex flex-col h-full w-full min-h-0 bg-editor-surface overflow-hidden relative">
       {/* Top Controls Bar */}
-      <div className="flex items-center justify-between gap-2 px-3 h-10 border-b border-border bg-sidebar/80 shrink-0 overflow-x-auto orca-scroll select-none">
+      <div className="flex items-center justify-between gap-2 px-3 h-10 border-b border-border bg-sidebar/85 shrink-0 overflow-x-auto orca-scroll select-none">
         <div className="flex items-center gap-1.5 shrink-0">
           <div className="w-6 h-6 rounded-[7px] bg-ai-action/15 border border-ai-action/30 flex items-center justify-center text-ai-action shrink-0">
             <Bot className="w-3.5 h-3.5" />
           </div>
+
+          {/* Agent Picker (editable before first send) */}
           <select
             aria-label="Select AI Agent"
             value={agentId}
+            disabled={Boolean(sessionId)}
             onChange={(e) => {
-              setAgentId(e.target.value);
-              setModel('');
+              setAgentId(e.target.value)
+              setModel('')
             }}
-            className="h-7 px-2.5 rounded-[8px] bg-card border border-border text-xs font-medium text-foreground focus:outline-none focus:ring-2 focus:ring-ring/40"
+            className="h-7 px-2 rounded-[8px] bg-card border border-border text-xs font-medium text-foreground focus:outline-none focus:ring-2 focus:ring-ring/40 disabled:opacity-75"
           >
-            {AGENTS.map((a) => (
+            {agentOptions.map((a) => (
               <option key={a.id} value={a.id}>
                 {a.label}
               </option>
             ))}
           </select>
 
-          {models.length > 0 && (
+          {/* Dynamic Model Picker */}
+          {availableModels.length > 0 && (
             <select
               aria-label="Select Model"
               value={model}
-              onChange={(e) => setModel(e.target.value)}
-              className="h-7 px-2.5 rounded-[8px] bg-card border border-border text-xs font-mono text-foreground max-w-[165px] focus:outline-none focus:ring-2 focus:ring-ring/40"
+              onChange={(e) => void handleOptionChange('model', e.target.value)}
+              className="h-7 px-2 rounded-[8px] bg-card border border-border text-xs font-mono text-foreground max-w-[165px] focus:outline-none focus:ring-2 focus:ring-ring/40"
             >
-              {models.map((m) => (
-                <option key={m} value={m}>
-                  {m}
+              {availableModels.map((m) => (
+                <option key={m.id} value={m.id}>
+                  {m.label || m.id}
                 </option>
               ))}
             </select>
           )}
 
+          {/* Effort Picker */}
           <select
             aria-label="Reasoning effort"
             value={effort}
-            onChange={(e) => setEffort(e.target.value as (typeof EFFORTS)[number])}
-            className="h-7 px-2.5 rounded-[8px] bg-card border border-border text-xs text-muted-foreground focus:outline-none focus:ring-2 focus:ring-ring/40"
+            onChange={(e) => void handleOptionChange('effort', e.target.value)}
+            className="h-7 px-2 rounded-[8px] bg-card border border-border text-xs text-muted-foreground focus:outline-none focus:ring-2 focus:ring-ring/40"
           >
-            {EFFORTS.map((ef) => (
-              <option key={ef} value={ef}>
-                Effort: {ef}
+            {effortChoices.map((ef) => (
+              <option key={ef.id} value={ef.id}>
+                {ef.label || ef.id}
               </option>
             ))}
           </select>
+
+          {/* Build / Plan Mode Pill */}
+          <button
+            type="button"
+            onClick={() =>
+              void handleOptionChange(
+                'interactionMode',
+                interactionMode === 'plan' ? 'default' : 'plan'
+              )
+            }
+            className={cn(
+              'h-7 px-2 rounded-[8px] border text-[11px] font-medium cursor-pointer transition-colors',
+              interactionMode === 'plan'
+                ? 'bg-ai-action/16 border-ai-action/45 text-ai-action'
+                : 'bg-card border-border text-muted-foreground hover:text-foreground'
+            )}
+            title="Toggle Build / Plan mode"
+          >
+            {interactionMode === 'plan' ? 'Plan' : 'Build'}
+          </button>
+
+          {/* Permission Mode Picker */}
+          <select
+            aria-label="Permission mode"
+            value={permissionMode}
+            onChange={(e) => void handleOptionChange('permissionMode', e.target.value)}
+            className="h-7 px-2 rounded-[8px] bg-card border border-border text-[11px] text-muted-foreground focus:outline-none focus:ring-2 focus:ring-ring/40"
+          >
+            {PERMISSION_MODES.map((pm) => (
+              <option key={pm.id} value={pm.id}>
+                {pm.label}
+              </option>
+            ))}
+          </select>
+
+          {/* Fast Mode Toggle when supported */}
+          {(selectedModelObj?.supportsFastMode || sessionOpts?.fastModeSupport?.supported) && (
+            <button
+              type="button"
+              onClick={() => void handleOptionChange('fastMode', fastMode ? 'false' : 'true')}
+              className={cn(
+                'h-7 px-2 rounded-[8px] border text-[11px] font-medium inline-flex items-center gap-1 cursor-pointer transition-colors',
+                fastMode
+                  ? 'bg-warning/16 border-warning/45 text-warning'
+                  : 'bg-card border-border text-muted-foreground hover:text-foreground'
+              )}
+              title="Toggle Fast Mode"
+            >
+              <Zap className="w-3 h-3" />
+              <span>Fast</span>
+            </button>
+          )}
         </div>
 
-        <div className="flex items-center gap-1.5 shrink-0">
-          {streaming && (
-            <Button
-              size="xs"
-              variant="danger"
-              icon={<Square className="w-3 h-3" />}
-              onClick={() => void handleCancel()}
+        {/* Right Session Actions */}
+        <div className="flex items-center gap-1 shrink-0">
+          {contextPct !== null && (
+            <button
+              type="button"
+              onClick={() => setContextModalOpen(true)}
+              className={cn(
+                'h-7 px-2 rounded-[8px] border text-[11px] font-mono inline-flex items-center gap-1 cursor-pointer',
+                contextPct >= 85
+                  ? 'border-destructive/40 bg-destructive/10 text-destructive'
+                  : 'border-border bg-card text-muted-foreground hover:text-foreground'
+              )}
+              title="Context window usage"
             >
-              Stop
-            </Button>
+              <Gauge className="w-3 h-3" />
+              <span>{contextPct}%</span>
+            </button>
           )}
+
+          {sessionId && (
+            <>
+              <IconButton
+                label="Thread Goal"
+                size="xs"
+                active={Boolean(threadGoal)}
+                onClick={() => setGoalModalOpen(true)}
+              >
+                <Target className="w-3.5 h-3.5" />
+              </IconButton>
+              <IconButton
+                label="MCP Servers"
+                size="xs"
+                onClick={() => setMcpModalOpen(true)}
+              >
+                <Plug className="w-3.5 h-3.5" />
+              </IconButton>
+              <IconButton
+                label="Rename chat"
+                size="xs"
+                onClick={() => {
+                  setRenameDraft(tab.title)
+                  setRenameModalOpen(true)
+                }}
+              >
+                <Pencil className="w-3.5 h-3.5" />
+              </IconButton>
+            </>
+          )}
+
+          <IconButton
+            label="Search transcript"
+            size="xs"
+            active={searchOpen}
+            onClick={() => setSearchOpen((o) => !o)}
+          >
+            <Search className="w-3.5 h-3.5" />
+          </IconButton>
+
           <IconButton
             label="Resume from AI Vault"
             size="xs"
-            onClick={() => void openVaultModal()}
+            onClick={() => setVaultModalOpen(true)}
           >
             <History className="w-3.5 h-3.5" />
           </IconButton>
+
           <Button
             size="xs"
-            variant="secondary"
-            icon={<Terminal className="w-3.5 h-3.5" />}
-            onClick={() => {
-              nativeBridge.haptic('light');
-              openTab(
-                {
-                  kind: 'terminal',
-                  title: `${agentId} (TUI)`,
-                  agentId,
-                  worktreeId: tab.worktreeId,
-                  cwd: tab.cwd,
-                },
-                paneId
-              );
-            }}
+            variant="ghost"
+            icon={<Terminal className="w-3 h-3" />}
+            onClick={() => void handleContinueInTerminal()}
           >
-            TUI
+            CLI
           </Button>
         </div>
       </div>
 
-      {/* Transcript */}
+      {/* Pinned Thread Goal Banner */}
+      {threadGoal && (
+        <div className="px-3.5 py-1.5 border-b border-border bg-ai-action/8 flex items-center justify-between gap-2 text-xs shrink-0">
+          <div className="flex items-center gap-2 min-w-0">
+            <Target className="w-3.5 h-3.5 text-ai-action shrink-0" />
+            <span className="font-medium text-foreground truncate">{threadGoal.objective}</span>
+            {threadGoal.status === 'paused' && <Badge variant="warning">Paused</Badge>}
+          </div>
+          <Button size="xs" variant="ghost" onClick={() => setGoalModalOpen(true)}>
+            Edit
+          </Button>
+        </div>
+      )}
+
+      {/* Inline Transcript Search Bar */}
+      {searchOpen && (
+        <div className="px-3 py-1.5 border-b border-border bg-card flex items-center gap-2 text-xs shrink-0">
+          <Search className="w-3.5 h-3.5 text-muted-foreground shrink-0" />
+          <input
+            type="text"
+            value={searchQuery}
+            onChange={(e) => {
+              setSearchQuery(e.target.value)
+              setSearchIdx(0)
+            }}
+            placeholder="Find in conversation..."
+            className="flex-1 bg-transparent text-xs text-foreground placeholder:text-muted-foreground focus:outline-none"
+            autoFocus
+          />
+          {searchQuery.trim() && (
+            <span className="font-mono text-[11px] text-muted-foreground shrink-0">
+              {searchMatches.length > 0
+                ? `${(searchIdx % searchMatches.length) + 1} / ${searchMatches.length}`
+                : '0 matches'}
+            </span>
+          )}
+          {searchMatches.length > 1 && (
+            <>
+              <Button
+                size="xs"
+                variant="ghost"
+                onClick={() =>
+                  setSearchIdx((i) => (i - 1 + searchMatches.length) % searchMatches.length)
+                }
+              >
+                Prev
+              </Button>
+              <Button
+                size="xs"
+                variant="ghost"
+                onClick={() => setSearchIdx((i) => (i + 1) % searchMatches.length)}
+              >
+                Next
+              </Button>
+            </>
+          )}
+          <IconButton
+            label="Close search"
+            size="xs"
+            onClick={() => {
+              setSearchOpen(false)
+              setSearchQuery('')
+            }}
+          >
+            <X className="w-3.5 h-3.5" />
+          </IconButton>
+        </div>
+      )}
+
+      {error && (
+        <div className="px-3 pt-2 shrink-0">
+          <ErrorBanner message={error} onDismiss={() => setError(null)} />
+        </div>
+      )}
+
+      {/* Message Timeline */}
       <div
         ref={scrollRef}
-        className="flex-1 min-h-0 overflow-y-auto orca-scroll overscroll-contain p-4 sm:p-5 space-y-3.5"
+        onScroll={() => {
+          const el = scrollRef.current
+          if (!el) return
+          const distFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight
+          const nearBottom = distFromBottom < 80
+          stickToBottomRef.current = nearBottom
+          setShowJumpToLatest(!nearBottom && projection.items.length > 0)
+        }}
+        className="flex-1 min-h-0 overflow-y-auto orca-scroll px-3 sm:px-5 py-4"
       >
         <div className="max-w-3xl mx-auto space-y-3.5">
-          {error && (
-            <ErrorBanner message={error} onDismiss={() => setError(null)} />
-          )}
-
-          {loading && turns.length === 0 ? (
-            <LoadingState compact label="Loading session transcript…" />
-          ) : turns.length === 0 ? (
-            <EmptyState
-              icon={<Bot className="w-5 h-5 text-ai-action" />}
-              title={`Start a ${AGENTS.find((a) => a.id === agentId)?.label ?? agentId} session`}
-              description="Structured turns, live tool calls, approvals, and code edits execute directly on your remote Orca host."
-            />
-          ) : (
-            turns.map((turn) => (
-              <div
-                key={turn.id}
-                className={cn(
-                  'rounded-[14px] p-3.5 sm:p-4 space-y-2.5',
-                  turn.role === 'user'
-                    ? 'ml-auto max-w-[85%] bg-surface border border-border [box-shadow:var(--highlight-rim)]'
-                    : 'mr-auto w-full orca-card'
-                )}
+          {hasOlder && (
+            <div className="flex justify-center">
+              <Button
+                size="xs"
+                variant="secondary"
+                loading={loadingOlder}
+                onClick={() => void handleLoadOlder()}
               >
-                <div className="flex items-center justify-between gap-2 text-[11px] text-muted-foreground">
-                  <span className="font-semibold tracking-tight text-foreground">
-                    {turn.role === 'user'
-                      ? 'You'
-                      : AGENTS.find((a) => a.id === agentId)?.label ?? 'Agent'}
-                  </span>
-                  {turn.streaming && (
-                    <span className="inline-flex items-center gap-1.5 text-agent-working font-medium">
-                      <StatusDot kind="working" pulse size="xs" />
-                      <span>Streaming</span>
-                    </span>
-                  )}
-                </div>
-
-                {turn.text &&
-                  (turn.role === 'user' ? (
-                    <div className="text-[13.5px] leading-relaxed whitespace-pre-wrap select-text text-foreground">
-                      {turn.text}
-                    </div>
-                  ) : (
-                    <MarkdownView content={turn.text} />
-                  ))}
-
-                {turn.toolCalls && turn.toolCalls.length > 0 && (
-                  <div className="space-y-1.5 pt-1">
-                    {turn.toolCalls.map((tool) => (
-                      <ToolCallCard key={tool.id} tool={tool} />
-                    ))}
-                  </div>
-                )}
-              </div>
-            ))
-          )}
-
-          {/* Tactile Inline Approval Card */}
-          {approval && (
-            <div className="rounded-[14px] border border-warning/40 bg-warning/10 p-4 space-y-3 animate-orca-in">
-              <div className="flex items-center gap-2 text-xs font-semibold text-warning">
-                <AlertTriangle className="w-4 h-4 shrink-0" />
-                <span>
-                  Approval Required
-                  {approval.toolName ? `: ${approval.toolName}` : ''}
-                </span>
-              </div>
-              {approval.description && (
-                <p className="text-xs text-foreground leading-relaxed">
-                  {approval.description}
-                </p>
-              )}
-              {approval.input !== undefined && (
-                <pre className="font-mono text-[11px] p-2.5 rounded-[10px] bg-card border border-border overflow-x-auto orca-scroll">
-                  {typeof approval.input === 'string'
-                    ? approval.input
-                    : JSON.stringify(approval.input, null, 2)}
-                </pre>
-              )}
-              <div className="flex flex-wrap items-center gap-2">
-                {approval.options.map((opt, idx) => {
-                  const isDeny =
-                    opt.id.toLowerCase().includes('deny') ||
-                    opt.id.toLowerCase().includes('reject') ||
-                    opt.label.toLowerCase().includes('deny');
-                  return (
-                    <Button
-                      key={opt.id}
-                      size="sm"
-                      variant={
-                        isDeny
-                          ? 'danger'
-                          : idx === 0
-                            ? 'primary'
-                            : 'secondary'
-                      }
-                      icon={
-                        isDeny ? (
-                          <X className="w-3.5 h-3.5" />
-                        ) : (
-                          <Check className="w-3.5 h-3.5" />
-                        )
-                      }
-                      onClick={() => void handleApproval(opt.id)}
-                    >
-                      {opt.label}
-                    </Button>
-                  );
-                })}
-              </div>
+                Load earlier messages
+              </Button>
             </div>
           )}
 
-          {/* Tactile Inline Question Card */}
-          {question && (
-            <div className="rounded-[14px] border border-agent-question/40 bg-agent-question/10 p-4 space-y-3 animate-orca-in">
-              <div className="flex items-center gap-2 text-xs font-semibold text-agent-question">
-                <HelpCircle className="w-4 h-4 shrink-0" />
-                <span>Agent Question</span>
+          {loading && projection.items.length === 0 ? (
+            <LoadingState label="Loading agent session..." />
+          ) : projection.items.length === 0 ? (
+            <div className="py-10 space-y-6">
+              <EmptyState
+                icon={<Bot className="w-6 h-6 text-ai-action" />}
+                title={`Start a ${formatAgentName(agentId)} session`}
+                description={
+                  worktreeTarget
+                    ? `Structured AI chat in ${tab.cwd || worktreeTarget} with streaming tools, diffs, approvals, and checkpoints.`
+                    : 'Select a project or worktree in the sidebar, then type a prompt below.'
+                }
+              />
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 max-w-2xl mx-auto">
+                {STARTER_PROMPTS.map((sp) => (
+                  <button
+                    key={sp}
+                    type="button"
+                    onClick={() => void handleSend(sp)}
+                    className="text-left p-3 rounded-[12px] border border-border bg-card hover:bg-surface cursor-pointer transition-colors text-xs text-foreground/90 leading-snug"
+                  >
+                    {sp}
+                  </button>
+                ))}
               </div>
-              <p className="text-xs text-foreground leading-relaxed">
-                {question.prompt}
-              </p>
-              {question.options.length > 0 && (
-                <div className="flex flex-wrap gap-1.5">
-                  {question.options.map((opt) => (
-                    <Button
-                      key={opt.id}
-                      size="xs"
-                      variant="secondary"
-                      onClick={() => void handleAnswerQuestion(opt.label, opt.id)}
-                    >
-                      {opt.label}
-                    </Button>
-                  ))}
-                </div>
-              )}
-              <div className="flex items-center gap-2">
-                <input
-                  type="text"
-                  value={questionAnswer}
-                  onChange={(e) => setQuestionAnswer(e.target.value)}
-                  onKeyDown={(e) => {
-                    if (e.key === 'Enter') {
-                      void handleAnswerQuestion(questionAnswer);
+            </div>
+          ) : (
+            projection.items.map((item) => {
+              if (item.kind === 'turn') {
+                return null
+              }
+              if (item.kind === 'status') {
+                return <StatusDividerItem key={item.itemId} status={item} />
+              }
+              if (item.kind === 'tool-call') {
+                return (
+                  <ToolCallItemCard
+                    key={item.itemId}
+                    tool={item}
+                    onLoadFullOutput={handleLoadFullOutput}
+                  />
+                )
+              }
+              if (item.kind === 'diff') {
+                return (
+                  <DiffItemCard
+                    key={item.itemId}
+                    diff={item}
+                    onLoadFull={handleLoadFullOutput}
+                  />
+                )
+              }
+              if (item.kind === 'approval') {
+                return (
+                  <ApprovalCard
+                    key={item.itemId}
+                    approval={item}
+                    busy={busyAction}
+                    onRespond={(optionId, feedback) =>
+                      void handleApprovalRespond(item.itemId, item.revision, optionId, feedback)
                     }
-                  }}
-                  placeholder="Type your answer…"
-                  className="flex-1 h-9 px-3 rounded-[10px] bg-card border border-border text-xs text-foreground focus:outline-none focus:ring-2 focus:ring-ring/40"
+                    onCancel={
+                      sessionId
+                        ? () =>
+                            void agentApi
+                              .cancel(sessionId, fenceRef.current, {
+                                prompt: { itemId: item.itemId, expectedRevision: item.revision }
+                              })
+                              .catch(() => {})
+                        : undefined
+                    }
+                  />
+                )
+              }
+              if (item.kind === 'question') {
+                return (
+                  <QuestionCard
+                    key={item.itemId}
+                    question={item}
+                    busy={busyAction}
+                    supportsStructuredAnswers={orcaRpc.hasServerCapability(
+                      'agent-session.question-answers.v1'
+                    )}
+                    onRespond={(payload) =>
+                      void handleQuestionRespond(item.itemId, item.revision, payload)
+                    }
+                    onSkipAsync={
+                      sessionId &&
+                      orcaRpc.hasServerCapability('agent-session.skip-async-questions.v1')
+                        ? () =>
+                            void agentApi
+                              .skipAsyncQuestions(sessionId, item.itemId)
+                              .catch(() => {})
+                        : undefined
+                    }
+                  />
+                )
+              }
+              return (
+                <MessageBubbleItem
+                  key={item.itemId}
+                  msg={item}
+                  canRewind={canRewind}
+                  canFork={canFork}
+                  searchHighlight={activeSearchMatchId === item.itemId}
+                  onRewind={(id) => void handleOpenRewind(id)}
+                  onFork={(id) => void handleForkFromItem(id)}
+                  onLoadFullOutput={handleLoadFullOutput}
                 />
-                <Button
-                  size="sm"
-                  variant="primary"
-                  onClick={() => void handleAnswerQuestion(questionAnswer)}
-                >
-                  Answer
-                </Button>
-              </div>
+              )
+            })
+          )}
+
+          {/* Live Streaming Activity Indicator */}
+          {streaming && (
+            <div className="flex items-center gap-2 text-xs text-muted-foreground pl-1 py-1">
+              <StatusDot kind="working" pulse size="xs" />
+              <span>{activityLabel || `${formatAgentName(agentId)} is working...`}</span>
+              {elapsedSeconds !== null && (
+                <span className="font-mono text-[11px] opacity-75 inline-flex items-center gap-0.5">
+                  <Clock className="w-3 h-3" />
+                  {elapsedSeconds}s
+                </span>
+              )}
             </div>
           )}
         </div>
       </div>
 
-      {/* Sleek Glass Composer Dock */}
-      <div className="p-3 border-t border-border orca-glass shrink-0 relative">
-        <div className="max-w-3xl mx-auto relative" ref={slashMenuRef}>
-          {slashOpen && (
-            <div className="absolute bottom-full left-0 mb-2 w-56 rounded-[12px] orca-popover p-1.5 z-20 max-h-52 overflow-y-auto orca-scroll overscroll-contain animate-orca-in">
-              {slashCommands.map((cmd) => (
+      {/* Floating Jump-to-Latest Pill */}
+      {showJumpToLatest && (
+        <button
+          type="button"
+          onClick={() => {
+            stickToBottomRef.current = true
+            setShowJumpToLatest(false)
+            scrollToBottom(true)
+          }}
+          className="absolute right-4 bottom-28 z-20 h-8 px-3 rounded-full orca-popover border border-border text-xs font-medium text-foreground inline-flex items-center gap-1.5 cursor-pointer shadow-md"
+        >
+          <ArrowDown className="w-3.5 h-3.5" />
+          <span>Latest</span>
+        </button>
+      )}
+
+      {/* Background Tasks Dock */}
+      <BackgroundTasksDock
+        tasks={backgroundTasks}
+        onStopTask={(task) => {
+          if (!sessionId) return
+          const turnId = task.turnId || projection.activeTurn?.turnId
+          if (!turnId) return
+          void agentApi
+            .cancel(sessionId, fenceRef.current, {
+              turnId,
+              scope: 'background-tasks',
+              taskId: task.taskId
+            })
+            .catch(() => {})
+        }}
+        onStopAll={() => {
+          if (!sessionId || !projection.activeTurn?.turnId) return
+          void agentApi
+            .cancel(sessionId, fenceRef.current, {
+              turnId: projection.activeTurn.turnId,
+              scope: 'background-tasks'
+            })
+            .catch(() => {})
+        }}
+      />
+
+      {/* Queued Messages Rail */}
+      <QueuedMessagesRail
+        messages={queuedMessages}
+        queuePause={queuePause}
+        busy={busyAction}
+        onSendNow={(messageId) => {
+          if (!sessionId) return
+          void agentApi
+            .queuedMessageSend(sessionId, messageId, fenceRef.current)
+            .then((r) => {
+              fenceRef.current = r.fence
+            })
+            .catch((err) => setError(err instanceof Error ? err.message : 'Send failed'))
+        }}
+        onDelete={(messageId) => {
+          if (!sessionId) return
+          void agentApi
+            .queuedMessageDelete(sessionId, messageId, fenceRef.current)
+            .then((r) => {
+              fenceRef.current = r.fence
+            })
+            .catch((err) => setError(err instanceof Error ? err.message : 'Delete failed'))
+        }}
+        onMove={(messageId, dir) => {
+          if (!sessionId) return
+          const idx = queuedMessages.findIndex((m) => m.messageId === messageId)
+          if (idx < 0) return
+          const targetIdx = dir === 'up' ? idx - 1 : idx + 1
+          const target = queuedMessages[targetIdx]
+          if (!target) return
+          void agentApi
+            .queuedMessageMove({
+              sessionId,
+              messageId,
+              ...(dir === 'up'
+                ? { beforeMessageId: target.messageId }
+                : { afterMessageId: target.messageId }),
+              expectedRuntimeFence: fenceRef.current
+            })
+            .then((r) => {
+              fenceRef.current = r.fence
+            })
+            .catch(() => {})
+        }}
+        onEditSave={async (msg, nextText) => {
+          if (!sessionId) return
+          const fp = msg.fingerprint || msg.bodyFingerprint
+          if (!fp) return
+          const editId = `edit-${Date.now()}`
+          await agentApi
+            .queuedMessageEditHold({
+              sessionId,
+              messageId: msg.messageId,
+              editId,
+              action: 'acquire',
+              expectedBodyFingerprint: fp
+            })
+            .catch(() => {})
+          try {
+            const res = await agentApi.queuedMessageUpdate({
+              sessionId,
+              messageId: msg.messageId,
+              expectedBodyFingerprint: fp,
+              text: nextText,
+              expectedRuntimeFence: fenceRef.current
+            })
+            fenceRef.current = res.fence
+          } finally {
+            await agentApi
+              .queuedMessageEditHold({
+                sessionId,
+                messageId: msg.messageId,
+                editId,
+                action: 'release'
+              })
+              .catch(() => {})
+          }
+        }}
+        onResumeQueue={() => {
+          if (!sessionId) return
+          void agentApi
+            .queuedMessagesResume(sessionId, fenceRef.current)
+            .then((r) => {
+              fenceRef.current = r.fence
+            })
+            .catch(() => {})
+        }}
+      />
+
+      {/* Composer */}
+      <div className="border-t border-border bg-sidebar/85 px-3 sm:px-4 py-2.5 shrink-0 relative">
+        {/* Prompt Suggestion Chip */}
+        {promptSuggestion && !streaming && (
+          <div className="max-w-3xl mx-auto mb-2 flex items-center gap-1.5">
+            <button
+              type="button"
+              onClick={() => void handleSend(promptSuggestion.text)}
+              className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full border border-ai-action/35 bg-ai-action/10 text-xs text-ai-action hover:bg-ai-action/18 cursor-pointer max-w-full truncate"
+            >
+              <Sparkles className="w-3 h-3 shrink-0" />
+              <span className="truncate">{promptSuggestion.text}</span>
+            </button>
+          </div>
+        )}
+
+        {/* Slash Commands Popover */}
+        {slashOpen && filteredSlashCommands.length > 0 && (
+          <div
+            ref={slashMenuRef}
+            className="absolute left-4 bottom-full mb-2 w-72 max-h-64 overflow-y-auto orca-scroll rounded-[12px] orca-popover p-1.5 z-30 animate-orca-in space-y-0.5"
+          >
+            {filteredSlashCommands.map((cmd) => (
+              <button
+                key={`${cmd.kind ?? 'cmd'}-${cmd.name}`}
+                type="button"
+                onClick={() => selectSlashCommand(cmd)}
+                className="w-full text-left px-2.5 py-2 rounded-[8px] hover-surface cursor-pointer flex items-start justify-between gap-2"
+              >
+                <div className="min-w-0">
+                  <div className="text-xs font-mono font-medium text-foreground">
+                    /{cmd.name}
+                    {cmd.argumentHint && (
+                      <span className="text-muted-foreground font-normal">
+                        {' '}
+                        {cmd.argumentHint}
+                      </span>
+                    )}
+                  </div>
+                  {cmd.description && (
+                    <div className="text-[11px] text-muted-foreground truncate">
+                      {cmd.description}
+                    </div>
+                  )}
+                </div>
+                {cmd.kind === 'skill' && <Badge variant="ai">skill</Badge>}
+              </button>
+            ))}
+          </div>
+        )}
+
+        {/* `@` File Mention Popover */}
+        {mentionOpen && (
+          <div
+            ref={mentionMenuRef}
+            className="absolute left-4 bottom-full mb-2 w-80 max-h-60 overflow-y-auto orca-scroll rounded-[12px] orca-popover p-1.5 z-30 animate-orca-in space-y-0.5"
+          >
+            <div className="px-2.5 py-1 text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
+              Workspace Files {mentionQuery ? `· "${mentionQuery}"` : ''}
+            </div>
+            {mentionFiles.length === 0 ? (
+              <div className="px-2.5 py-2 text-xs text-muted-foreground">No matching files</div>
+            ) : (
+              mentionFiles.map((fp) => (
                 <button
-                  key={cmd}
+                  key={fp}
                   type="button"
-                  onClick={() => {
-                    setInput((prev) => `${cmd} ${prev.replace(/^\/\S*\s*/, '')}`);
-                    setSlashOpen(false);
-                    composerRef.current?.focus();
-                  }}
-                  className="w-full text-left px-2.5 py-2 rounded-[8px] font-mono text-xs text-foreground hover-surface cursor-pointer transition-colors"
+                  onClick={() => insertFileMention(fp)}
+                  className="w-full text-left px-2.5 py-1.5 rounded-[8px] text-xs font-mono text-foreground hover-surface cursor-pointer truncate"
                 >
-                  {cmd}
+                  {fp}
                 </button>
+              ))
+            )}
+          </div>
+        )}
+
+        <div className="max-w-3xl mx-auto space-y-1.5">
+          {/* Attached Skills & Images Chips */}
+          {(attachedSkills.length > 0 || attachedImages.length > 0) && (
+            <div className="flex flex-wrap items-center gap-1.5">
+              {attachedSkills.map((sk) => (
+                <span
+                  key={sk.path}
+                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-ai-action/15 text-ai-action text-[11px] font-medium"
+                >
+                  ${sk.name}
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setAttachedSkills((prev) => prev.filter((x) => x.path !== sk.path))
+                    }
+                    className="cursor-pointer"
+                  >
+                    <X className="w-3 h-3" />
+                  </button>
+                </span>
+              ))}
+              {attachedImages.map((img) => (
+                <span
+                  key={img.path}
+                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-card border border-border text-foreground text-[11px] font-mono"
+                >
+                  {img.name}
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setAttachedImages((prev) => prev.filter((x) => x.path !== img.path))
+                    }
+                    className="cursor-pointer text-muted-foreground hover:text-foreground"
+                  >
+                    <X className="w-3 h-3" />
+                  </button>
+                </span>
               ))}
             </div>
           )}
 
-          <div className="rounded-[14px] orca-card p-2.5 space-y-2 focus-within:border-foreground/30 transition-colors">
+          {/* Input Box + Actions */}
+          <div className="rounded-[12px] border border-border bg-card focus-within:ring-2 focus-within:ring-ring/35 transition-shadow flex flex-col">
             <textarea
               ref={composerRef}
-              rows={2}
               value={input}
-              onChange={(e) => setInput(e.target.value)}
+              onChange={(e) => handleInputChange(e.target.value)}
               onKeyDown={(e) => {
                 if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
-                  e.preventDefault();
-                  void handleSend();
+                  e.preventDefault()
+                  void handleSend()
                 }
               }}
-              placeholder="Ask the agent to inspect code, run commands, or implement changes…"
-              className="w-full resize-none bg-transparent text-[13.5px] leading-relaxed text-foreground placeholder:text-muted-foreground focus:outline-none max-h-40 orca-scroll px-1"
+              rows={2}
+              placeholder={
+                streaming
+                  ? 'Type a follow-up to queue while the agent is working...'
+                  : `Message ${formatAgentName(agentId)}... (/ commands, @ files)`
+              }
+              className="w-full bg-transparent px-3 pt-2.5 pb-1.5 text-sm text-foreground placeholder:text-muted-foreground focus:outline-none resize-none max-h-40 orca-scroll"
             />
-            <div className="flex items-center justify-between gap-2 pt-0.5">
+            <div className="flex items-center justify-between gap-2 px-2 pb-2 pt-0.5">
               <div className="flex items-center gap-1">
                 <IconButton
                   label="Slash commands"
                   size="xs"
                   active={slashOpen}
-                  onClick={() => setSlashOpen((o) => !o)}
+                  onClick={() => {
+                    setMentionOpen(false)
+                    setSlashOpen((o) => !o)
+                  }}
                 >
                   <Slash className="w-3.5 h-3.5" />
                 </IconButton>
                 <IconButton
-                  label="Mention file (@)"
+                  label="Mention workspace file (@)"
                   size="xs"
+                  active={mentionOpen}
                   onClick={() => {
-                    setInput((prev) => `${prev}${prev.endsWith(' ') || !prev ? '' : ' '}@`);
-                    composerRef.current?.focus();
+                    setSlashOpen(false)
+                    if (!input.endsWith('@')) setInput((v) => (v ? `${v} @` : '@'))
+                    setMentionQuery('')
+                    setMentionOpen(true)
+                    composerRef.current?.focus()
                   }}
                 >
                   <AtSign className="w-3.5 h-3.5" />
                 </IconButton>
-                {sessionId && (
-                  <span className="font-mono text-[10px] text-muted-foreground pl-1.5 hidden sm:inline orca-tabular">
-                    {sessionId.slice(0, 8)}
-                  </span>
-                )}
+                <input
+                  ref={fileInputRef}
+                  type="file"
+                  accept="image/*"
+                  multiple
+                  className="hidden"
+                  onChange={(e) => void handleUploadFiles(e.target.files)}
+                />
+                <IconButton
+                  label="Attach image"
+                  size="xs"
+                  disabled={uploadingImage}
+                  onClick={() => fileInputRef.current?.click()}
+                >
+                  {uploadingImage ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  ) : (
+                    <ImagePlus className="w-3.5 h-3.5" />
+                  )}
+                </IconButton>
               </div>
 
-              <Button
-                size="sm"
-                variant="primary"
-                disabled={!input.trim() || streaming}
-                icon={<Send className="w-3.5 h-3.5" />}
-                onClick={() => void handleSend()}
-              >
-                Send
-              </Button>
+              <div className="flex items-center gap-1.5">
+                {streaming && (
+                  <Button
+                    size="xs"
+                    variant="danger"
+                    icon={<Square className="w-3 h-3" />}
+                    onClick={() => void handleCancel()}
+                  >
+                    Stop
+                  </Button>
+                )}
+                <Button
+                  size="xs"
+                  variant="primary"
+                  disabled={!input.trim() && attachedImages.length === 0}
+                  icon={<Send className="w-3 h-3" />}
+                  onClick={() => void handleSend()}
+                >
+                  {streaming ? 'Queue' : 'Send'}
+                </Button>
+              </div>
             </div>
           </div>
         </div>
       </div>
 
-      {/* Resume from AI Vault Modal */}
+      {/* Modals */}
+      <ContextUsageModal
+        open={contextModalOpen}
+        onClose={() => setContextModalOpen(false)}
+        usage={activeContextUsage}
+        canCompact={canCompact}
+        onCompact={(instructions) => {
+          if (!sessionId) return
+          void agentApi
+            .conversationCommand({
+              sessionId,
+              command: 'compact',
+              instructions,
+              expectedRuntimeFence: fenceRef.current
+            })
+            .then((r) => {
+              fenceRef.current = r.fence
+            })
+            .catch((err) => setError(err instanceof Error ? err.message : 'Compact failed'))
+        }}
+      />
+
+      <McpServersModal
+        open={mcpModalOpen}
+        onClose={() => setMcpModalOpen(false)}
+        sessionId={sessionId}
+      />
+
+      <AccountUsageModal
+        open={usageModalOpen}
+        onClose={() => setUsageModalOpen(false)}
+        sessionId={sessionId}
+      />
+
+      <ThreadGoalModal
+        open={goalModalOpen}
+        onClose={() => setGoalModalOpen(false)}
+        goal={threadGoal}
+        onSave={async (change) => {
+          if (!sessionId) return
+          const res = await agentApi.threadGoal({
+            sessionId,
+            change,
+            expectedRuntimeFence: fenceRef.current
+          })
+          fenceRef.current = res.fence
+          void refreshOptions(sessionId)
+        }}
+      />
+
+      <RewindConfirmModal
+        open={Boolean(rewindTarget)}
+        onClose={() => setRewindTarget(null)}
+        canRestoreFiles={Boolean(rewindTarget?.canRestoreFiles)}
+        reason={rewindTarget?.reason}
+        busy={busyAction}
+        onConfirm={(restoreFiles) => void handleConfirmRewind(restoreFiles)}
+      />
+
+      <ChatVaultModal
+        open={vaultModalOpen}
+        onClose={() => setVaultModalOpen(false)}
+        cwd={tab.cwd}
+        worktreeSelector={worktreeTarget}
+        onOpenOwnedSession={(id, title, nextAgent) => {
+          journalMapRef.current.clear()
+          setAgentId(nextAgent)
+          setSessionId(id)
+          updateTab(paneId, tab.id, { sessionId: id, agentId: nextAgent, title })
+        }}
+        onImportCliSession={async (providerSessionId, nextAgent, title) => {
+          if (!worktreeTarget) return
+          const support = await agentApi.createSupport({
+            worktree: worktreeTarget,
+            agent: nextAgent,
+            resumeFrom: { providerSessionId }
+          })
+          if (!support.supported) {
+            throw new Error(
+              `Host cannot import ${nextAgent} session into chat (${support.reason || 'unsupported'}).`
+            )
+          }
+          const created = await agentApi.create({
+            worktree: worktreeTarget,
+            agent: nextAgent,
+            resumeFrom: { providerSessionId },
+            userConversationName: title
+          })
+          fenceRef.current = created.fence ?? 1
+          if (created.page) applyPageState(created.page, 'replace')
+          setAgentId(nextAgent)
+          setSessionId(created.id)
+          updateTab(paneId, tab.id, { sessionId: created.id, agentId: nextAgent, title })
+        }}
+      />
+
       <Modal
-        open={vaultOpen}
-        onClose={() => setVaultOpen(false)}
-        title="Resume from AI Vault"
-        subtitle="Select a previous remote session to attach to this pane."
+        open={renameModalOpen}
+        onClose={() => setRenameModalOpen(false)}
+        title="Rename Chat"
+        maxWidthClass="max-w-sm"
+        footer={
+          <>
+            <Button size="sm" variant="ghost" onClick={() => setRenameModalOpen(false)}>
+              Cancel
+            </Button>
+            <Button
+              size="sm"
+              variant="primary"
+              icon={<Check className="w-3.5 h-3.5" />}
+              onClick={async () => {
+                const next = renameDraft.trim()
+                setRenameModalOpen(false)
+                if (!next) return
+                updateTab(paneId, tab.id, { title: next })
+                if (sessionId) {
+                  await agentApi.rename(sessionId, next).catch(() => {})
+                }
+              }}
+            >
+              Save
+            </Button>
+          </>
+        }
       >
-        {vaultLoading ? (
-          <LoadingState compact label="Loading AI Vault…" />
-        ) : vaultSessions.length === 0 ? (
-          <EmptyState compact title="No saved sessions found" />
-        ) : (
-          <div className="space-y-1.5">
-            {vaultSessions.map((s) => (
-              <button
-                key={s.id}
-                type="button"
-                onClick={() => {
-                  setSessionId(s.id);
-                  if (s.agentId) setAgentId(s.agentId);
-                  updateTab(paneId, tab.id, {
-                    sessionId: s.id,
-                    title: s.title || s.agentId || 'AI Session',
-                  });
-                  setVaultOpen(false);
-                }}
-                className="w-full text-left px-3.5 py-2.5 rounded-[11px] orca-card orca-interactive-card cursor-pointer flex items-center justify-between gap-2"
-              >
-                <div className="min-w-0">
-                  <div className="text-xs font-medium text-foreground truncate">
-                    {s.title || `Session ${s.id.slice(0, 8)}`}
-                  </div>
-                  {s.updatedAt && (
-                    <div className="text-[10.5px] text-muted-foreground orca-tabular">
-                      {new Date(s.updatedAt).toLocaleString()}
-                    </div>
-                  )}
-                </div>
-                {s.agentId && <Badge variant="ai">{s.agentId}</Badge>}
-              </button>
-            ))}
-          </div>
-        )}
+        <input
+          type="text"
+          value={renameDraft}
+          onChange={(e) => setRenameDraft(e.target.value)}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter' && renameDraft.trim()) {
+              const next = renameDraft.trim()
+              setRenameModalOpen(false)
+              updateTab(paneId, tab.id, { title: next })
+              if (sessionId) void agentApi.rename(sessionId, next).catch(() => {})
+            }
+          }}
+          placeholder="Conversation title"
+          className="w-full h-10 px-3 rounded-[9px] bg-card border border-border text-sm text-foreground focus:outline-none focus:ring-2 focus:ring-ring/40"
+          autoFocus
+        />
       </Modal>
     </div>
-  );
+  )
 }

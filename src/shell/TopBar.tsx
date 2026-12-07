@@ -142,13 +142,26 @@ export function TopBar({ tier }: TopBarProps) {
     });
   };
 
+  const handleNewAgentTerminal = () => {
+    nativeBridge.haptic('light');
+    setActiveView('workbench');
+    const defaultAgent = useUiStore.getState().defaultAgent || 'claude';
+    openTab({
+      kind: 'terminal',
+      title: activeWorktree?.branch ? `${defaultAgent} · ${activeWorktree.branch}` : 'Claude Code',
+      agentId: defaultAgent,
+      worktreeId: activeWorktreeId ?? undefined,
+      cwd: activeWorktreePath ?? undefined,
+    });
+  };
+
   const handleNewAgent = () => {
     nativeBridge.haptic('light');
     setActiveView('workbench');
     const defaultAgent = useUiStore.getState().defaultAgent || 'claude';
     openTab({
       kind: 'agent-session',
-      title: activeWorktree?.branch ? `${defaultAgent} · ${activeWorktree.branch}` : 'Claude',
+      title: activeWorktree?.branch ? `${defaultAgent} chat · ${activeWorktree.branch}` : 'Claude Chat',
       agentId: defaultAgent,
       worktreeId: activeWorktreeId ?? undefined,
       cwd: activeWorktreePath ?? undefined,
@@ -427,25 +440,34 @@ export function TopBar({ tier }: TopBarProps) {
           )}
         </div>
 
-        {/* Sleek Grouped Action Pill (+ Terminal | + Agent) */}
+        {/* Sleek Grouped Action Pill (+ Shell | Agent TUI | Agent Chat) */}
         <div className="inline-flex items-center h-8 rounded-[9px] bg-card border border-border [box-shadow:var(--shadow-button),var(--highlight-rim)] overflow-hidden divide-x divide-border">
           <button
             type="button"
             onClick={handleNewTerminal}
-            title="New Terminal (⌘T)"
+            title="New Shell Terminal (⌘T)"
             className="h-full px-2.5 inline-flex items-center gap-1.5 text-xs font-medium text-foreground hover-surface active:scale-[0.98] transition-colors cursor-pointer"
           >
             <Terminal className="w-3.5 h-3.5 text-muted-foreground" />
-            {tier !== 'compact' && <span>Terminal</span>}
+            {tier === 'large' && <span>Shell</span>}
+          </button>
+          <button
+            type="button"
+            onClick={handleNewAgentTerminal}
+            title="New Agent Terminal (Claude TUI)"
+            className="h-full px-2.5 inline-flex items-center gap-1.5 text-xs font-medium text-foreground hover-surface active:scale-[0.98] transition-colors cursor-pointer"
+          >
+            <Terminal className="w-3.5 h-3.5 text-ai-action" />
+            {tier !== 'compact' && <span>Agent TUI</span>}
           </button>
           <button
             type="button"
             onClick={handleNewAgent}
-            title="New AI Agent Session"
+            title="New Structured AI Agent Chat"
             className="h-full px-2.5 inline-flex items-center gap-1.5 text-xs font-medium text-foreground hover-surface active:scale-[0.98] transition-colors cursor-pointer"
           >
             <Bot className="w-3.5 h-3.5 text-ai-action" />
-            {tier !== 'compact' && <span>Agent</span>}
+            {tier !== 'compact' && <span>Agent Chat</span>}
           </button>
         </div>
 

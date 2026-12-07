@@ -1049,10 +1049,7 @@ export const agentApi = {
       ...(params.forkFrom ? { forkFrom: params.forkFrom } : {}),
       ...(firstMessage ? { firstMessage } : {}),
       ...(cleanOptions ? { options: cleanOptions } : {}),
-      ...(params.optionsMode && !params.forkFrom ? { optionsMode: params.optionsMode } : {}),
-      ...(params.userConversationName?.trim()
-        ? { userConversationName: params.userConversationName.trim() }
-        : {})
+      ...(params.optionsMode && !params.forkFrom ? { optionsMode: params.optionsMode } : {})
     }
 
     const envelope = await createMutationEnvelope('agentSession.create', sessionId, fields, null)
@@ -1066,6 +1063,12 @@ export const agentApi = {
     const unwrapped = unwrapAgentSessionMutation<AgentSessionAttachResult>(raw)
     const resolvedId = unwrapped.value?.sessionId || sessionId
     const resolvedFence = unwrapped.value?.fence ?? unwrapped.fence ?? 1
+    const desiredName = params.userConversationName?.trim()
+    if (desiredName) {
+      await orcaRpc
+        .call<void>('agentSession.rename', { sessionId: resolvedId, name: desiredName })
+        .catch(() => {})
+    }
     return {
       id: resolvedId,
       sessionId: resolvedId,
@@ -1073,7 +1076,7 @@ export const agentApi = {
       page: unwrapped.value?.page,
       attach: unwrapped.value,
       agentId: agent,
-      title: params.userConversationName?.trim() || `${agent} · chat`
+      title: desiredName || `${agent} · chat`
     }
   },
 

@@ -117,11 +117,31 @@ export function CommandPalette() {
         },
       },
       {
+        id: 'action:new-agent-terminal',
+        section: 'Quick Actions',
+        label: 'New Agent Terminal (TUI)',
+        subtitle: 'Launch Claude Code / Codex / Gemini CLI inside a remote PTY',
+        keywords: 'agent terminal tui claude codex gemini cli pty',
+        icon: <Terminal className="w-4 h-4 text-ai-action" />,
+        accent: true,
+        run: () => {
+          const defaultAgent = useUiStore.getState().defaultAgent || 'claude';
+          setActiveView('workbench');
+          openTab({
+            kind: 'terminal',
+            title: defaultAgent === 'claude' ? 'Claude Code' : defaultAgent,
+            agentId: defaultAgent,
+            worktreeId: activeWorktreeId ?? undefined,
+            cwd: activeWorktreePath ?? undefined,
+          });
+        },
+      },
+      {
         id: 'action:new-agent',
         section: 'Quick Actions',
-        label: 'Launch AI Agent Session',
-        subtitle: 'Start structured Claude / Codex / Gemini session',
-        keywords: 'ai chat claude codex gemini copilot',
+        label: 'New AI Agent Chat',
+        subtitle: 'Start structured Claude / Codex / Gemini chat session',
+        keywords: 'ai chat claude codex gemini copilot structured',
         icon: <Bot className="w-4 h-4 text-ai-action" />,
         accent: true,
         run: () => {
@@ -129,7 +149,7 @@ export function CommandPalette() {
           setActiveView('workbench');
           openTab({
             kind: 'agent-session',
-            title: defaultAgent === 'claude' ? 'Claude' : defaultAgent,
+            title: defaultAgent === 'claude' ? 'Claude Chat' : `${defaultAgent} chat`,
             agentId: defaultAgent,
             worktreeId: activeWorktreeId ?? undefined,
             cwd: activeWorktreePath ?? undefined,

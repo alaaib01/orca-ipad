@@ -10,19 +10,35 @@ import {
   ChevronDown,
   ClipboardCopy,
   CornerDownLeft,
+  History,
+  ListVideo,
+  MessageSquare,
+  MoreHorizontal,
+  Pencil,
   RefreshCw,
+  RotateCcw,
   Share2,
+  Sliders,
   Terminal as TerminalIcon,
   TextSelect,
+  Trash2,
   X,
+  Zap,
 } from 'lucide-react';
 import {
+  resolveWorktreeSelector,
   useConnectionStore,
   useUiStore,
   useWorkbenchStore,
   type PaneTab,
 } from '@/state';
-import { orcaRpc, terminalApi } from '@/rpc';
+import {
+  agentLaunchApi,
+  generateAgentOperationId,
+  orcaRpc,
+  terminalApi,
+  type TerminalSessionInfo,
+} from '@/rpc';
 import {
   TerminalStreamOpcode,
   decodeTerminalStreamJson,
@@ -30,8 +46,17 @@ import {
   type TerminalStreamFrame,
 } from '@/protocol/terminal-stream';
 import { nativeBridge } from '@/native/bridge';
-import { Badge, ErrorBanner, IconButton, StatusDot, cn } from '@/components/ui';
+import { Badge, Button, ErrorBanner, IconButton, Modal, StatusDot, cn } from '@/components/ui';
 import { TerminalAccessoryBar } from './TerminalAccessoryBar';
+import {
+  AgentTerminalLauncher,
+  RunningTerminalsModal,
+  TerminalVaultModal,
+  FALLBACK_TUI_AGENTS,
+  formatTuiAgentLabel,
+  type AgentTerminalLaunchOptions,
+  type ResumeProviderSession,
+} from './agent-terminal';
 import {
   applySelectionEndpoints,
   cellToOverlayPosition,
@@ -91,15 +116,6 @@ const LIGHT_XTERM_THEME: ITheme = {
   brightWhite: '#fafafa',
 };
 
-const TUI_AGENTS = [
-  { id: 'claude', label: 'Claude Code' },
-  { id: 'codex', label: 'Codex CLI' },
-  { id: 'gemini', label: 'Gemini CLI' },
-  { id: 'opencode', label: 'OpenCode' },
-  { id: 'aider', label: 'Aider' },
-  { id: 'cursor', label: 'Cursor Agent' },
-];
-
 const LONG_PRESS_MS = 420;
 const MOVE_SLOP_PX = 10;
 const EDGE_SCROLL_PX = 40;
@@ -152,17 +168,23 @@ export function TerminalPane({ paneId, tab }: TerminalPaneProps) {
   const connStatus = useConnectionStore((s) => s.status);
   const updateTab = useWorkbenchStore((s) => s.updateTab);
   const openTab = useWorkbenchStore((s) => s.openTab);
+  const splitPane = useWorkbenchStore((s) => s.splitPane);
+  const closeTab = useWorkbenchStore((s) => s.closeTab);
 
   const viewportWrapRef = useRef<HTMLDivElement>(null);
   const containerRef = useRef<HTMLDivElement>(null);
   const menuRef = useRef<HTMLDivElement>(null);
   const agentMenuRef = useRef<HTMLDivElement>(null);
+  const moreMenuRef = useRef<HTMLDivElement>(null);
   const xtermRef = useRef<XTerm | null>(null);
   const fitRef = useRef<FitAddon | null>(null);
   const streamIdRef = useRef<number | null>(null);
   const terminalIdRef = useRef<string | null>(tab.terminalId ?? null);
+  const clientOperationIdRef = useRef<string>(generateAgentOperationId());
   const tabTitleRef = useRef<string>(tab.title);
   tabTitleRef.current = tab.title;
+  const tabMetadataRef = useRef(tab.metadata);
+  tabMetadataRef.current = tab.metadata;
 
   const clientIdRef = useRef<string>(`ipad-${tab.id}-${Math.random().toString(36).slice(2, 7)}`);
   const snapshotChunksRef = useRef<Uint8Array[]>([]);
@@ -209,6 +231,19 @@ export function TerminalPane({ paneId, tab }: TerminalPaneProps) {
   const [termState, setTermState] = useState<'connecting' | 'live' | 'exited' | 'error'>('connecting');
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [agentMenuOpen, setAgentMenuOpen] = useState(false);
+  const [moreMenuOpen, setMoreMenuOpen] = useState(false);
+  const [launcherOpen, setLauncherOpen] = useState(false);
+  const [runningModalOpen, setRunningModalOpen] = useState(false);
+  const [vaultModalOpen, setVaultModalOpen] = useState(false);
+  const [renameModalOpen, setRenameModalOpen] = useState(false);
+  const [renameDraft, setRenameDraft] = useState('');
+  const [killConfirmOpen, setKillConfirmOpen] = useState(false);
+  const [installedAgents, setInstalledAgents] = useState<string[]>([...FALLBACK_TUI_AGENTS]);
+  const [quickCommands, setQuickCommands] = useState<Array<{ label: string; command: string }>>([]);
+  const [liveAgentStatus, setLiveAgentStatus] = useState<{
+    isRunningAgent: boolean;
+    status: 'working' | 'permission' | 'idle' | null;
+  } | null>(null);
   const [attachSeq, setAttachSeq] = useState(0);
   const [keyboardOpen, setKeyboardOpen] = useState(false);
   const [selectedText, setSelectedText] = useState('');
@@ -872,6 +907,101 @@ export function TerminalPane({ paneId, tab }: TerminalPaneProps) {
     }
   }, [fontSize, recomputeOverlayLayout]);
 
+  // Dismiss agent/more dropdown menus on outside pointerdown
+  useEffect(() => {
+    if (!agentMenuOpen && !moreMenuOpen) return;
+    const onPointerDown = (e: PointerEvent) => {
+      const target = e.target as Node;
+      if (agentMenuOpen && !agentMenuRef.current?.contains(target)) {
+        setAgentMenuOpen(false);
+      }
+      if (moreMenuOpen && !moreMenuRef.current?.contains(target)) {
+        setMoreMenuOpen(false);
+      }
+    };
+    window.addEventListener('pointerdown', onPointerDown);
+    return () => window.removeEventListener('pointerdown', onPointerDown);
+  }, [agentMenuOpen, moreMenuOpen]);
+
+  // Fetch host installed TUI agents when quick-launch menu opens
+  useEffect(() => {
+    if (!agentMenuOpen || connStatus !== 'connected') return;
+    let cancelled = false;
+    void agentLaunchApi
+      .installedAgents(tab.worktreeId ? { worktreeId: tab.worktreeId } : {})
+      .then((res) => {
+        if (cancelled) return;
+        const disabled = new Set(res?.settings?.disabledTuiAgents ?? []);
+        const list = (res?.agents ?? []).filter((a) => !disabled.has(a));
+        if (list.length > 0) {
+          setInstalledAgents(list);
+        }
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [agentMenuOpen, connStatus, tab.worktreeId]);
+
+  // Load terminal quick commands when More menu opens
+  useEffect(() => {
+    if (!moreMenuOpen || connStatus !== 'connected') return;
+    let cancelled = false;
+    void terminalApi
+      .getQuickCommands()
+      .then((res) => {
+        if (cancelled) return;
+        const arr = Array.isArray(res)
+          ? res
+          : Array.isArray((res as { commands?: unknown[] })?.commands)
+            ? (res as { commands: unknown[] }).commands
+            : [];
+        const parsed = arr
+          .map((item) => {
+            if (!item || typeof item !== 'object') return null;
+            const o = item as Record<string, unknown>;
+            const command = typeof o.command === 'string' ? o.command : typeof o.text === 'string' ? o.text : '';
+            const label = typeof o.label === 'string' && o.label ? o.label : typeof o.name === 'string' && o.name ? o.name : command;
+            return command ? { label, command } : null;
+          })
+          .filter((x): x is { label: string; command: string } => Boolean(x));
+        setQuickCommands(parsed);
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [moreMenuOpen, connStatus]);
+
+  // Poll live agent status badge while terminal is connected
+  useEffect(() => {
+    if (connStatus !== 'connected' || termState !== 'live') {
+      setLiveAgentStatus(null);
+      return;
+    }
+    let cancelled = false;
+    const poll = () => {
+      const handle = terminalIdRef.current;
+      if (!handle) return;
+      void terminalApi
+        .agentStatus(handle)
+        .then((res) => {
+          if (cancelled || !res?.agentStatus) return;
+          setLiveAgentStatus({
+            isRunningAgent: Boolean(res.agentStatus.isRunningAgent),
+            status: res.agentStatus.status ?? null,
+          });
+        })
+        .catch(() => {});
+    };
+    poll();
+    const timer = setInterval(poll, 5_000);
+    return () => {
+      cancelled = true;
+      clearInterval(timer);
+    };
+  }, [connStatus, termState, attachSeq]);
+
   // Create/attach remote PTY and subscribe to binary TerminalStreamFrame v1 + JSON events
   useEffect(() => {
     if (connStatus !== 'connected') {
@@ -880,9 +1010,8 @@ export function TerminalPane({ paneId, tab }: TerminalPaneProps) {
     }
 
     let cancelled = false;
-    let subHandle: { unsubscribe: () => void } | null = null;
+    let subHandle: { id: string; unsubscribe: () => void } | null = null;
     let unbindBinary: (() => void) | null = null;
-    let attachedTermId: string | null = null;
 
     const attach = async () => {
       setTermState('connecting');
@@ -892,27 +1021,183 @@ export function TerminalPane({ paneId, tab }: TerminalPaneProps) {
         const cols = xtermRef.current?.cols || 100;
         const rows = xtermRef.current?.rows || 32;
         const worktreeTarget =
-          tab.worktreeId ? `id:${tab.worktreeId}` : tab.cwd || undefined;
+          resolveWorktreeSelector({
+            worktreeId: tab.worktreeId,
+            cwd: tab.cwd,
+            fallbackToFloating: true,
+          }) ?? '__floating__';
 
         let termId =
           typeof terminalIdRef.current === 'string' && terminalIdRef.current.length > 0
             ? terminalIdRef.current
             : null;
         if (!termId) {
-          const created = tab.agentId
-            ? await terminalApi.createAgentSession({
-                worktree: worktreeTarget,
-                agent: tab.agentId,
-              })
-            : await terminalApi.create({
-                worktree: worktreeTarget,
-                cwd: tab.cwd,
-                worktreeId: tab.worktreeId,
-                title: tabTitleRef.current,
-                cols,
-                rows,
-              });
-          if (cancelled) return;
+          const meta = tabMetadataRef.current as
+            | {
+                launchOptions?: AgentTerminalLaunchOptions;
+                resumeProviderSession?: ResumeProviderSession;
+                initialPrompt?: string;
+              }
+            | undefined;
+          const launchOpts = meta?.launchOptions;
+          const resumeSession = meta?.resumeProviderSession;
+          const initialPrompt =
+            launchOpts?.prompt?.trim() ||
+            (typeof meta?.initialPrompt === 'string' ? meta.initialPrompt.trim() : '') ||
+            undefined;
+
+          let created: TerminalSessionInfo | null = null;
+
+          if (resumeSession && tab.agentId) {
+            created = await terminalApi.ensureAgentSession({
+              worktree: worktreeTarget,
+              agent: tab.agentId,
+              providerSession: {
+                key: resumeSession.key,
+                id: resumeSession.id,
+                ...(resumeSession.transcriptPath
+                  ? { transcriptPath: resumeSession.transcriptPath }
+                  : {}),
+                ...(resumeSession.effort ? { effort: resumeSession.effort } : {}),
+              },
+              ...(resumeSession.ompResumeFilePath
+                ? { ompResumeFilePath: resumeSession.ompResumeFilePath }
+                : {}),
+              ...(launchOpts?.model || launchOpts?.effort || launchOpts?.mode
+                ? {
+                    launchPreferences: {
+                      ...(launchOpts.model ? { model: launchOpts.model } : {}),
+                      ...(launchOpts.effort ? { effort: launchOpts.effort } : {}),
+                      ...(launchOpts.mode ? { mode: launchOpts.mode } : {}),
+                    },
+                  }
+                : {}),
+              presentation: 'background',
+            });
+          } else if (tab.agentId) {
+            const sessionOptions: Record<string, string> = {};
+            if (launchOpts?.model) sessionOptions.model = launchOpts.model;
+            if (launchOpts?.effort) sessionOptions.effort = launchOpts.effort;
+            if (launchOpts?.mode) sessionOptions.mode = launchOpts.mode;
+
+            let launchedViaUnified = false;
+            if (orcaRpc.hasServerCapability('agent.launch.v2')) {
+              try {
+                const launched = await agentLaunchApi.launch({
+                  agent: tab.agentId,
+                  worktree: worktreeTarget,
+                  surface: 'terminal',
+                  operationId: clientOperationIdRef.current,
+                  ...(initialPrompt
+                    ? {
+                        prompt: {
+                          text: initialPrompt,
+                          delivery:
+                            launchOpts?.promptDelivery === 'draft' ? 'draft' : 'submit',
+                        },
+                      }
+                    : {}),
+                  ...(Object.keys(sessionOptions).length > 0 ? { sessionOptions } : {}),
+                  ...(launchOpts?.extraAgentArgs
+                    ? { agentArgs: launchOpts.extraAgentArgs }
+                    : launchOpts?.agentArgs !== undefined
+                      ? { agentArgs: launchOpts.agentArgs }
+                      : {}),
+                  ...(tab.cwd ? { cwd: tab.cwd } : {}),
+                  presentation: 'background',
+                });
+                if (launched.outcome?.kind === 'terminal' && launched.outcome.handle) {
+                  created = {
+                    id: launched.outcome.handle,
+                    handle: launched.outcome.handle,
+                    terminal: launched.outcome.handle,
+                    title: formatTuiAgentLabel(tab.agentId),
+                    agentId: tab.agentId,
+                    launchAgent: tab.agentId,
+                  };
+                  launchedViaUnified = true;
+                } else if (launched.outcome?.kind === 'structured' && launched.outcome.sessionId) {
+                  if (!cancelled) {
+                    updateTab(paneId, tab.id, {
+                      kind: 'agent-session',
+                      sessionId: launched.outcome.sessionId,
+                      agentId: tab.agentId,
+                      title: `${tab.agentId} · chat`,
+                    });
+                  }
+                  return;
+                }
+              } catch (launchErr) {
+                const msg = launchErr instanceof Error ? launchErr.message : String(launchErr);
+                const isUnsupported =
+                  msg.includes('agent_launch_unsupported') ||
+                  msg.includes('method_not_found') ||
+                  msg.includes('not found');
+                if (!isUnsupported) {
+                  // Try createAgentSession fallback before surfacing error
+                }
+              }
+            }
+
+            if (!launchedViaUnified) {
+              try {
+                created = await terminalApi.createAgentSession({
+                  clientOperationId: clientOperationIdRef.current,
+                  worktree: worktreeTarget,
+                  agent: tab.agentId,
+                  ...(initialPrompt ? { prompt: initialPrompt } : {}),
+                  ...(initialPrompt && launchOpts?.promptDelivery
+                    ? { promptDelivery: launchOpts.promptDelivery }
+                    : {}),
+                  ...(launchOpts?.agentArgs !== undefined
+                    ? { agentArgs: launchOpts.agentArgs }
+                    : {}),
+                  ...(launchOpts?.extraAgentArgs
+                    ? { extraAgentArgs: launchOpts.extraAgentArgs }
+                    : {}),
+                  ...(Object.keys(sessionOptions).length > 0
+                    ? {
+                        launchPreferences: {
+                          ...(launchOpts?.model ? { model: launchOpts.model } : {}),
+                          ...(launchOpts?.effort ? { effort: launchOpts.effort } : {}),
+                          ...(launchOpts?.mode ? { mode: launchOpts.mode } : {}),
+                        },
+                      }
+                    : {}),
+                  ...(tab.cwd ? { startupCwd: tab.cwd } : {}),
+                  presentation: 'background',
+                  viewMode: 'terminal',
+                });
+              } catch (agentErr) {
+                const msg = agentErr instanceof Error ? agentErr.message : String(agentErr);
+                if (msg.includes('agent_session_legacy_required')) {
+                  // Legacy daemon fallback: spawn agent command inside standard PTY
+                  const cmdParts = [tab.agentId];
+                  if (launchOpts?.extraAgentArgs) cmdParts.push(launchOpts.extraAgentArgs);
+                  created = await terminalApi.create({
+                    worktree: worktreeTarget === '__floating__' ? undefined : worktreeTarget,
+                    cwd: tab.cwd,
+                    title: tabTitleRef.current || formatTuiAgentLabel(tab.agentId),
+                    command: cmdParts.join(' '),
+                    cols,
+                    rows,
+                  });
+                } else {
+                  throw agentErr;
+                }
+              }
+            }
+          } else {
+            created = await terminalApi.create({
+              worktree: worktreeTarget === '__floating__' ? undefined : worktreeTarget,
+              cwd: tab.cwd,
+              title: tabTitleRef.current,
+              cols,
+              rows,
+            });
+          }
+
+          if (cancelled || !created) return;
           const resolvedHandle =
             (typeof created.handle === 'string' && created.handle) ||
             (typeof created.terminal === 'string' && created.terminal) ||
@@ -928,7 +1213,6 @@ export function TerminalPane({ paneId, tab }: TerminalPaneProps) {
             title: created.title || tabTitleRef.current,
           });
         }
-        attachedTermId = termId;
 
         const handleBinaryFrame = (frame: TerminalStreamFrame) => {
           const term = xtermRef.current;
@@ -1002,8 +1286,12 @@ export function TerminalPane({ paneId, tab }: TerminalPaneProps) {
           unbindBinary = orcaRpc.terminal.onFrame(sid, handleBinaryFrame);
           const curCols = xtermRef.current?.cols || cols;
           const curRows = xtermRef.current?.rows || rows;
-          orcaRpc.terminal.sendClaimViewport(sid, curCols, curRows);
-          orcaRpc.terminal.sendSnapshotRequest(sid);
+          if (termId) {
+            void terminalApi
+              .updateViewport(termId, curCols, curRows, clientIdRef.current, true)
+              .catch(() => {});
+          }
+          setTermState('live');
         };
 
         // Intentionally omit `outputAck: 1` so host never pauses output after 512 KiB
@@ -1023,6 +1311,9 @@ export function TerminalPane({ paneId, tab }: TerminalPaneProps) {
               const obj = evt as Record<string, unknown>;
               if (typeof obj.streamId === 'number') {
                 bindStreamId(obj.streamId);
+              }
+              if (obj.type === 'subscribed' || obj.subscribed === true) {
+                setTermState('live');
               }
               if (typeof obj.snapshot === 'string') {
                 xtermRef.current?.reset();
@@ -1056,8 +1347,6 @@ export function TerminalPane({ paneId, tab }: TerminalPaneProps) {
             },
           }
         );
-
-        setTermState('live');
       } catch (err) {
         if (cancelled) return;
         setErrorMsg(err instanceof Error ? err.message : 'Failed to start remote terminal');
@@ -1068,11 +1357,12 @@ export function TerminalPane({ paneId, tab }: TerminalPaneProps) {
     void attach();
 
     const unsubRecovery = orcaRpc.terminal.onRecovery(() => {
-      if (streamIdRef.current !== null) {
+      if (terminalIdRef.current) {
         const curCols = xtermRef.current?.cols || 100;
         const curRows = xtermRef.current?.rows || 32;
-        orcaRpc.terminal.sendClaimViewport(streamIdRef.current, curCols, curRows);
-        orcaRpc.terminal.sendSnapshotRequest(streamIdRef.current);
+        void terminalApi
+          .updateViewport(terminalIdRef.current, curCols, curRows, clientIdRef.current, true)
+          .catch(() => {});
       } else {
         setAttachSeq((n) => n + 1);
       }
@@ -1082,30 +1372,124 @@ export function TerminalPane({ paneId, tab }: TerminalPaneProps) {
       cancelled = true;
       unsubRecovery();
       unbindBinary?.();
+      const requestId = subHandle?.id;
       subHandle?.unsubscribe();
       if (streamIdRef.current !== null) {
         orcaRpc.terminal.sendUnsubscribe(streamIdRef.current);
         streamIdRef.current = null;
       }
-      if (attachedTermId) {
-        void terminalApi.unsubscribe(attachedTermId).catch(() => {});
+      if (requestId) {
+        void terminalApi.unsubscribe(requestId).catch(() => {});
       }
     };
   }, [connStatus, paneId, tab.id, tab.cwd, tab.worktreeId, tab.agentId, updateTab, attachSeq]);
 
-  const handleLaunchTuiAgent = (agentId: string, label: string) => {
+  const handleLaunchTuiAgent = (
+    agentId: string,
+    label: string,
+    options?: AgentTerminalLaunchOptions,
+    split = false
+  ) => {
     setAgentMenuOpen(false);
     nativeBridge.haptic('light');
+    const nextTab: Omit<PaneTab, 'id'> = {
+      kind: 'terminal',
+      title: label,
+      agentId,
+      worktreeId: tab.worktreeId,
+      cwd: tab.cwd,
+      ...(options ? { metadata: { launchOptions: options } } : {}),
+    };
+    if (split) {
+      splitPane(paneId, 'horizontal', nextTab);
+    } else {
+      openTab(nextTab, paneId);
+    }
+  };
+
+  const handleAttachExisting = (term: TerminalSessionInfo) => {
+    const handle = term.handle || term.id;
+    if (!handle) return;
     openTab(
       {
         kind: 'terminal',
-        title: label,
-        agentId,
+        terminalId: handle,
+        title:
+          term.paneTitle ||
+          term.title ||
+          (term.launchAgent ? formatTuiAgentLabel(term.launchAgent) : 'Terminal'),
+        agentId: term.launchAgent || term.agentId || undefined,
+        worktreeId: term.worktreeId || tab.worktreeId,
+        cwd: term.worktreePath || term.cwd || tab.cwd,
+      },
+      paneId
+    );
+  };
+
+  const handleResumeVaultInTerminal = (params: {
+    agentId: string;
+    title: string;
+    providerSession: ResumeProviderSession;
+  }) => {
+    openTab(
+      {
+        kind: 'terminal',
+        title: params.title,
+        agentId: params.agentId,
+        worktreeId: tab.worktreeId,
+        cwd: tab.cwd,
+        metadata: {
+          resumeProviderSession: params.providerSession,
+        },
+      },
+      paneId
+    );
+  };
+
+  const handleRestartTerminal = () => {
+    setMoreMenuOpen(false);
+    nativeBridge.haptic('medium');
+    terminalIdRef.current = null;
+    clientOperationIdRef.current = generateAgentOperationId();
+    updateTab(paneId, tab.id, { terminalId: undefined });
+    setAttachSeq((n) => n + 1);
+  };
+
+  const handleContinueInChat = () => {
+    setMoreMenuOpen(false);
+    nativeBridge.haptic('light');
+    const agent = tab.agentId || useUiStore.getState().defaultAgent || 'claude';
+    openTab(
+      {
+        kind: 'agent-session',
+        title: `${agent} · chat`,
+        agentId: agent,
         worktreeId: tab.worktreeId,
         cwd: tab.cwd,
       },
       paneId
     );
+  };
+
+  const handleConfirmRename = async () => {
+    const next = renameDraft.trim();
+    const handle = terminalIdRef.current;
+    setRenameModalOpen(false);
+    if (!next) return;
+    updateTab(paneId, tab.id, { title: next });
+    if (handle) {
+      await terminalApi.rename(handle, next).catch(() => {});
+    }
+  };
+
+  const handleKillRemotePty = async () => {
+    const handle = terminalIdRef.current;
+    setKillConfirmOpen(false);
+    nativeBridge.haptic('warning');
+    if (handle) {
+      await terminalApi.close(handle).catch(() => {});
+    }
+    closeTab(paneId, tab.id);
   };
 
   // Mouse/trackpad on terminal: prevent blurring focused textarea (zero keyboard flash), allow native xterm drag selection
@@ -1176,25 +1560,47 @@ export function TerminalPane({ paneId, tab }: TerminalPaneProps) {
         <div className="flex items-center gap-2 min-w-0">
           <StatusDot
             kind={
-              termState === 'live'
-                ? 'connected'
-                : termState === 'connecting'
-                  ? 'working'
-                  : termState === 'error'
-                    ? 'error'
-                    : 'idle'
+              liveAgentStatus?.status === 'working'
+                ? 'working'
+                : liveAgentStatus?.status === 'permission'
+                  ? 'question'
+                  : termState === 'live'
+                    ? 'connected'
+                    : termState === 'connecting'
+                      ? 'working'
+                      : termState === 'error'
+                        ? 'error'
+                        : 'idle'
             }
-            pulse={termState === 'connecting'}
+            pulse={termState === 'connecting' || liveAgentStatus?.status === 'working'}
             size="xs"
           />
           <TerminalIcon className="w-3.5 h-3.5 text-muted-foreground shrink-0" />
           <span className="font-mono text-[11px] text-muted-foreground truncate">
             {tab.cwd ? tab.cwd.split('/').slice(-2).join('/') : 'remote-pty'}
           </span>
-          {tab.agentId && <Badge variant="ai">{tab.agentId}</Badge>}
+          {tab.agentId && <Badge variant="ai">{formatTuiAgentLabel(tab.agentId)}</Badge>}
+          {liveAgentStatus?.isRunningAgent && liveAgentStatus.status && (
+            <Badge
+              variant={
+                liveAgentStatus.status === 'working'
+                  ? 'warning'
+                  : liveAgentStatus.status === 'permission'
+                    ? 'danger'
+                    : 'success'
+              }
+            >
+              {liveAgentStatus.status === 'permission'
+                ? 'Needs Input'
+                : liveAgentStatus.status === 'working'
+                  ? 'Working'
+                  : 'Idle'}
+            </Badge>
+          )}
+          {termState === 'exited' && <Badge variant="neutral">Exited</Badge>}
         </div>
 
-        <div className="flex items-center gap-1 shrink-0 relative" ref={agentMenuRef}>
+        <div className="flex items-center gap-1 shrink-0 relative">
           {/* One-tap In-Place Selection Toggle */}
           <button
             type="button"
@@ -1212,45 +1618,180 @@ export function TerminalPane({ paneId, tab }: TerminalPaneProps) {
             <span>{showHandles || hasSelection ? 'Done' : 'Select'}</span>
           </button>
 
-          {/* Quick-launch TUI AI Agent dropdown */}
-          <button
-            type="button"
-            onPointerDown={keepFocus}
-            onMouseDown={keepFocus}
+          {/* Attach Running Host Terminals */}
+          <IconButton
+            label="Running host terminals"
+            size="xs"
             onClick={() => {
               nativeBridge.haptic('light');
-              setAgentMenuOpen((o) => !o);
+              setRunningModalOpen(true);
             }}
-            className="h-6 px-2 rounded-[7px] border border-border bg-card [box-shadow:var(--shadow-button),var(--highlight-rim)] text-[11px] font-medium text-foreground inline-flex items-center gap-1 hover:bg-surface cursor-pointer transition-colors"
           >
-            <Bot className="w-3 h-3 text-ai-action" />
-            <span>TUI Agent</span>
-            <ChevronDown className="w-3 h-3 text-muted-foreground" />
-          </button>
-
-          {agentMenuOpen && (
-            <div className="absolute right-7 top-7 w-48 rounded-[12px] orca-popover p-1.5 z-30 animate-orca-in">
-              {TUI_AGENTS.map((a) => (
-                <button
-                  key={a.id}
-                  type="button"
-                  onClick={() => handleLaunchTuiAgent(a.id, a.label)}
-                  className="w-full text-left px-2.5 py-2 rounded-[8px] text-xs text-foreground hover-surface cursor-pointer flex items-center gap-2 transition-colors"
-                >
-                  <Bot className="w-3.5 h-3.5 text-ai-action shrink-0" />
-                  <span className="font-medium">{a.label}</span>
-                </button>
-              ))}
-            </div>
-          )}
-
-          <IconButton
-            label="Reconnect terminal stream"
-            size="xs"
-            onClick={() => setAttachSeq((n) => n + 1)}
-          >
-            <RefreshCw className="w-3.5 h-3.5" />
+            <ListVideo className="w-3.5 h-3.5" />
           </IconButton>
+
+          {/* Quick-launch TUI AI Agent dropdown */}
+          <div className="relative" ref={agentMenuRef}>
+            <button
+              type="button"
+              onPointerDown={keepFocus}
+              onMouseDown={keepFocus}
+              onClick={() => {
+                nativeBridge.haptic('light');
+                setMoreMenuOpen(false);
+                setAgentMenuOpen((o) => !o);
+              }}
+              className="h-6 px-2 rounded-[7px] border border-border bg-card [box-shadow:var(--shadow-button),var(--highlight-rim)] text-[11px] font-medium text-foreground inline-flex items-center gap-1 hover:bg-surface cursor-pointer transition-colors"
+            >
+              <Bot className="w-3 h-3 text-ai-action" />
+              <span>Agent TUI</span>
+              <ChevronDown className="w-3 h-3 text-muted-foreground" />
+            </button>
+
+            {agentMenuOpen && (
+              <div className="absolute right-0 top-7 w-56 rounded-[12px] orca-popover p-1.5 z-40 animate-orca-in space-y-0.5">
+                <div className="px-2.5 py-1 text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
+                  Quick Launch
+                </div>
+                {installedAgents.slice(0, 8).map((id) => (
+                  <button
+                    key={id}
+                    type="button"
+                    onClick={() => handleLaunchTuiAgent(id, formatTuiAgentLabel(id))}
+                    className="w-full text-left px-2.5 py-2 rounded-[8px] text-xs text-foreground hover-surface cursor-pointer flex items-center gap-2 transition-colors"
+                  >
+                    <Bot className="w-3.5 h-3.5 text-ai-action shrink-0" />
+                    <span className="font-medium truncate">{formatTuiAgentLabel(id)}</span>
+                  </button>
+                ))}
+                <div className="border-t border-border my-1" />
+                <button
+                  type="button"
+                  onClick={() => {
+                    setAgentMenuOpen(false);
+                    setLauncherOpen(true);
+                  }}
+                  className="w-full text-left px-2.5 py-2 rounded-[8px] text-xs text-ai-action hover-surface cursor-pointer flex items-center gap-2 font-medium"
+                >
+                  <Sliders className="w-3.5 h-3.5 shrink-0" />
+                  <span>Configure Launch Options...</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setAgentMenuOpen(false);
+                    setVaultModalOpen(true);
+                  }}
+                  className="w-full text-left px-2.5 py-2 rounded-[8px] text-xs text-foreground hover-surface cursor-pointer flex items-center gap-2"
+                >
+                  <History className="w-3.5 h-3.5 text-muted-foreground shrink-0" />
+                  <span>Resume from AI Vault...</span>
+                </button>
+              </div>
+            )}
+          </div>
+
+          {/* Terminal Lifecycle & Actions Menu */}
+          <div className="relative" ref={moreMenuRef}>
+            <IconButton
+              label="Terminal actions"
+              size="xs"
+              onClick={() => {
+                nativeBridge.haptic('light');
+                setAgentMenuOpen(false);
+                setMoreMenuOpen((o) => !o);
+              }}
+            >
+              <MoreHorizontal className="w-3.5 h-3.5" />
+            </IconButton>
+
+            {moreMenuOpen && (
+              <div className="absolute right-0 top-7 w-56 rounded-[12px] orca-popover p-1.5 z-40 animate-orca-in space-y-0.5">
+                <button
+                  type="button"
+                  onClick={handleContinueInChat}
+                  className="w-full text-left px-2.5 py-2 rounded-[8px] text-xs text-foreground hover-surface cursor-pointer flex items-center gap-2"
+                >
+                  <MessageSquare className="w-3.5 h-3.5 text-ai-action shrink-0" />
+                  <span>Open Agent Chat</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMoreMenuOpen(false);
+                    setRenameDraft(tab.title);
+                    setRenameModalOpen(true);
+                  }}
+                  className="w-full text-left px-2.5 py-2 rounded-[8px] text-xs text-foreground hover-surface cursor-pointer flex items-center gap-2"
+                >
+                  <Pencil className="w-3.5 h-3.5 text-muted-foreground shrink-0" />
+                  <span>Rename Terminal</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={handleRestartTerminal}
+                  className="w-full text-left px-2.5 py-2 rounded-[8px] text-xs text-foreground hover-surface cursor-pointer flex items-center gap-2"
+                >
+                  <RotateCcw className="w-3.5 h-3.5 text-muted-foreground shrink-0" />
+                  <span>Restart Session</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMoreMenuOpen(false);
+                    if (terminalIdRef.current) {
+                      void terminalApi.resetInputModes(terminalIdRef.current).catch(() => {});
+                    }
+                    setAttachSeq((n) => n + 1);
+                  }}
+                  className="w-full text-left px-2.5 py-2 rounded-[8px] text-xs text-foreground hover-surface cursor-pointer flex items-center gap-2"
+                >
+                  <RefreshCw className="w-3.5 h-3.5 text-muted-foreground shrink-0" />
+                  <span>Reconnect & Reset Modes</span>
+                </button>
+                {quickCommands.length > 0 && (
+                  <>
+                    <div className="border-t border-border my-1" />
+                    <div className="px-2.5 py-1 text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
+                      Quick Commands
+                    </div>
+                    {quickCommands.slice(0, 5).map((qc, idx) => (
+                      <button
+                        key={idx}
+                        type="button"
+                        onClick={() => {
+                          setMoreMenuOpen(false);
+                          if (terminalIdRef.current) {
+                            void terminalApi
+                              .send(terminalIdRef.current, qc.command, { enter: true })
+                              .catch(() => {});
+                          } else {
+                            sendInput(`${qc.command}\r`);
+                          }
+                        }}
+                        className="w-full text-left px-2.5 py-1.5 rounded-[8px] text-xs text-foreground hover-surface cursor-pointer flex items-center gap-2"
+                      >
+                        <Zap className="w-3 h-3 text-warning shrink-0" />
+                        <span className="truncate font-mono text-[11px]">{qc.label}</span>
+                      </button>
+                    ))}
+                  </>
+                )}
+                <div className="border-t border-border my-1" />
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMoreMenuOpen(false);
+                    setKillConfirmOpen(true);
+                  }}
+                  className="w-full text-left px-2.5 py-2 rounded-[8px] text-xs text-destructive hover:bg-destructive/10 cursor-pointer flex items-center gap-2"
+                >
+                  <Trash2 className="w-3.5 h-3.5 shrink-0" />
+                  <span>Kill Remote PTY</span>
+                </button>
+              </div>
+            )}
+          </div>
         </div>
       </div>
 
@@ -1460,6 +2001,95 @@ export function TerminalPane({ paneId, tab }: TerminalPaneProps) {
         }}
         fontSize={fontSize}
       />
+
+      {/* Agent Terminal Launcher Modal */}
+      <AgentTerminalLauncher
+        open={launcherOpen}
+        onClose={() => setLauncherOpen(false)}
+        worktreeId={tab.worktreeId}
+        worktreeSelector={resolveWorktreeSelector({
+          worktreeId: tab.worktreeId,
+          cwd: tab.cwd,
+          fallbackToFloating: true,
+        })}
+        cwd={tab.cwd}
+        onLaunch={({ agentId, label, options, split }) =>
+          handleLaunchTuiAgent(agentId, label, options, split)
+        }
+      />
+
+      {/* Attach to Running Host Terminals Modal */}
+      <RunningTerminalsModal
+        open={runningModalOpen}
+        onClose={() => setRunningModalOpen(false)}
+        worktreeSelector={resolveWorktreeSelector({
+          worktreeId: tab.worktreeId,
+          cwd: tab.cwd,
+        })}
+        currentHandle={terminalIdRef.current}
+        onAttach={handleAttachExisting}
+      />
+
+      {/* Resume AI Vault Session in Terminal Modal */}
+      <TerminalVaultModal
+        open={vaultModalOpen}
+        onClose={() => setVaultModalOpen(false)}
+        cwd={tab.cwd}
+        onResume={handleResumeVaultInTerminal}
+      />
+
+      {/* Rename Terminal Modal */}
+      <Modal
+        open={renameModalOpen}
+        onClose={() => setRenameModalOpen(false)}
+        title="Rename Terminal"
+        maxWidthClass="max-w-sm"
+        footer={
+          <>
+            <Button size="sm" variant="ghost" onClick={() => setRenameModalOpen(false)}>
+              Cancel
+            </Button>
+            <Button size="sm" variant="primary" onClick={() => void handleConfirmRename()}>
+              Save
+            </Button>
+          </>
+        }
+      >
+        <input
+          type="text"
+          value={renameDraft}
+          onChange={(e) => setRenameDraft(e.target.value)}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter') void handleConfirmRename();
+          }}
+          placeholder="Terminal title"
+          className="w-full h-10 px-3 rounded-[9px] bg-card border border-border text-sm text-foreground focus:outline-none focus:ring-2 focus:ring-ring/40"
+          autoFocus
+        />
+      </Modal>
+
+      {/* Kill Remote PTY Confirm Modal */}
+      <Modal
+        open={killConfirmOpen}
+        onClose={() => setKillConfirmOpen(false)}
+        title="Kill Remote PTY?"
+        maxWidthClass="max-w-sm"
+        footer={
+          <>
+            <Button size="sm" variant="ghost" onClick={() => setKillConfirmOpen(false)}>
+              Cancel
+            </Button>
+            <Button size="sm" variant="danger" onClick={() => void handleKillRemotePty()}>
+              Kill PTY
+            </Button>
+          </>
+        }
+      >
+        <p className="text-xs text-muted-foreground leading-relaxed">
+          This terminates the process running on your remote Orca host and closes this tab. To
+          disconnect while keeping the remote process alive, just close the tab instead.
+        </p>
+      </Modal>
     </div>
   );
 }

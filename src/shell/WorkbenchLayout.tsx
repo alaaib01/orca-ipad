@@ -78,9 +78,11 @@ interface LauncherCard {
 
 function WorkbenchLauncher({
   onNewTerminal,
+  onNewAgentTerminal,
   onNewAgent,
 }: {
   onNewTerminal: () => void;
+  onNewAgentTerminal: () => void;
   onNewAgent: () => void;
 }) {
   const setActiveView = useUiStore((s) => s.setActiveView);
@@ -91,22 +93,31 @@ function WorkbenchLauncher({
 
   const cards: LauncherCard[] = [
     {
+      id: 'agent-terminal',
+      title: 'Agent Terminal',
+      subtitle: 'Claude Code / Codex / Gemini TUI in PTY',
+      badge: 'TUI',
+      icon: <Terminal className="w-4 h-4" />,
+      accentClass: 'bg-ai-action/12 text-ai-action border-ai-action/30',
+      onClick: onNewAgentTerminal,
+    },
+    {
+      id: 'agent',
+      title: 'Agent Chat',
+      subtitle: 'Structured AI chat with tools, diffs & approvals',
+      badge: 'Chat',
+      icon: <Bot className="w-4 h-4" />,
+      accentClass: 'bg-ai-action/12 text-ai-action border-ai-action/30',
+      onClick: onNewAgent,
+    },
+    {
       id: 'terminal',
-      title: 'New Terminal',
+      title: 'Shell Terminal',
       subtitle: 'Persistent remote PTY shell',
       badge: '⌘T',
       icon: <Terminal className="w-4 h-4" />,
       accentClass: 'bg-foreground/10 text-foreground border-border',
       onClick: onNewTerminal,
-    },
-    {
-      id: 'agent',
-      title: 'Launch AI Agent',
-      subtitle: 'Claude, Codex, or Gemini session',
-      badge: 'AI',
-      icon: <Bot className="w-4 h-4" />,
-      accentClass: 'bg-ai-action/15 text-ai-action border-ai-action/30',
-      onClick: onNewAgent,
     },
     {
       id: 'git-control',
@@ -259,13 +270,28 @@ function LeafPane({ paneId, canClosePane }: LeafPaneProps) {
     );
   };
 
+  const handleNewAgentTerminal = () => {
+    nativeBridge.haptic('light');
+    const defaultAgent = useUiStore.getState().defaultAgent || 'claude';
+    openTab(
+      {
+        kind: 'terminal',
+        title: defaultAgent === 'claude' ? 'Claude Code' : defaultAgent,
+        agentId: defaultAgent,
+        worktreeId: activeWorktreeId ?? undefined,
+        cwd: activeWorktreePath ?? undefined,
+      },
+      paneId
+    );
+  };
+
   const handleNewAgent = () => {
     nativeBridge.haptic('light');
     const defaultAgent = useUiStore.getState().defaultAgent || 'claude';
     openTab(
       {
         kind: 'agent-session',
-        title: defaultAgent === 'claude' ? 'Claude' : defaultAgent,
+        title: defaultAgent === 'claude' ? 'Claude Chat' : `${defaultAgent} chat`,
         agentId: defaultAgent,
         worktreeId: activeWorktreeId ?? undefined,
         cwd: activeWorktreePath ?? undefined,
@@ -400,6 +426,7 @@ function LeafPane({ paneId, canClosePane }: LeafPaneProps) {
       ) : (
         <WorkbenchLauncher
           onNewTerminal={handleNewTerminal}
+          onNewAgentTerminal={handleNewAgentTerminal}
           onNewAgent={handleNewAgent}
         />
       )}
