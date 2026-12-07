@@ -27,7 +27,10 @@ import {
   Zap
 } from 'lucide-react'
 import {
+  getChatPermissionChoicesForProvider,
+  getEffortsForModel,
   getProviderMeta,
+  providerSupportsInteractionMode,
   resolveWorktreeSelector,
   useAiCatalog,
   useConnectionStore,
@@ -185,6 +188,8 @@ export function AgentChatPane({ paneId, tab }: AgentChatPaneProps) {
 
   const aiCatalog = useAiCatalog({
     activeProvider: agentId,
+    selectedModel: model || undefined,
+    sessionId: sessionId ?? undefined,
     worktreeSelector: worktreeTarget,
     worktreeId: tab.worktreeId,
     enabled: connStatus === 'connected'
@@ -439,32 +444,15 @@ export function AgentChatPane({ paneId, tab }: AgentChatPaneProps) {
     }
   }, [connStatus, sessionId, tab.agentId, defaultAgent])
 
-  // Load model catalog for drafting / pre-session picker & auto-select default model + effort
+  // Sync live catalogModels from shared aiCatalogStore (fetched with waitForListing: true)
   useEffect(() => {
-    if (connStatus !== 'connected') return
-    let cancelled = false
-    void agentApi
-      .modelCatalog(agentId, sessionId ?? undefined, worktreeTarget)
-      .then((res) => {
-        if (cancelled || !res || typeof res !== 'object') return
-        const rawList = Array.isArray((res as { models?: unknown[] }).models)
-          ? ((res as { models: unknown[] }).models as AgentSessionModelOption[])
-          : []
-        const valid = rawList.filter((m) => m && typeof m.id === 'string' && m.id)
-        setCatalogModels(valid)
-        if (!sessionId && valid.length > 0) {
-          const def = valid.find((m) => m.isDefault) ?? valid[0]!
-          setModel((prev) => (prev && valid.some((m) => m.id === prev) ? prev : def.id))
-          if (def.defaultEffort || def.declaredDefaultEffort) {
-            setEffort((prev) => prev || def.defaultEffort || def.declaredDefaultEffort || 'medium')
-          }
-        }
-      })
-      .catch(() => {})
-    return () => {
-      cancelled = true
+    const live = aiCatalog.modelsByProvider[agentId] ?? []
+    setCatalogModels(live)
+    if (!sessionId && live.length > 0) {
+      const def = live.find((m) => m.isDefault) ?? live[0]!
+      setModel((prev) => (prev && live.some((m) => m.id === prev) ? prev : def.id))
     }
-  }, [agentId, sessionId, worktreeTarget, connStatus])
+  }, [aiCatalog.modelsByProvider, agentId, sessionId])
 
   // Keep stable refs to callbacks so subscription useEffect NEVER restarts on re-renders
   const applyPageRef = useRef(applyPageState)
@@ -706,16 +694,43 @@ export function AgentChatPane({ paneId, tab }: AgentChatPaneProps) {
     [availableModels, model]
   )
 
-  const effortChoices = useMemo(() => {
-    const raw = selectedModelObj?.chatEfforts ?? selectedModelObj?.efforts ?? []
-    if (raw.length > 0) return raw
-    return [
-      { id: 'low', label: 'Low' },
-      { id: 'medium', label: 'Medium' },
-      { id: 'high', label: 'High' },
-      { id: 'max', label: 'Max' }
-    ]
-  }, [selectedModelObj])
+  // Exact orca-new efforts for the selected model in structured chat (empty [] if model has no efforts)
+  const effortChoices = useMemo(
+    () => getEffortsForModel(selectedModelObj, 'chat'),
+    [selectedModelObj]
+  )
+
+  // Clamp effort & permissionMode whenever selected model or provider changes so invalid values are never sent
+  useEffect(() => {
+    if (!selectedModelObj) return
+    if (effortChoices.length === 0) {
+      if (effort) setEffort('')
+      return
+    }
+    if (!effortChoices.some((e) => e.id === effort)) {
+      const nextEffort =
+        (selectedModelObj.defaultEffort &&
+        effortChoices.some((e) => e.id === selectedModelObj.defaultEffort)
+          ? selectedModelObj.defaultEffort
+          : selectedModelObj.declaredDefaultEffort &&
+              effortChoices.some((e) => e.id === selectedModelObj.declaredDefaultEffort)
+            ? selectedModelObj.declaredDefaultEffort
+            : effortChoices.find((e) => e.id === 'medium')?.id ?? effortChoices[0]!.id) || ''
+      setEffort(nextEffort)
+    }
+  }, [selectedModelObj, effortChoices, effort])
+
+  useEffect(() => {
+    const allowed = getChatPermissionChoicesForProvider(agentId, {
+      supportsAutoMode: selectedModelObj?.supportsAutoMode
+    })
+    if (allowed && !allowed.includes(permissionMode as never)) {
+      setPermissionMode('own')
+    }
+    if (!providerSupportsInteractionMode(agentId) && interactionMode !== 'default') {
+      setInteractionMode('default')
+    }
+  }, [agentId, selectedModelObj?.supportsAutoMode, permissionMode, interactionMode])
 
   const activeProviderMeta = useMemo(() => getProviderMeta(agentId), [agentId])
   const canSwitchProviderLive = Boolean(
@@ -1354,6 +1369,7 @@ export function AgentChatPane({ paneId, tab }: AgentChatPaneProps) {
             onModelChange={(nextModel) => void handleOptionChange('model', nextModel)}
             allowHostDefaultModel={false}
             modelsOverride={availableModels.length > 0 ? availableModels : undefined}
+            sessionId={sessionId ?? undefined}
             worktreeSelector={worktreeTarget}
             worktreeId={tab.worktreeId}
           />
@@ -1369,6 +1385,14 @@ export function AgentChatPane({ paneId, tab }: AgentChatPaneProps) {
           {/* Unified Workflow & Permission Mode Dropdown */}
           <AiModeDropdown
             variant="toolbar"
+            providerId={agentId}
+            surface="chat"
+            supportsAutoMode={selectedModelObj?.supportsAutoMode}
+            supportsInteractionMode={
+              sessionOpts?.current?.interactionMode !== undefined
+                ? true
+                : providerSupportsInteractionMode(agentId)
+            }
             interactionMode={interactionMode}
             onInteractionModeChange={(next) => void handleOptionChange('interactionMode', next)}
             permissionMode={permissionMode}
@@ -1766,6 +1790,9 @@ export function AgentChatPane({ paneId, tab }: AgentChatPaneProps) {
                     </label>
                     <AiModeDropdown
                       variant="field"
+                      providerId={agentId}
+                      surface="chat"
+                      supportsAutoMode={selectedModelObj?.supportsAutoMode}
                       interactionMode={interactionMode}
                       onInteractionModeChange={(next) =>
                         void handleOptionChange('interactionMode', next)

@@ -36,6 +36,7 @@ import {
 import type { PetCharacterId } from '@/state';
 import { nativeBridge } from '@/native/bridge';
 import { Badge, Button, IconButton, SegmentedControl, StatusDot, cn } from '@/components/ui';
+import { getEffortsForModel } from '@/state';
 import {
   AiEffortSlider,
   AiModeDropdown,
@@ -356,30 +357,38 @@ export function PetCommandHub({
 
               {/* Effort Slider + Mode Dropdown row */}
               <div className="flex items-center justify-between gap-1.5 flex-wrap">
-                <AiEffortSlider
-                  variant="compact"
-                  value={chat.effort || 'medium'}
-                  onChange={(nextEffort) =>
-                    void handlers.onUpdateChatConfig({ effort: nextEffort })
-                  }
-                  choices={
-                    snapshot.modelsByProvider?.[chat.agentId]?.find((m) => m.id === chat.model)
-                      ?.chatEfforts ??
-                    snapshot.modelsByProvider?.[chat.agentId]?.find((m) => m.id === chat.model)
-                      ?.efforts
-                  }
-                />
-                <AiModeDropdown
-                  variant="compact"
-                  interactionMode={chat.interactionMode || 'default'}
-                  onInteractionModeChange={(next) =>
-                    void handlers.onUpdateChatConfig({ interactionMode: next })
-                  }
-                  permissionMode={chat.permissionMode || 'own'}
-                  onPermissionModeChange={(next) =>
-                    void handlers.onUpdateChatConfig({ permissionMode: next })
-                  }
-                />
+                {(() => {
+                  const petModels = snapshot.modelsByProvider?.[chat.agentId] ?? [];
+                  const petModelObj =
+                    petModels.find((m) => m.id === chat.model) ??
+                    petModels.find((m) => m.isDefault);
+                  return (
+                    <>
+                      <AiEffortSlider
+                        variant="compact"
+                        value={chat.effort || 'medium'}
+                        onChange={(nextEffort) =>
+                          void handlers.onUpdateChatConfig({ effort: nextEffort })
+                        }
+                        choices={getEffortsForModel(petModelObj, 'chat')}
+                      />
+                      <AiModeDropdown
+                        variant="compact"
+                        providerId={chat.agentId}
+                        surface="chat"
+                        supportsAutoMode={petModelObj?.supportsAutoMode}
+                        interactionMode={chat.interactionMode || 'default'}
+                        onInteractionModeChange={(next) =>
+                          void handlers.onUpdateChatConfig({ interactionMode: next })
+                        }
+                        permissionMode={chat.permissionMode || 'own'}
+                        onPermissionModeChange={(next) =>
+                          void handlers.onUpdateChatConfig({ permissionMode: next })
+                        }
+                      />
+                    </>
+                  );
+                })()}
               </div>
             </div>
 

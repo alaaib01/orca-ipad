@@ -31,7 +31,14 @@ export {
   useAiCatalog,
   getProviderMeta,
   normalizeProviderId,
+  getChatPermissionChoicesForProvider,
+  getTerminalPermissionChoicesForProvider,
+  providerSupportsInteractionMode,
+  getEffortsForModel,
   type AiProviderInfo,
+  type ProviderModelCatalogState,
+  type OrcaPermissionChoice,
+  type OrcaPermissionMode,
   type AiCatalogStoreState
 } from './aiCatalogStore'
 

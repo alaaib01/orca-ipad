@@ -16,7 +16,7 @@ import {
   AiModeDropdown,
   AiProviderModelPicker,
 } from '@/components/AiRunConfigPicker';
-import { useAiCatalog } from '@/state';
+import { getEffortsForModel, useAiCatalog } from '@/state';
 
 export function AutomationsPage() {
   const [items, setItems] = useState<AutomationSummary[]>([]);
@@ -381,6 +381,9 @@ export function AutomationsPage() {
               </label>
               <AiModeDropdown
                 variant="field"
+                providerId={newAgentId}
+                surface="chat"
+                supportsAutoMode={selectedAutomationModel?.supportsAutoMode}
                 mode={newMode}
                 onModeChange={setNewMode}
               />
@@ -391,7 +394,7 @@ export function AutomationsPage() {
             value={newEffort}
             onChange={setNewEffort}
             includeDefault={true}
-            choices={selectedAutomationModel?.efforts ?? selectedAutomationModel?.chatEfforts}
+            choices={getEffortsForModel(selectedAutomationModel, 'chat')}
           />
           <div className="space-y-1.5">
             <label className="text-xs font-medium text-foreground">

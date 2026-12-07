@@ -100,17 +100,37 @@ function parseAccountsSnapshot(raw: unknown): ParsedAccounts {
     ['opencodeGo', 'OpenCode Go'],
     ['zcodePlan', 'Z.AI / ZCode'],
   ];
+  const INACTIVE_RE =
+    /^(unavailable|unconfigured|not[_ -]?configured|not[_ -]?signed[_ -]?in|not[_ -]?installed|disconnected|inactive|disabled|none|idle|error|failed|missing)$/i;
   for (const [key, name] of SINGLE_PROVIDERS) {
     const val = asObj(rl[key]);
-    if (val && (val.available !== false || val.plan || val.fiveHour || val.sevenDay || val.status)) {
-      const status =
-        typeof val.plan === 'string'
-          ? val.plan
-          : typeof val.status === 'string'
-            ? val.status
-            : 'Connected';
-      otherProviders.push({ name, status });
+    if (!val) continue;
+    if (
+      val.available === false ||
+      val.connected === false ||
+      val.signedIn === false ||
+      val.authenticated === false ||
+      val.configured === false
+    ) {
+      continue;
     }
+    const rawStatus = typeof val.status === 'string' ? val.status.trim() : '';
+    const rawPlan = typeof val.plan === 'string' ? val.plan.trim() : '';
+    if (rawStatus && INACTIVE_RE.test(rawStatus)) continue;
+    if (typeof val.error === 'string' && val.error.trim()) continue;
+    const isActive =
+      val.available === true ||
+      val.connected === true ||
+      val.signedIn === true ||
+      val.authenticated === true ||
+      Boolean(val.fiveHour) ||
+      Boolean(val.sevenDay) ||
+      Boolean(val.email) ||
+      (Boolean(rawPlan) && !INACTIVE_RE.test(rawPlan)) ||
+      (Boolean(rawStatus) && !INACTIVE_RE.test(rawStatus));
+    if (!isActive) continue;
+    const status = rawPlan || rawStatus || 'Connected';
+    otherProviders.push({ name, status });
   }
 
   return { claude, codex, antigravity, otherProviders };

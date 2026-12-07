@@ -22,9 +22,13 @@ import {
 } from 'lucide-react'
 import type { AgentSessionModelOption } from '@/rpc'
 import {
+  getChatPermissionChoicesForProvider,
   getProviderMeta,
+  getTerminalPermissionChoicesForProvider,
+  providerSupportsInteractionMode,
   useAiCatalog,
-  type AiProviderInfo
+  type AiProviderInfo,
+  type OrcaPermissionChoice
 } from '@/state'
 import { nativeBridge } from '@/native/bridge'
 import { cn } from './ui'
@@ -131,6 +135,7 @@ export interface AiProviderModelPickerProps {
   modelFilter?: (model: AgentSessionModelOption) => boolean
   worktreeSelector?: string
   worktreeId?: string
+  sessionId?: string
   variant?: 'toolbar' | 'field' | 'compact'
   disabled?: boolean
   className?: string
@@ -154,6 +159,7 @@ export function AiProviderModelPicker({
   modelFilter,
   worktreeSelector,
   worktreeId,
+  sessionId,
   variant = 'toolbar',
   disabled = false,
   className,
@@ -167,6 +173,8 @@ export function AiProviderModelPicker({
 
   const catalog = useAiCatalog({
     activeProvider: providerId,
+    selectedModel: model || undefined,
+    sessionId,
     worktreeSelector,
     worktreeId,
     enabled: !providersOverride
@@ -174,7 +182,8 @@ export function AiProviderModelPicker({
 
   const rawProviders = providersOverride ?? catalog.providers
   const providers = useMemo(() => {
-    const filtered = filterProviders ? rawProviders.filter(filterProviders) : rawProviders
+    const activeOnly = rawProviders.filter((p) => !p.disabled)
+    const filtered = filterProviders ? activeOnly.filter(filterProviders) : activeOnly
     if (providerId && !filtered.some((p) => p.id === providerId)) {
       const meta = getProviderMeta(providerId)
       return [
@@ -199,13 +208,14 @@ export function AiProviderModelPicker({
     [providers, providerId]
   )
   const activeMeta = useMemo(() => getProviderMeta(providerId || 'claude'), [providerId])
+  const providerCatalogState = catalog.catalogByProvider[providerId]
 
   const rawModels = useMemo(() => {
     if (modelsOverride && modelsOverride.length > 0) return modelsOverride
     const cached = catalog.modelsByProvider[providerId]
     if (cached && cached.length > 0) return cached
-    return catalog.getFallbackModels(providerId)
-  }, [modelsOverride, catalog.modelsByProvider, catalog, providerId])
+    return []
+  }, [modelsOverride, catalog.modelsByProvider, providerId])
 
   const availableModels = useMemo(() => {
     const base = modelFilter ? rawModels.filter(modelFilter) : rawModels
@@ -229,7 +239,8 @@ export function AiProviderModelPicker({
     [providers]
   )
 
-  const isLoadingCurrentModels = Boolean(catalog.loadingModels[providerId])
+  const isLoadingCurrentModels =
+    Boolean(catalog.loadingModels[providerId]) || Boolean(providerCatalogState?.listingInProgress)
   const dualPane = showProviderList && showModelPicker
   const pos = useAnchoredRect(open, anchorRef, dualPane ? 530 : 320, 360)
   useDismissPopover(open, () => setOpen(false), anchorRef, panelRef)
@@ -240,13 +251,13 @@ export function AiProviderModelPicker({
       return
     }
     if (!providersOverride) {
-      void catalog.ensureModels(providerId, { worktreeSelector })
+      void catalog.ensureModels(providerId, { worktreeSelector, sessionId })
     }
     const timer = window.setTimeout(() => {
       searchInputRef.current?.focus()
     }, 35)
     return () => window.clearTimeout(timer)
-  }, [open, providerId, worktreeSelector, providersOverride])
+  }, [open, providerId, worktreeSelector, sessionId, providersOverride])
 
   const triggerHeight =
     variant === 'compact' ? 'h-6 px-2 text-[10.5px]' : variant === 'field' ? 'h-9 px-3 text-xs w-full' : 'h-7 px-2.5 text-xs'
@@ -350,7 +361,11 @@ export function AiProviderModelPicker({
                     type="button"
                     onClick={() => {
                       void catalog.refreshProviders({ forceRefresh: true, worktreeId })
-                      void catalog.ensureModels(providerId, { worktreeSelector, force: true })
+                      void catalog.ensureModels(providerId, {
+                        worktreeSelector,
+                        sessionId,
+                        force: true
+                      })
                     }}
                     title="Refresh connected providers & models from host"
                     className="w-6 h-6 rounded-[7px] flex items-center justify-center text-muted-foreground hover:text-foreground hover-surface cursor-pointer"
@@ -525,17 +540,23 @@ export function AiProviderModelPicker({
                       </button>
                     )}
 
+                    {providerCatalogState?.unavailableReason && (
+                      <div className="px-2.5 py-2 rounded-[9px] bg-warning/10 border border-warning/30 text-[11px] text-warning leading-snug">
+                        {providerCatalogState.unavailableReason}
+                      </div>
+                    )}
+
                     {isLoadingCurrentModels && availableModels.length === 0 ? (
                       <div className="py-8 flex items-center justify-center gap-2 text-xs text-muted-foreground">
-                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                        <span>Loading models…</span>
+                        <Loader2 className="w-3.5 h-3.5 animate-spin text-ai-action" />
+                        <span>Loading models from host…</span>
                       </div>
                     ) : availableModels.length === 0 ? (
                       <div className="py-5 px-2 text-center space-y-2">
                         <div className="text-xs text-muted-foreground">
                           {modelSearch.trim()
                             ? `No catalog model matches "${modelSearch.trim()}"`
-                            : 'No models returned by host catalog'}
+                            : 'No models returned by host catalog — click Refresh or type a model ID above.'}
                         </div>
                       </div>
                     ) : (
@@ -676,9 +697,11 @@ export function AiEffortSlider({
   className
 }: AiEffortSliderProps) {
   const stops = useMemo<AiEffortChoice[]>(() => {
-    const base = choices && choices.length > 0 ? choices : DEFAULT_EFFORT_CHOICES
+    // When caller explicitly passes [] (e.g. an orca-new model with no effort choices),
+    // do NOT fabricate fake effort stops!
+    const base = choices !== undefined ? choices : DEFAULT_EFFORT_CHOICES
     const deduped: AiEffortChoice[] = []
-    if (includeDefault && !base.some((c) => c.id === '')) {
+    if (includeDefault && base.length > 0 && !base.some((c) => c.id === '')) {
       deduped.push({ id: '', label: 'Auto' })
     }
     for (const c of base) {
@@ -688,6 +711,39 @@ export function AiEffortSlider({
     }
     return deduped
   }, [choices, includeDefault])
+
+  if (stops.length === 0) {
+    if (variant === 'toolbar' || variant === 'compact') {
+      const compact = variant === 'compact'
+      return (
+        <div
+          className={cn(
+            'inline-flex items-center gap-1.5 rounded-[8px] border border-border/70 bg-surface/50 text-muted-foreground select-none opacity-75',
+            compact ? 'h-6 px-2 text-[10px]' : 'h-7 px-2.5 text-[11px]',
+            className
+          )}
+          title="This model uses fixed reasoning effort"
+        >
+          <Gauge className={compact ? 'w-3 h-3 shrink-0' : 'w-3.5 h-3.5 shrink-0'} />
+          <span>Default</span>
+        </div>
+      )
+    }
+    return (
+      <div
+        className={cn(
+          'rounded-[11px] border border-border/70 bg-surface/40 px-3 py-2 flex items-center justify-between text-[11px] text-muted-foreground',
+          className
+        )}
+      >
+        <span className="inline-flex items-center gap-1.5">
+          <Gauge className="w-3.5 h-3.5" />
+          {label}
+        </span>
+        <span className="font-mono text-[10.5px]">Fixed by model</span>
+      </div>
+    )
+  }
 
   const currentIdx = useMemo(() => {
     const idx = stops.findIndex((s) => s.id === value)
@@ -913,6 +969,15 @@ function ModeIcon({ kind, className = 'w-3.5 h-3.5' }: { kind?: AiModeOption['ic
 }
 
 export interface AiModeDropdownProps {
+  /** Provider ID used to filter exact `orca-new` supported permission & interaction modes */
+  providerId?: string
+  /** Surface determines whether terminal or chat permission modes apply */
+  surface?: 'chat' | 'terminal'
+  /** Set false when the selected model reports `supportsAutoMode === false` */
+  supportsAutoMode?: boolean
+  /** Override whether Build/Plan workflow mode is shown */
+  supportsInteractionMode?: boolean
+
   /** Dual-group chat mode: Interaction (Build/Plan) + Permission */
   interactionMode?: 'default' | 'plan'
   onInteractionModeChange?: (next: 'default' | 'plan') => void
@@ -930,6 +995,10 @@ export interface AiModeDropdownProps {
 }
 
 export function AiModeDropdown({
+  providerId,
+  surface = 'chat',
+  supportsAutoMode,
+  supportsInteractionMode,
   interactionMode,
   onInteractionModeChange,
   permissionMode,
@@ -946,7 +1015,38 @@ export function AiModeDropdown({
   const panelRef = useRef<HTMLDivElement | null>(null)
 
   const isDual = Boolean(onInteractionModeChange || onPermissionModeChange)
-  const singleOptions = options ?? DEFAULT_LAUNCH_MODE_OPTIONS
+
+  const showInteractionMode = Boolean(
+    onInteractionModeChange &&
+      (supportsInteractionMode ?? (providerId ? providerSupportsInteractionMode(providerId) : true))
+  )
+
+  const allowedChatPerms = useMemo<OrcaPermissionChoice[] | null>(() => {
+    if (!providerId) return ['own', 'ask', 'accept-edits', 'auto', 'full-access']
+    return getChatPermissionChoicesForProvider(providerId, { supportsAutoMode })
+  }, [providerId, supportsAutoMode])
+
+  const filteredPermissionOptions = useMemo(() => {
+    if (allowedChatPerms === null) return []
+    return DEFAULT_PERMISSION_MODE_OPTIONS.filter((o) =>
+      allowedChatPerms.includes(o.id as OrcaPermissionChoice)
+    )
+  }, [allowedChatPerms])
+
+  const singleOptions = useMemo(() => {
+    if (options) return options
+    if (!providerId) return DEFAULT_LAUNCH_MODE_OPTIONS
+    const perms =
+      surface === 'terminal'
+        ? getTerminalPermissionChoicesForProvider(providerId)
+        : (getChatPermissionChoicesForProvider(providerId, { supportsAutoMode }) ?? ['own'])
+    const allowPlan = providerSupportsInteractionMode(providerId)
+    return DEFAULT_LAUNCH_MODE_OPTIONS.filter((o) => {
+      if (o.id === '' || o.id === 'default') return true
+      if (o.id === 'plan') return allowPlan
+      return perms.includes(o.id as OrcaPermissionChoice)
+    })
+  }, [options, providerId, surface, supportsAutoMode])
 
   const pos = useAnchoredRect(open, anchorRef, 270, isDual ? 340 : 280)
   useDismissPopover(open, () => setOpen(false), anchorRef, panelRef)
@@ -958,21 +1058,28 @@ export function AiModeDropdown({
 
   const activePerm = useMemo(
     () =>
-      DEFAULT_PERMISSION_MODE_OPTIONS.find((o) => o.id === (permissionMode ?? 'own')) ??
+      filteredPermissionOptions.find((o) => o.id === (permissionMode ?? 'own')) ??
+      filteredPermissionOptions[0] ??
       DEFAULT_PERMISSION_MODE_OPTIONS[0],
-    [permissionMode]
+    [filteredPermissionOptions, permissionMode]
   )
 
   const triggerIconKind: AiModeOption['icon'] = isDual
-    ? interactionMode === 'plan'
+    ? showInteractionMode && interactionMode === 'plan'
       ? 'plan'
       : activePerm.icon
     : activeSingle?.icon
 
   const triggerLabel = isDual
-    ? `${interactionMode === 'plan' ? 'Plan' : 'Build'}${
-        permissionMode && permissionMode !== 'own' ? ` · ${activePerm.label}` : ''
-      }`
+    ? showInteractionMode
+      ? `${interactionMode === 'plan' ? 'Plan' : 'Build'}${
+          allowedChatPerms !== null && permissionMode && permissionMode !== 'own'
+            ? ` · ${activePerm.label}`
+            : ''
+        }`
+      : allowedChatPerms === null
+        ? 'All Tools'
+        : activePerm.label
     : activeSingle?.label ?? 'Mode'
 
   const triggerHeight =
@@ -1035,7 +1142,7 @@ export function AiModeDropdown({
           >
             {isDual ? (
               <>
-                {onInteractionModeChange && (
+                {showInteractionMode && onInteractionModeChange && (
                   <div className="space-y-1">
                     <div className="px-2 pt-1 text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
                       Workflow Mode
@@ -1078,43 +1185,54 @@ export function AiModeDropdown({
                 )}
 
                 {onPermissionModeChange && (
-                  <div className="space-y-0.5 border-t border-border/70 pt-1.5">
+                  <div
+                    className={cn(
+                      'space-y-0.5',
+                      showInteractionMode && 'border-t border-border/70 pt-1.5'
+                    )}
+                  >
                     <div className="px-2 pb-0.5 text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
                       Approval Policy
                     </div>
-                    {DEFAULT_PERMISSION_MODE_OPTIONS.map((opt) => {
-                      const active = (permissionMode ?? 'own') === opt.id
-                      return (
-                        <button
-                          key={opt.id}
-                          type="button"
-                          onClick={() => {
-                            nativeBridge.haptic('light')
-                            onPermissionModeChange(opt.id)
-                            setOpen(false)
-                          }}
-                          className={cn(
-                            'w-full flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-[8px] text-left cursor-pointer transition-colors',
-                            active
-                              ? 'bg-card text-foreground border border-border'
-                              : 'hover:bg-surface text-foreground/90 border border-transparent'
-                          )}
-                        >
-                          <div className="flex items-center gap-2 min-w-0">
-                            <ModeIcon kind={opt.icon} className="w-3.5 h-3.5 shrink-0" />
-                            <div className="min-w-0">
-                              <div className="text-xs font-medium leading-tight">{opt.label}</div>
-                              {opt.description && (
-                                <div className="text-[10px] text-muted-foreground truncate">
-                                  {opt.description}
-                                </div>
-                              )}
+                    {filteredPermissionOptions.length === 0 ? (
+                      <div className="px-2.5 py-2 text-[11px] text-muted-foreground">
+                        This agent runs all tools without approval prompts.
+                      </div>
+                    ) : (
+                      filteredPermissionOptions.map((opt) => {
+                        const active = (permissionMode ?? 'own') === opt.id
+                        return (
+                          <button
+                            key={opt.id}
+                            type="button"
+                            onClick={() => {
+                              nativeBridge.haptic('light')
+                              onPermissionModeChange(opt.id)
+                              setOpen(false)
+                            }}
+                            className={cn(
+                              'w-full flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-[8px] text-left cursor-pointer transition-colors',
+                              active
+                                ? 'bg-card text-foreground border border-border'
+                                : 'hover:bg-surface text-foreground/90 border border-transparent'
+                            )}
+                          >
+                            <div className="flex items-center gap-2 min-w-0">
+                              <ModeIcon kind={opt.icon} className="w-3.5 h-3.5 shrink-0" />
+                              <div className="min-w-0">
+                                <div className="text-xs font-medium leading-tight">{opt.label}</div>
+                                {opt.description && (
+                                  <div className="text-[10px] text-muted-foreground truncate">
+                                    {opt.description}
+                                  </div>
+                                )}
+                              </div>
                             </div>
-                          </div>
-                          {active && <Check className="w-3.5 h-3.5 text-ai-action shrink-0" />}
-                        </button>
-                      )
-                    })}
+                            {active && <Check className="w-3.5 h-3.5 text-ai-action shrink-0" />}
+                          </button>
+                        )
+                      })
+                    )}
                   </div>
                 )}
               </>

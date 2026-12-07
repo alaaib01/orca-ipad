@@ -3,8 +3,10 @@ import { create } from 'zustand'
 import {
   agentApi,
   agentLaunchApi,
+  orcaRpc,
   settingsApi,
-  type AgentSessionModelOption
+  type AgentSessionModelOption,
+  type AgentSessionOptionChoice
 } from '@/rpc'
 import { useConnectionStore } from './connectionStore'
 
@@ -21,6 +23,15 @@ export interface AiProviderInfo {
   plan?: string
 }
 
+export interface ProviderModelCatalogState {
+  origin: 'unknown' | 'live-session' | 'probe'
+  models: AgentSessionModelOption[]
+  listingInProgress: boolean
+  fastModeSupport?: { supported: boolean; reason?: string }
+  unavailableReason?: string
+  fetchedAt?: number
+}
+
 interface ProviderMeta {
   label: string
   shortLabel: string
@@ -29,6 +40,7 @@ interface ProviderMeta {
 
 const PROVIDER_META: Record<string, ProviderMeta> = {
   claude: { label: 'Claude', shortLabel: 'Claude', color: '#d97757' },
+  'claude-agent-teams': { label: 'Claude Teams', shortLabel: 'Teams', color: '#d97757' },
   codex: { label: 'Codex', shortLabel: 'Codex', color: '#10a37f' },
   antigravity: { label: 'Antigravity', shortLabel: 'AGY', color: '#6366f1' },
   agy: { label: 'Antigravity', shortLabel: 'AGY', color: '#6366f1' },
@@ -36,146 +48,128 @@ const PROVIDER_META: Record<string, ProviderMeta> = {
   copilot: { label: 'GitHub Copilot', shortLabel: 'Copilot', color: '#8b5cf6' },
   cursor: { label: 'Cursor', shortLabel: 'Cursor', color: '#0ea5e9' },
   opencode: { label: 'OpenCode', shortLabel: 'OpenCode', color: '#14b8a6' },
+  opencode2: { label: 'OpenCode 2', shortLabel: 'OpenCode2', color: '#14b8a6' },
   'opencode-go': { label: 'OpenCode Go', shortLabel: 'OpenCode', color: '#14b8a6' },
   deepseek: { label: 'DeepSeek', shortLabel: 'DeepSeek', color: '#3b82f6' },
   kimi: { label: 'Kimi', shortLabel: 'Kimi', color: '#06b6d4' },
+  kiro: { label: 'Kiro', shortLabel: 'Kiro', color: '#8b5cf6' },
   minimax: { label: 'MiniMax', shortLabel: 'MiniMax', color: '#ec4899' },
   grok: { label: 'Grok', shortLabel: 'Grok', color: '#a1a1aa' },
   amp: { label: 'Amp', shortLabel: 'Amp', color: '#f59e0b' },
   aider: { label: 'Aider', shortLabel: 'Aider', color: '#22c55e' },
   goose: { label: 'Goose', shortLabel: 'Goose', color: '#eab308' },
   pi: { label: 'Pi', shortLabel: 'Pi', color: '#a855f7' },
+  omp: { label: 'OMP', shortLabel: 'OMP', color: '#a855f7' },
+  hermes: { label: 'Hermes', shortLabel: 'Hermes', color: '#f97316' },
+  droid: { label: 'Droid', shortLabel: 'Droid', color: '#22c55e' },
+  'qwen-code': { label: 'Qwen Code', shortLabel: 'Qwen', color: '#6366f1' },
+  cline: { label: 'Cline', shortLabel: 'Cline', color: '#06b6d4' },
+  devin: { label: 'Devin', shortLabel: 'Devin', color: '#3b82f6' },
+  codebuddy: { label: 'CodeBuddy', shortLabel: 'CodeBuddy', color: '#10b981' },
   zcode: { label: 'ZCode', shortLabel: 'ZCode', color: '#f97316' }
 }
 
-/** Fallback models used only when a provider does not publish a dynamic modelCatalog over RPC. */
-const FALLBACK_MODELS_BY_PROVIDER: Record<string, AgentSessionModelOption[]> = {
-  claude: [
-    {
-      id: 'claude-sonnet-5-5',
-      label: 'Claude Sonnet 5.5',
-      defaultEffort: 'medium',
-      efforts: [
-        { id: 'low', label: 'Low' },
-        { id: 'medium', label: 'Medium' },
-        { id: 'high', label: 'High' },
-        { id: 'max', label: 'Max' }
-      ]
-    },
-    {
-      id: 'claude-sonnet-4-6',
-      label: 'Claude Sonnet 4.6',
-      defaultEffort: 'medium',
-      efforts: [
-        { id: 'low', label: 'Low' },
-        { id: 'medium', label: 'Medium' },
-        { id: 'high', label: 'High' }
-      ]
-    },
-    {
-      id: 'claude-sonnet-4-5',
-      label: 'Claude Sonnet 4.5',
-      defaultEffort: 'medium',
-      efforts: [
-        { id: 'low', label: 'Low' },
-        { id: 'medium', label: 'Medium' },
-        { id: 'high', label: 'High' }
-      ]
-    },
-    {
-      id: 'claude-haiku-4-5',
-      label: 'Claude Haiku 4.5',
-      defaultEffort: 'low',
-      efforts: [
-        { id: 'low', label: 'Low' },
-        { id: 'medium', label: 'Medium' }
-      ]
-    }
-  ],
-  codex: [
-    {
-      id: 'gpt-5.4',
-      label: 'GPT-5.4',
-      defaultEffort: 'medium',
-      efforts: [
-        { id: 'low', label: 'Low' },
-        { id: 'medium', label: 'Medium' },
-        { id: 'high', label: 'High' },
-        { id: 'xhigh', label: 'Max' }
-      ]
-    },
-    {
-      id: 'gpt-5.3-codex',
-      label: 'GPT-5.3 Codex',
-      defaultEffort: 'medium',
-      efforts: [
-        { id: 'low', label: 'Low' },
-        { id: 'medium', label: 'Medium' },
-        { id: 'high', label: 'High' }
-      ]
-    },
-    {
-      id: 'gpt-5.4-mini',
-      label: 'GPT-5.4 Mini',
-      defaultEffort: 'low',
-      efforts: [
-        { id: 'low', label: 'Low' },
-        { id: 'medium', label: 'Medium' }
-      ]
-    }
-  ],
-  antigravity: [
-    {
-      id: 'gemini-2.5-pro',
-      label: 'Gemini 2.5 Pro',
-      defaultEffort: 'medium',
-      efforts: [
-        { id: 'low', label: 'Low' },
-        { id: 'medium', label: 'Medium' },
-        { id: 'high', label: 'High' }
-      ]
-    },
-    {
-      id: 'gemini-2.5-flash',
-      label: 'Gemini 2.5 Flash',
-      defaultEffort: 'low',
-      efforts: [
-        { id: 'low', label: 'Low' },
-        { id: 'medium', label: 'Medium' }
-      ]
-    },
-    {
-      id: 'claude-sonnet-4-6',
-      label: 'Claude Sonnet 4.6',
-      defaultEffort: 'medium',
-      efforts: [
-        { id: 'low', label: 'Low' },
-        { id: 'medium', label: 'Medium' },
-        { id: 'high', label: 'High' }
-      ]
-    }
-  ],
-  gemini: [
-    {
-      id: 'gemini-2.5-pro',
-      label: 'Gemini 2.5 Pro',
-      defaultEffort: 'medium',
-      efforts: [
-        { id: 'low', label: 'Low' },
-        { id: 'medium', label: 'Medium' },
-        { id: 'high', label: 'High' }
-      ]
-    },
-    {
-      id: 'gemini-2.5-flash',
-      label: 'Gemini 2.5 Flash',
-      defaultEffort: 'low',
-      efforts: [
-        { id: 'low', label: 'Low' },
-        { id: 'medium', label: 'Medium' }
-      ]
-    }
-  ]
+/**
+ * Exact `orca-new` per-agent chat permission modes
+ * (mirrored from `src/shared/agent-launch/permissions/agent-chat-permission-support.ts`).
+ * `null` means the agent asks no approvals and runs with every tool it has.
+ */
+export type OrcaPermissionChoice = 'own' | 'ask' | 'accept-edits' | 'auto' | 'full-access'
+export type OrcaPermissionMode = Exclude<OrcaPermissionChoice, 'own'>
+
+const CLAUDE_MODES: readonly OrcaPermissionMode[] = ['ask', 'accept-edits', 'auto', 'full-access']
+const CODEX_MODES: readonly OrcaPermissionMode[] = ['ask', 'auto', 'full-access']
+const ACP_MODES: readonly OrcaPermissionMode[] = ['ask', 'full-access']
+const EDIT_ACCEPTING_MODES: readonly OrcaPermissionMode[] = ['ask', 'accept-edits', 'full-access']
+
+const CHAT_PERMISSION_MODES_BY_AGENT: Record<string, readonly OrcaPermissionMode[] | null> = {
+  claude: CLAUDE_MODES,
+  'claude-agent-teams': CLAUDE_MODES,
+  codex: CODEX_MODES,
+  antigravity: CLAUDE_MODES,
+  agy: CLAUDE_MODES,
+  copilot: CODEX_MODES,
+  kimi: CODEX_MODES,
+  goose: CODEX_MODES,
+  droid: CODEX_MODES,
+  hermes: EDIT_ACCEPTING_MODES,
+  'qwen-code': CLAUDE_MODES,
+  devin: CLAUDE_MODES,
+  codebuddy: CLAUDE_MODES,
+  grok: ACP_MODES,
+  opencode: ACP_MODES,
+  opencode2: ACP_MODES,
+  omp: ACP_MODES,
+  cursor: ACP_MODES,
+  kiro: ACP_MODES,
+  kilo: ACP_MODES,
+  'mimo-code': ACP_MODES,
+  gemini: ACP_MODES,
+  cline: ACP_MODES,
+  dsh: ACP_MODES,
+  pi: null,
+  aug: null
+}
+
+/** Exact `orca-new` chat permission choices for an agent (including `'own'` = Agent default). */
+export function getChatPermissionChoicesForProvider(
+  agentId: string,
+  opts?: { supportsAutoMode?: boolean }
+): OrcaPermissionChoice[] | null {
+  const key = normalizeProviderId(agentId)
+  const raw = key in CHAT_PERMISSION_MODES_BY_AGENT ? CHAT_PERMISSION_MODES_BY_AGENT[key] : ACP_MODES
+  if (raw === null) return null
+  const filtered =
+    opts?.supportsAutoMode === false ? raw.filter((m) => m !== 'auto') : [...raw]
+  return ['own', ...filtered]
+}
+
+/** Exact `orca-new` terminal launch permission choices for an agent. */
+export function getTerminalPermissionChoicesForProvider(
+  agentId: string
+): OrcaPermissionChoice[] {
+  const key = normalizeProviderId(agentId)
+  const chatModes = CHAT_PERMISSION_MODES_BY_AGENT[key]
+  if (chatModes === null) return ['own']
+  return ['own', ...(chatModes ?? ACP_MODES)]
+}
+
+/** Exact `orca-new` agents that support native Build/Plan interactionMode. */
+const INTERACTION_MODE_AGENTS = new Set([
+  'claude',
+  'claude-agent-teams',
+  'codex',
+  'antigravity',
+  'agy',
+  'opencode',
+  'opencode2',
+  'cursor',
+  'copilot',
+  'gemini',
+  'kiro'
+])
+
+export function providerSupportsInteractionMode(agentId: string): boolean {
+  return INTERACTION_MODE_AGENTS.has(normalizeProviderId(agentId))
+}
+
+/**
+ * Returns the exact `orca-new` effort choices for a model and surface.
+ * - For `chat`: prefers `model.chatEfforts` (structured chat choices) then `model.efforts`.
+ * - For `terminal`: uses `model.efforts` ONLY (never `chatEfforts`, per `orca-new`).
+ * Returns `[]` when the model does not support configurable reasoning effort.
+ */
+export function getEffortsForModel(
+  model: AgentSessionModelOption | undefined | null,
+  surface: 'chat' | 'terminal' = 'chat'
+): AgentSessionOptionChoice[] {
+  if (!model) return []
+  const list =
+    surface === 'chat'
+      ? (model.chatEfforts && model.chatEfforts.length > 0 ? model.chatEfforts : model.efforts)
+      : model.efforts
+  if (!Array.isArray(list)) return []
+  return list.filter((e) => e && typeof e.id === 'string' && e.id.length > 0)
 }
 
 export function getProviderMeta(id: string): ProviderMeta {
@@ -280,108 +274,128 @@ function extractConnectedProviders(raw: unknown): Map<string, ParsedAccountInfo>
     ['opencodeGo', 'opencode'],
     ['zcodePlan', 'zcode']
   ]
+  const INACTIVE_STATUS_RE =
+    /^(unavailable|unconfigured|not[_ -]?configured|not[_ -]?signed[_ -]?in|not[_ -]?installed|disconnected|inactive|disabled|none|idle|error|failed|missing)$/i
+
   for (const [rlKey, providerId] of singleKeys) {
     const val = asObj(rl[rlKey])
+    if (!val) continue
     if (
-      val &&
-      (val.available !== false ||
-        val.plan ||
-        val.fiveHour ||
-        val.sevenDay ||
-        val.status ||
-        val.email)
+      val.available === false ||
+      val.connected === false ||
+      val.signedIn === false ||
+      val.authenticated === false ||
+      val.configured === false ||
+      val.installed === false
     ) {
-      const plan =
-        typeof val.plan === 'string'
-          ? val.plan
-          : typeof val.status === 'string'
-            ? val.status
-            : undefined
-      const accountLabel =
-        typeof val.email === 'string'
-          ? val.email
-          : typeof val.accountLabel === 'string'
-            ? val.accountLabel
-            : undefined
-      map.set(providerId, {
-        connected: true,
-        ...(accountLabel ? { accountLabel } : {}),
-        ...(plan ? { plan } : {})
-      })
+      continue
     }
+    const statusStr = typeof val.status === 'string' ? val.status.trim() : ''
+    if (statusStr && INACTIVE_STATUS_RE.test(statusStr)) continue
+    if (typeof val.error === 'string' && val.error.trim()) continue
+
+    const planStr = typeof val.plan === 'string' ? val.plan.trim() : ''
+    const hasPositiveSignal =
+      val.available === true ||
+      val.connected === true ||
+      val.signedIn === true ||
+      val.authenticated === true ||
+      Boolean(val.fiveHour) ||
+      Boolean(val.sevenDay) ||
+      Boolean(val.email) ||
+      Boolean(val.accountLabel) ||
+      (Boolean(planStr) && !INACTIVE_STATUS_RE.test(planStr)) ||
+      (Boolean(statusStr) && !INACTIVE_STATUS_RE.test(statusStr))
+    if (!hasPositiveSignal) continue
+
+    const plan =
+      planStr && !INACTIVE_STATUS_RE.test(planStr)
+        ? planStr
+        : statusStr && !INACTIVE_STATUS_RE.test(statusStr)
+          ? statusStr
+          : undefined
+    const accountLabel =
+      typeof val.email === 'string' && val.email.trim()
+        ? val.email.trim()
+        : typeof val.accountLabel === 'string' && val.accountLabel.trim()
+          ? val.accountLabel.trim()
+          : undefined
+    map.set(providerId, {
+      connected: true,
+      ...(accountLabel ? { accountLabel } : {}),
+      ...(plan ? { plan } : {})
+    })
   }
 
   return map
 }
 
-const DEFAULT_FALLBACK_PROVIDERS: AiProviderInfo[] = [
-  {
-    id: 'claude',
-    label: 'Claude',
-    shortLabel: 'Claude',
-    color: '#d97757',
-    connected: false,
-    installed: true,
-    chatSupported: true,
-    disabled: false
-  },
-  {
-    id: 'codex',
-    label: 'Codex',
-    shortLabel: 'Codex',
-    color: '#10a37f',
-    connected: false,
-    installed: true,
-    chatSupported: true,
-    disabled: false
-  },
-  {
-    id: 'antigravity',
-    label: 'Antigravity',
-    shortLabel: 'AGY',
-    color: '#6366f1',
-    connected: false,
-    installed: true,
-    chatSupported: true,
-    disabled: false
-  },
-  {
-    id: 'gemini',
-    label: 'Gemini',
-    shortLabel: 'Gemini',
-    color: '#4285f4',
-    connected: false,
-    installed: true,
-    chatSupported: false,
-    disabled: false
+function parseModelCatalogResult(raw: unknown): ProviderModelCatalogState {
+  const obj = asObj(raw)
+  if (!obj) {
+    return { origin: 'unknown', models: [], listingInProgress: false }
   }
-]
+  const originRaw = obj.origin
+  const origin: ProviderModelCatalogState['origin'] =
+    originRaw === 'live-session' || originRaw === 'probe' ? originRaw : 'unknown'
+  const rawModels = Array.isArray(obj.models) ? obj.models : []
+  const models = rawModels
+    .filter((m): m is AgentSessionModelOption => Boolean(m && typeof m === 'object' && typeof (m as { id?: unknown }).id === 'string' && (m as { id: string }).id.trim().length > 0))
+  const unavailObj = asObj(obj.unavailable)
+  const unavailableReason =
+    typeof unavailObj?.message === 'string'
+      ? unavailObj.message
+      : typeof unavailObj?.reason === 'string'
+        ? unavailObj.reason
+        : undefined
+  return {
+    origin,
+    models,
+    listingInProgress: obj.listingInProgress === true,
+    ...(asObj(obj.fastModeSupport)
+      ? { fastModeSupport: obj.fastModeSupport as { supported: boolean; reason?: string } }
+      : {}),
+    ...(unavailableReason ? { unavailableReason } : {}),
+    ...(typeof obj.fetchedAt === 'number' ? { fetchedAt: obj.fetchedAt } : {})
+  }
+}
 
 const inFlightModelRequests = new Map<string, Promise<AgentSessionModelOption[]>>()
 
 export interface AiCatalogStoreState {
   providers: AiProviderInfo[]
   modelsByProvider: Record<string, AgentSessionModelOption[]>
+  catalogByProvider: Record<string, ProviderModelCatalogState>
   loadingProviders: boolean
   loadingModels: Record<string, boolean>
   hostDefaultAgent: string | null
+  hostPermissionDefault: OrcaPermissionChoice | null
+  hostPermissionOverrides: Record<string, OrcaPermissionChoice>
   lastLoadedAt: number | null
 
   refreshProviders: (opts?: { forceRefresh?: boolean; worktreeId?: string }) => Promise<void>
   ensureModels: (
     providerId: string,
-    opts?: { worktreeSelector?: string; force?: boolean }
+    opts?: {
+      worktreeSelector?: string
+      sessionId?: string
+      selectedModel?: string
+      force?: boolean
+    }
   ) => Promise<AgentSessionModelOption[]>
   getFallbackModels: (providerId: string) => AgentSessionModelOption[]
   reset: () => void
 }
 
 export const useAiCatalogStore = create<AiCatalogStoreState>((set, get) => ({
-  providers: DEFAULT_FALLBACK_PROVIDERS,
+  providers: [],
   modelsByProvider: {},
+  catalogByProvider: {},
   loadingProviders: false,
   loadingModels: {},
   hostDefaultAgent: null,
+  hostPermissionDefault: null,
+  hostPermissionOverrides: {},
   lastLoadedAt: null,
 
   refreshProviders: async (opts) => {
@@ -413,6 +427,10 @@ export const useAiCatalogStore = create<AiCatalogStoreState>((set, get) => ({
       const installedSet = new Set<string>()
       const disabledSet = new Set<string>()
       let hostDefaultAgent: string | null = get().hostDefaultAgent
+      let hostPermissionDefault: OrcaPermissionChoice | null = get().hostPermissionDefault
+      const hostPermissionOverrides: Record<string, OrcaPermissionChoice> = {
+        ...get().hostPermissionOverrides
+      }
 
       if (installedRes.status === 'fulfilled' && installedRes.value) {
         if (Array.isArray(installedRes.value.agents)) {
@@ -431,7 +449,7 @@ export const useAiCatalogStore = create<AiCatalogStoreState>((set, get) => ({
       }
 
       if (launchSettingsRes.status === 'fulfilled' && launchSettingsRes.value?.settings) {
-        const s = launchSettingsRes.value.settings
+        const s = launchSettingsRes.value.settings as Record<string, unknown>
         if (Array.isArray(s.disabledTuiAgents)) {
           for (const a of s.disabledTuiAgents) {
             if (typeof a === 'string') disabledSet.add(a)
@@ -439,6 +457,16 @@ export const useAiCatalogStore = create<AiCatalogStoreState>((set, get) => ({
         }
         if (typeof s.defaultTuiAgent === 'string' && s.defaultTuiAgent) {
           hostDefaultAgent = s.defaultTuiAgent
+        }
+        if (typeof s.agentPermissionDefault === 'string') {
+          hostPermissionDefault = s.agentPermissionDefault as OrcaPermissionChoice
+        }
+        if (s.agentPermissionOverrides && typeof s.agentPermissionOverrides === 'object') {
+          for (const [k, v] of Object.entries(s.agentPermissionOverrides as Record<string, unknown>)) {
+            if (typeof v === 'string') {
+              hostPermissionOverrides[k] = v as OrcaPermissionChoice
+            }
+          }
         }
       }
 
@@ -449,61 +477,57 @@ export const useAiCatalogStore = create<AiCatalogStoreState>((set, get) => ({
         }
       }
 
-      // Union all discovered IDs, preserving canonical IDs without duplicating agy/antigravity
+      // Only list ACTIVE providers reported by orca-new: installed CLIs/chat programs or active accounts.
       const allIds = new Set<string>()
       for (const id of connectedMap.keys()) allIds.add(id)
       for (const id of installedSet) allIds.add(id)
-      for (const id of chatSupportedSet) allIds.add(id)
 
-      // If host returned nothing (e.g. older host), retain standard providers
-      if (allIds.size === 0) {
-        for (const p of DEFAULT_FALLBACK_PROVIDERS) allIds.add(p.id)
-      }
-
-      // Collapse 'agy' into 'antigravity' only if 'antigravity' is also present
       if (allIds.has('agy') && allIds.has('antigravity')) {
         if (installedSet.has('agy')) installedSet.add('antigravity')
         if (chatSupportedSet.has('agy')) chatSupportedSet.add('antigravity')
         allIds.delete('agy')
       }
 
-      const providers: AiProviderInfo[] = Array.from(allIds).map((id) => {
-        const norm = normalizeProviderId(id)
-        const meta = getProviderMeta(id)
-        const acc = connectedMap.get(id) ?? connectedMap.get(norm)
-        const installed = installedSet.has(id) || (id === 'antigravity' && installedSet.has('agy'))
-        const chatSupported =
-          chatSupportedSet.has(id) || (id === 'antigravity' && chatSupportedSet.has('agy'))
-        const disabled = disabledSet.has(id) || disabledSet.has(norm)
-        return {
-          id,
-          label: meta.label,
-          shortLabel: meta.shortLabel,
-          color: meta.color,
-          connected: Boolean(acc?.connected),
-          installed,
-          chatSupported,
-          disabled,
-          ...(acc?.accountLabel ? { accountLabel: acc.accountLabel } : {}),
-          ...(acc?.plan ? { plan: acc.plan } : {})
-        }
-      })
+      const providers: AiProviderInfo[] = Array.from(allIds)
+        .map((id) => {
+          const norm = normalizeProviderId(id)
+          const meta = getProviderMeta(id)
+          const acc = connectedMap.get(id) ?? connectedMap.get(norm)
+          const installed = installedSet.has(id) || (id === 'antigravity' && installedSet.has('agy'))
+          const chatSupported =
+            chatSupportedSet.has(id) || (id === 'antigravity' && chatSupportedSet.has('agy'))
+          const disabled = disabledSet.has(id) || disabledSet.has(norm)
+          return {
+            id,
+            label: meta.label,
+            shortLabel: meta.shortLabel,
+            color: meta.color,
+            connected: Boolean(acc?.connected),
+            installed,
+            chatSupported,
+            disabled,
+            ...(acc?.accountLabel ? { accountLabel: acc.accountLabel } : {}),
+            ...(acc?.plan ? { plan: acc.plan } : {})
+          }
+        })
+        .filter((p) => !p.disabled && (p.connected || p.installed))
 
       providers.sort((a, b) => {
-        if (a.disabled !== b.disabled) return a.disabled ? 1 : -1
-        const aScore = (a.connected ? 4 : 0) + (a.installed ? 2 : 0) + (a.chatSupported ? 1 : 0)
-        const bScore = (b.connected ? 4 : 0) + (b.installed ? 2 : 0) + (b.chatSupported ? 1 : 0)
-        if (aScore !== bScore) return bScore - aScore
         if (hostDefaultAgent) {
           if (a.id === hostDefaultAgent) return -1
           if (b.id === hostDefaultAgent) return 1
         }
+        const aScore = (a.connected ? 4 : 0) + (a.installed ? 2 : 0) + (a.chatSupported ? 1 : 0)
+        const bScore = (b.connected ? 4 : 0) + (b.installed ? 2 : 0) + (b.chatSupported ? 1 : 0)
+        if (aScore !== bScore) return bScore - aScore
         return a.label.localeCompare(b.label)
       })
 
       set({
         providers,
         hostDefaultAgent,
+        hostPermissionDefault,
+        hostPermissionOverrides,
         lastLoadedAt: Date.now()
       })
     } finally {
@@ -514,18 +538,26 @@ export const useAiCatalogStore = create<AiCatalogStoreState>((set, get) => ({
   ensureModels: async (providerId, opts) => {
     const id = providerId.trim()
     if (!id) return []
+    const existingCatalog = get().catalogByProvider[id]
     const existing = get().modelsByProvider[id]
-    if (existing && existing.length > 0 && !opts?.force) {
+    if (
+      !opts?.force &&
+      !opts?.selectedModel &&
+      existing &&
+      existing.length > 0 &&
+      existingCatalog?.origin !== 'unknown' &&
+      !existingCatalog?.listingInProgress
+    ) {
       return existing
     }
     const connStatus = useConnectionStore.getState().status
     if (connStatus !== 'connected') {
-      return get().getFallbackModels(id)
+      return existing ?? []
     }
 
-    const cacheKey = `${id}::${opts?.worktreeSelector ?? ''}`
+    const cacheKey = `${id}::${opts?.worktreeSelector ?? ''}::${opts?.selectedModel ?? ''}::${opts?.force ? '1' : '0'}`
     const existingPromise = inFlightModelRequests.get(cacheKey)
-    if (existingPromise && !opts?.force) {
+    if (existingPromise) {
       return existingPromise
     }
 
@@ -533,25 +565,45 @@ export const useAiCatalogStore = create<AiCatalogStoreState>((set, get) => ({
 
     const req = (async () => {
       try {
-        const res = await agentApi.modelCatalog(id, undefined, opts?.worktreeSelector)
-        const rawList =
-          res && typeof res === 'object' && Array.isArray((res as { models?: unknown[] }).models)
-            ? ((res as { models: unknown[] }).models as AgentSessionModelOption[])
-            : []
-        const clean = rawList.filter((m) => m && typeof m.id === 'string' && m.id.trim().length > 0)
-        const finalModels = clean.length > 0 ? clean : get().getFallbackModels(id)
-        set((s) => ({
-          modelsByProvider: { ...s.modelsByProvider, [id]: finalModels }
-        }))
-        return finalModels
-      } catch {
-        const fallback = get().getFallbackModels(id)
-        if (fallback.length > 0) {
-          set((s) => ({
-            modelsByProvider: { ...s.modelsByProvider, [id]: fallback }
-          }))
+        const supportsRelist = orcaRpc.hasServerCapability('agent-session.model-catalog.relist.v1')
+        const firstRaw = await agentApi.modelCatalog(id, opts?.sessionId, opts?.worktreeSelector, {
+          waitForListing: true,
+          ...(opts?.force && supportsRelist ? { relist: true } : {}),
+          ...(opts?.selectedModel ? { selectedModel: opts.selectedModel } : {})
+        })
+        let parsed = parseModelCatalogResult(firstRaw)
+
+        // Per orca-new contract: if waitExpired or listingInProgress with empty models, follow up once waiting for listing.
+        const firstObj = asObj(firstRaw)
+        if (
+          (parsed.models.length === 0 && parsed.listingInProgress) ||
+          firstObj?.waitExpired === true
+        ) {
+          const secondRaw = await agentApi
+            .modelCatalog(id, opts?.sessionId, opts?.worktreeSelector, {
+              waitForListing: true,
+              ...(opts?.selectedModel ? { selectedModel: opts.selectedModel } : {})
+            })
+            .catch(() => null)
+          if (secondRaw) {
+            const secondParsed = parseModelCatalogResult(secondRaw)
+            if (secondParsed.models.length > 0 || parsed.models.length === 0) {
+              parsed = secondParsed
+            }
+          }
         }
-        return fallback
+
+        set((s) => ({
+          catalogByProvider: { ...s.catalogByProvider, [id]: parsed },
+          modelsByProvider: {
+            ...s.modelsByProvider,
+            // Only replace cached models if we got real models or had none before
+            [id]: parsed.models.length > 0 ? parsed.models : (s.modelsByProvider[id] ?? [])
+          }
+        }))
+        return parsed.models.length > 0 ? parsed.models : (get().modelsByProvider[id] ?? [])
+      } catch {
+        return get().modelsByProvider[id] ?? []
       } finally {
         inFlightModelRequests.delete(cacheKey)
         set((s) => ({ loadingModels: { ...s.loadingModels, [id]: false } }))
@@ -562,28 +614,31 @@ export const useAiCatalogStore = create<AiCatalogStoreState>((set, get) => ({
     return req
   },
 
-  getFallbackModels: (providerId) => {
-    const norm = normalizeProviderId(providerId)
-    return FALLBACK_MODELS_BY_PROVIDER[norm] ?? []
-  },
+  // No fabricated hardcoded models — always rely on real host catalogs from orca-new
+  getFallbackModels: () => [],
 
   reset: () =>
     set({
-      providers: DEFAULT_FALLBACK_PROVIDERS,
+      providers: [],
       modelsByProvider: {},
+      catalogByProvider: {},
       loadingProviders: false,
       loadingModels: {},
       hostDefaultAgent: null,
+      hostPermissionDefault: null,
+      hostPermissionOverrides: {},
       lastLoadedAt: null
     })
 }))
 
 /**
- * React hook that ensures connected providers and active provider's models are loaded
- * whenever connected to the remote host.
+ * React hook that ensures connected providers and active provider's live models from orca-new
+ * are loaded whenever connected to the remote host.
  */
 export function useAiCatalog(opts?: {
   activeProvider?: string
+  selectedModel?: string
+  sessionId?: string
   worktreeSelector?: string
   worktreeId?: string
   enabled?: boolean
@@ -592,9 +647,12 @@ export function useAiCatalog(opts?: {
   const connStatus = useConnectionStore((s) => s.status)
   const providers = useAiCatalogStore((s) => s.providers)
   const modelsByProvider = useAiCatalogStore((s) => s.modelsByProvider)
+  const catalogByProvider = useAiCatalogStore((s) => s.catalogByProvider)
   const loadingProviders = useAiCatalogStore((s) => s.loadingProviders)
   const loadingModels = useAiCatalogStore((s) => s.loadingModels)
   const hostDefaultAgent = useAiCatalogStore((s) => s.hostDefaultAgent)
+  const hostPermissionDefault = useAiCatalogStore((s) => s.hostPermissionDefault)
+  const hostPermissionOverrides = useAiCatalogStore((s) => s.hostPermissionOverrides)
   const lastLoadedAt = useAiCatalogStore((s) => s.lastLoadedAt)
   const refreshProviders = useAiCatalogStore((s) => s.refreshProviders)
   const ensureModels = useAiCatalogStore((s) => s.ensureModels)
@@ -610,15 +668,46 @@ export function useAiCatalog(opts?: {
 
   useEffect(() => {
     if (!enabled || connStatus !== 'connected' || !opts?.activeProvider) return
-    void ensureModels(opts.activeProvider, { worktreeSelector: opts.worktreeSelector })
-  }, [enabled, connStatus, opts?.activeProvider, opts?.worktreeSelector, ensureModels])
+    void ensureModels(opts.activeProvider, {
+      worktreeSelector: opts.worktreeSelector,
+      sessionId: opts.sessionId
+    })
+  }, [enabled, connStatus, opts?.activeProvider, opts?.worktreeSelector, opts?.sessionId, ensureModels])
+
+  // If the selected model reports effortsKnown === false, query per-model efforts via orca-new
+  useEffect(() => {
+    if (!enabled || connStatus !== 'connected' || !opts?.activeProvider || !opts?.selectedModel) {
+      return
+    }
+    const list = modelsByProvider[opts.activeProvider] ?? []
+    const match = list.find((m) => m.id === opts.selectedModel)
+    if (match?.effortsKnown === false) {
+      void ensureModels(opts.activeProvider, {
+        worktreeSelector: opts.worktreeSelector,
+        sessionId: opts.sessionId,
+        selectedModel: opts.selectedModel
+      })
+    }
+  }, [
+    enabled,
+    connStatus,
+    opts?.activeProvider,
+    opts?.selectedModel,
+    opts?.worktreeSelector,
+    opts?.sessionId,
+    modelsByProvider,
+    ensureModels
+  ])
 
   return {
     providers,
     modelsByProvider,
+    catalogByProvider,
     loadingProviders,
     loadingModels,
     hostDefaultAgent,
+    hostPermissionDefault,
+    hostPermissionOverrides,
     refreshProviders,
     ensureModels,
     getFallbackModels

@@ -1116,6 +1116,8 @@ export function RunPlanModal({
               <label className={LABEL_CLASS}>Mode & Permissions</label>
               <AiModeDropdown
                 variant="field"
+                providerId={agent}
+                surface={surface === 'terminal' ? 'terminal' : 'chat'}
                 mode={mode}
                 onModeChange={setMode}
               />

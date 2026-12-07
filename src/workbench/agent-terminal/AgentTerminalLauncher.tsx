@@ -8,7 +8,7 @@ import {
   Sparkles,
   Terminal as TerminalIcon
 } from 'lucide-react'
-import { useAiCatalog, useUiStore } from '@/state'
+import { getEffortsForModel, useAiCatalog, useUiStore } from '@/state'
 import { nativeBridge } from '@/native/bridge'
 import { Badge, Button, IconButton, Modal, cn } from '@/components/ui'
 import {
@@ -56,6 +56,7 @@ export function AgentTerminalLauncher({
 
   const catalog = useAiCatalog({
     activeProvider: selectedAgent,
+    selectedModel: model || undefined,
     worktreeSelector,
     worktreeId,
     enabled: open
@@ -75,27 +76,27 @@ export function AgentTerminalLauncher({
     [catalog.providers, selectedAgent]
   )
 
-  const providerModels = useMemo(() => {
-    const cached = catalog.modelsByProvider[selectedAgent]
-    if (cached && cached.length > 0) return cached
-    return catalog.getFallbackModels(selectedAgent)
-  }, [catalog, selectedAgent])
+  const providerModels = useMemo(
+    () => catalog.modelsByProvider[selectedAgent] ?? [],
+    [catalog.modelsByProvider, selectedAgent]
+  )
 
   const selectedModelObj = useMemo(
-    () => providerModels.find((m) => m.id === model),
+    () => providerModels.find((m) => m.id === model) ?? providerModels.find((m) => m.isDefault),
     [providerModels, model]
   )
 
-  const effortChoices = useMemo(() => {
-    const raw = selectedModelObj?.efforts ?? selectedModelObj?.chatEfforts ?? []
-    if (raw.length > 0) return raw
-    return [
-      { id: 'low', label: 'Low' },
-      { id: 'medium', label: 'Medium' },
-      { id: 'high', label: 'High' },
-      { id: 'max', label: 'Max' }
-    ]
-  }, [selectedModelObj])
+  // Terminal launcher uses exact orca-new CLI `efforts` (never `chatEfforts`)
+  const effortChoices = useMemo(
+    () => getEffortsForModel(selectedModelObj, 'terminal'),
+    [selectedModelObj]
+  )
+
+  useEffect(() => {
+    if (effort && !effortChoices.some((e) => e.id === effort)) {
+      setEffort('')
+    }
+  }, [effortChoices, effort])
 
   const connectedCount = useMemo(
     () => catalog.providers.filter((p) => (p.connected || p.installed) && !p.disabled).length,
@@ -267,6 +268,9 @@ export function AgentTerminalLauncher({
             <label className="text-[11px] font-medium text-muted-foreground">Mode & Permissions</label>
             <AiModeDropdown
               variant="field"
+              providerId={selectedAgent}
+              surface="terminal"
+              supportsAutoMode={selectedModelObj?.supportsAutoMode}
               mode={mode}
               onModeChange={setMode}
             />
