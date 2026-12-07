@@ -203,7 +203,7 @@ export function AppearanceSection({ ctrl }: { ctrl: HostSettingsController }) {
 
 /* --------------------------- Push Notifications --------------------------- */
 
-export function NotificationsSection() {
+export function NotificationsSection({ ctrl }: { ctrl: HostSettingsController }) {
   const [pushPrefs, setPushPrefs] = useState<PushNotificationPrefs>(() => loadPushPrefs());
   const [nativePushStatus, setNativePushStatus] = useState<NativePushStatus | null>(null);
   const [pushSyncOutcome, setPushSyncOutcome] = useState<PushSyncOutcome | null>(null);
@@ -256,8 +256,9 @@ export function NotificationsSection() {
     <div className="space-y-5">
       <SectionHeader
         title="Push Notifications (APNs)"
-        description="Receive native Apple Push alerts when remote AI agents need approval, finish a run, or ring the terminal bell."
-        scope="device"
+        description="Register this device's APNs token with your remote Orca host to receive alerts when agents need approval, finish a run, or ring the bell."
+        scope="host"
+        hostLabel={ctrl.hostLabel}
         actions={
           <>
             <Button

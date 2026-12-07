@@ -291,7 +291,7 @@ export function SettingsPage() {
             {section === 'providers' && <ProvidersSection ctrl={ctrl} />}
             {section === 'terminal' && <TerminalSection ctrl={ctrl} />}
             {section === 'appearance' && <AppearanceSection ctrl={ctrl} />}
-            {section === 'notifications' && <NotificationsSection />}
+            {section === 'notifications' && <NotificationsSection ctrl={ctrl} />}
             {section === 'flags' && <ForkFlagsSection />}
             {section === 'shortcuts' && <ShortcutsSection />}
           </div>
