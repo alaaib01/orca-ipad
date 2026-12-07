@@ -54,7 +54,11 @@ final class PushNotificationManager: NSObject, UNUserNotificationCenterDelegate 
         }
 
         // Parse the plist XML embedded inside the CMS-signed provisioning profile.
-        guard let keyRange = text.range(of: "<key>aps-environment</key>") else {
+        // iOS uses `aps-environment`; macOS uses `com.apple.developer.aps-environment`.
+        let keyRange =
+            text.range(of: "<key>com.apple.developer.aps-environment</key>")
+            ?? text.range(of: "<key>aps-environment</key>")
+        guard let keyRange else {
             return nil
         }
         let tail = text[keyRange.upperBound...]
