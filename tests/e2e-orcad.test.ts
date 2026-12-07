@@ -26,6 +26,7 @@ import {
   forkApi,
   gitApi,
   orcaRpc,
+  sessionTabsApi,
   settingsApi,
   terminalApi,
   workspacesApi
@@ -304,6 +305,15 @@ describe.skipIf(!HAS_ORCAD)('live orcad E2E (E2EE v2 + RPC v3 + Binary Terminal 
       expect(renamed.applied).toBe(true)
 
       await agentApi.setOption(created.id, 'interactionMode', 'plan', created.fence ?? 1)
+
+      // Verify remote host session.tabs.list returns the open agent chat tab for this worktree
+      const tabsSnap = await sessionTabsApi.list(workspaceSelector)
+      expect(tabsSnap).toBeDefined()
+      expect(Array.isArray(tabsSnap.tabs)).toBe(true)
+      expect(tabsSnap.tabs.some((t) => t.type === 'agent-session' && t.sessionId === created.id)).toBe(
+        true
+      )
+
       await agentApi.close(created.id)
     }
 

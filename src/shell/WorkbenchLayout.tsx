@@ -10,15 +10,23 @@ import {
   GitCommitHorizontal,
   ListChecks,
   Plus,
+  RefreshCw,
   Rows2,
   Terminal,
   Workflow,
   X,
 } from 'lucide-react';
-import { useUiStore, useWorkbenchStore, useWorkspaceStore } from '@/state';
+import {
+  forceSyncActiveWorktree,
+  resolveWorktreeSelector,
+  useUiStore,
+  useWorkbenchStore,
+  useWorkspaceStore,
+} from '@/state';
 import type { PaneTab, SplitNode } from '@/state';
+import { sessionTabsApi } from '@/rpc';
 import { nativeBridge } from '@/native/bridge';
-import { Badge, IconButton, cn } from '@/components/ui';
+import { Badge, IconButton, StatusDot, cn } from '@/components/ui';
 import { OrcaLogo } from '@/components/OrcaLogo';
 import { AgentChatPane } from '@/workbench/AgentChatPane';
 import { DiffPane } from '@/workbench/DiffPane';
@@ -253,6 +261,8 @@ function LeafPane({ paneId, canClosePane }: LeafPaneProps) {
 
   const activeWorktreeId = useWorkspaceStore((s) => s.activeWorktreeId);
   const activeWorktreePath = useWorkspaceStore((s) => s.activeWorktreePath);
+  const syncingWorkspaceId = useWorkbenchStore((s) => s.syncingWorkspaceId);
+  const isSyncing = Boolean(activeWorktreeId && syncingWorkspaceId === activeWorktreeId);
 
   const isFocused = activePaneId === paneId;
   const activeTab = tabs.find((t) => t.id === activeTabId) ?? tabs[0];
@@ -331,6 +341,17 @@ function LeafPane({ paneId, canClosePane }: LeafPaneProps) {
                 onClick={() => {
                   setActivePane(paneId);
                   setActiveTab(paneId, tab.id);
+                  if (tab.hostTabId) {
+                    const selector = resolveWorktreeSelector({
+                      worktreeId: tab.worktreeId ?? activeWorktreeId,
+                      cwd: tab.cwd ?? activeWorktreePath,
+                    });
+                    if (selector) {
+                      void sessionTabsApi
+                        .activate(selector, tab.hostTabId, tab.hostLeafId)
+                        .catch(() => {});
+                    }
+                  }
                 }}
                 className={cn(
                   'group flex items-center gap-1.5 h-7 pl-2.5 pr-1.5 rounded-[8px] text-xs cursor-pointer transition-all shrink-0 max-w-[196px]',
@@ -341,6 +362,22 @@ function LeafPane({ paneId, canClosePane }: LeafPaneProps) {
               >
                 {tabKindIcon(tab.kind)}
                 <span className="truncate">{tab.title}</span>
+                {(tab.agentState === 'working' ||
+                  tab.agentState === 'permission' ||
+                  tab.agentState === 'attention' ||
+                  tab.unread) && (
+                  <StatusDot
+                    kind={
+                      tab.agentState === 'working'
+                        ? 'working'
+                        : tab.agentState === 'permission' || tab.agentState === 'attention'
+                          ? 'question'
+                          : 'unread'
+                    }
+                    pulse={tab.agentState === 'working'}
+                    size="xs"
+                  />
+                )}
                 <button
                   type="button"
                   aria-label={`Close ${tab.title}`}
@@ -359,6 +396,18 @@ function LeafPane({ paneId, canClosePane }: LeafPaneProps) {
           <IconButton label="New Terminal Tab" size="xs" onClick={handleNewTerminal}>
             <Plus className="w-3.5 h-3.5" />
           </IconButton>
+          {activeWorktreeId && (
+            <IconButton
+              label="Sync remote host tabs"
+              size="xs"
+              onClick={() => {
+                nativeBridge.haptic('light');
+                void forceSyncActiveWorktree();
+              }}
+            >
+              <RefreshCw className={cn('w-3 h-3', isSyncing && 'animate-spin')} />
+            </IconButton>
+          )}
         </div>
 
         {/* Pane Split / Close Actions */}

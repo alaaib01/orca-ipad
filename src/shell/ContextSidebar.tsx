@@ -15,7 +15,7 @@ import {
   Terminal,
   X,
 } from 'lucide-react';
-import { useUiStore, useWorkspaceStore } from '@/state';
+import { useUiStore, useWorkbenchStore, useWorkspaceStore } from '@/state';
 import type { WorktreeSummary } from '@/rpc';
 import { nativeBridge } from '@/native/bridge';
 import {
@@ -119,6 +119,7 @@ export function ContextSidebar({ tier, onNavigate }: ContextSidebarProps) {
   const forkGroupsOpen = useUiStore((s) => s.forkGroupsOpen);
   const toggleForkGroup = useUiStore((s) => s.toggleForkGroup);
   const featureFlags = useUiStore((s) => s.featureFlags);
+  const hostSessionCountsByWorktree = useWorkbenchStore((s) => s.hostSessionCountsByWorktree);
 
   const repos = useWorkspaceStore((s) => s.repos);
   const worktrees = useWorkspaceStore((s) => s.worktrees);
@@ -400,15 +401,21 @@ export function ContextSidebar({ tier, onNavigate }: ContextSidebarProps) {
           )}
         </div>
         <div className="flex items-center gap-1.5 shrink-0">
-          {typeof wt.liveTerminalCount === 'number' && wt.liveTerminalCount > 0 && (
-            <span
-              title={`${wt.liveTerminalCount} active terminal${wt.liveTerminalCount === 1 ? '' : 's'}`}
-              className="inline-flex items-center gap-0.5 text-[10px] font-mono text-muted-foreground px-1 py-px rounded bg-surface/90 border border-border/70 orca-tabular"
-            >
-              <Terminal className="w-2.5 h-2.5" />
-              {wt.liveTerminalCount}
-            </span>
-          )}
+          {(() => {
+            const count = Math.max(
+              wt.liveTerminalCount ?? 0,
+              hostSessionCountsByWorktree[wt.id] ?? 0
+            );
+            return count > 0 ? (
+              <span
+                title={`${count} open session${count === 1 ? '' : 's'} on host`}
+                className="inline-flex items-center gap-0.5 text-[10px] font-mono text-muted-foreground px-1 py-px rounded bg-surface/90 border border-border/70 orca-tabular"
+              >
+                <Terminal className="w-2.5 h-2.5" />
+                {count}
+              </span>
+            ) : null;
+          })()}
           {dotKind && (
             <StatusDot
               kind={dotKind}

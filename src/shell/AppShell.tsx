@@ -2,6 +2,7 @@ import React, { Suspense, lazy, useEffect } from 'react';
 import { RefreshCw, WifiOff } from 'lucide-react';
 import {
   useConnectionStore,
+  useHostSessionSync,
   useUiStore,
   useWorkbenchStore,
   useWorkspaceStore,
@@ -102,6 +103,9 @@ export function AppShell() {
   const lastError = useConnectionStore((s) => s.lastError);
   const reconnectAttempt = useConnectionStore((s) => s.reconnectAttempt);
   const connect = useConnectionStore((s) => s.connect);
+
+  // Sync per-worktree open host terminals, agent sessions, and files live in real time
+  useHostSessionSync();
 
   // Auto-collapse sidebar on compact tier transitions so the workbench gets full width
   useEffect(() => {

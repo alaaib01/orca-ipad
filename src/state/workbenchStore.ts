@@ -8,6 +8,10 @@ export interface PaneTab {
   title: string
   worktreeId?: string
   cwd?: string
+  /** Remote host tab ID from `session.tabs.list` / `session.tabs.subscribe` */
+  hostTabId?: string
+  /** Remote host leaf ID when synced from a split terminal tab */
+  hostLeafId?: string
   /** Terminal handle/id when kind === 'terminal' */
   terminalId?: string
   /** Structured agent session id when kind === 'agent-session' */
@@ -19,11 +23,31 @@ export interface PaneTab {
   /** Diff staging mode when kind === 'diff' */
   staged?: boolean
   dirty?: boolean
+  unread?: boolean
+  agentState?: string
   badge?: string
   metadata?: {
     initialPrompt?: string
+    pendingHostTab?: boolean
     [key: string]: unknown
   }
+}
+
+export interface SyncedHostTabInput {
+  hostTabId?: string
+  hostLeafId?: string
+  kind: PaneTabKind
+  title: string
+  worktreeId: string
+  cwd?: string
+  terminalId?: string
+  sessionId?: string
+  agentId?: string
+  filePath?: string
+  staged?: boolean
+  unread?: boolean
+  agentState?: string
+  pendingHostTab?: boolean
 }
 
 export type SplitDirection = 'horizontal' | 'vertical'
@@ -43,11 +67,36 @@ export type SplitNode =
       second: SplitNode
     }
 
-export interface WorkbenchStoreState {
+interface WorkspaceWorkbenchSnapshot {
   layout: SplitNode
   panes: Record<string, PaneTab[]>
   activePaneId: string
   activeTabByPane: Record<string, string>
+  dismissedHostKeys: string[]
+}
+
+export interface WorkbenchStoreState {
+  activeWorkspaceKey: string | null
+  workspaces: Record<string, WorkspaceWorkbenchSnapshot>
+  syncingWorkspaceId: string | null
+  hostSessionCountsByWorktree: Record<string, number>
+
+  layout: SplitNode
+  panes: Record<string, PaneTab[]>
+  activePaneId: string
+  activeTabByPane: Record<string, string>
+  dismissedHostKeys: string[]
+
+  switchWorkspace: (worktreeId: string | null) => void
+  setSyncingWorkspace: (worktreeId: string | null) => void
+  setHostSessionCounts: (counts: Record<string, number>) => void
+  syncHostTabs: (
+    worktreeId: string,
+    hostTabs: SyncedHostTabInput[],
+    activeHostTabId?: string | null,
+    opts?: { authoritative?: boolean }
+  ) => void
+  restoreDismissedHostTabs: (worktreeId?: string | null) => void
 
   openTab: (tab: Omit<PaneTab, 'id'>, paneId?: string) => string
   closeTab: (paneId: string, tabId: string) => void
@@ -71,6 +120,18 @@ function nextId(prefix: string): string {
 }
 
 const INITIAL_PANE_ID = 'pane-main'
+const DEFAULT_WORKSPACE_KEY = '__default__'
+
+function createEmptyWorkspace(): WorkspaceWorkbenchSnapshot {
+  const paneId = nextId('pane')
+  return {
+    layout: { type: 'leaf', paneId },
+    panes: { [paneId]: [] },
+    activePaneId: paneId,
+    activeTabByPane: {},
+    dismissedHostKeys: []
+  }
+}
 
 function clampRatio(ratio: number): number {
   if (!Number.isFinite(ratio)) return 0.5
@@ -135,11 +196,301 @@ function findFirstLeafPaneId(node: SplitNode): string {
   return findFirstLeafPaneId(node.first)
 }
 
+function hostIdentityKey(item: {
+  hostTabId?: string
+  terminalId?: string
+  sessionId?: string
+  kind: PaneTabKind
+  filePath?: string
+  staged?: boolean
+}): string | null {
+  if (item.hostTabId) return `ht:${item.hostTabId}`
+  if (item.kind === 'terminal' && item.terminalId) return `term:${item.terminalId}`
+  if (item.kind === 'agent-session' && item.sessionId) return `chat:${item.sessionId}`
+  if ((item.kind === 'editor' || item.kind === 'diff') && item.filePath) {
+    return `file:${item.kind}:${item.staged ? 's' : 'u'}:${item.filePath}`
+  }
+  return null
+}
+
+function tabMatchesHostInput(tab: PaneTab, incoming: SyncedHostTabInput): boolean {
+  if (incoming.hostTabId && tab.hostTabId && tab.hostTabId === incoming.hostTabId) {
+    return true
+  }
+  if (
+    tab.kind === 'terminal' &&
+    incoming.kind === 'terminal' &&
+    incoming.terminalId &&
+    tab.terminalId === incoming.terminalId
+  ) {
+    return true
+  }
+  if (
+    tab.kind === 'agent-session' &&
+    incoming.kind === 'agent-session' &&
+    incoming.sessionId &&
+    tab.sessionId === incoming.sessionId
+  ) {
+    return true
+  }
+  if (
+    tab.kind === incoming.kind &&
+    (incoming.kind === 'editor' || incoming.kind === 'diff') &&
+    incoming.filePath &&
+    tab.filePath === incoming.filePath &&
+    Boolean(tab.staged) === Boolean(incoming.staged)
+  ) {
+    return true
+  }
+  return false
+}
+
+function reconcileWorkspaceSnapshot(
+  snap: WorkspaceWorkbenchSnapshot,
+  hostTabs: SyncedHostTabInput[],
+  activeHostTabId?: string | null,
+  authoritative = false
+): WorkspaceWorkbenchSnapshot {
+  const dismissed = new Set(snap.dismissedHostKeys)
+  const paneIds = Object.keys(snap.panes)
+  const primaryPaneId = snap.panes[snap.activePaneId]
+    ? snap.activePaneId
+    : paneIds[0] ?? findFirstLeafPaneId(snap.layout)
+
+  const nextPanes: Record<string, PaneTab[]> = {}
+  for (const pid of paneIds) {
+    nextPanes[pid] = [...(snap.panes[pid] ?? [])]
+  }
+  if (!nextPanes[primaryPaneId]) {
+    nextPanes[primaryPaneId] = []
+  }
+
+  const matchedTabIds = new Set<string>()
+  let preferredActiveTabId: string | null = null
+  let firstSyncedTabId: string | null = null
+
+  for (const incoming of hostTabs) {
+    const key = hostIdentityKey(incoming)
+    if (key && dismissed.has(key)) continue
+
+    // Find an existing tab anywhere across this workspace's panes
+    let foundPaneId: string | null = null
+    let foundIdx = -1
+    for (const pid of Object.keys(nextPanes)) {
+      const idx = nextPanes[pid]!.findIndex((t) => tabMatchesHostInput(t, incoming))
+      if (idx >= 0) {
+        foundPaneId = pid
+        foundIdx = idx
+        break
+      }
+    }
+
+    if (foundPaneId !== null && foundIdx >= 0) {
+      const existing = nextPanes[foundPaneId]![foundIdx]!
+      const updated: PaneTab = {
+        ...existing,
+        title: incoming.title || existing.title,
+        hostTabId: incoming.hostTabId ?? existing.hostTabId,
+        hostLeafId: incoming.hostLeafId ?? existing.hostLeafId,
+        terminalId: incoming.terminalId ?? existing.terminalId,
+        sessionId: incoming.sessionId ?? existing.sessionId,
+        agentId: incoming.agentId ?? existing.agentId,
+        cwd: incoming.cwd ?? existing.cwd,
+        worktreeId: incoming.worktreeId || existing.worktreeId,
+        unread: incoming.unread,
+        agentState: incoming.agentState,
+        metadata: {
+          ...(existing.metadata ?? {}),
+          pendingHostTab: incoming.pendingHostTab && !incoming.terminalId ? true : undefined
+        }
+      }
+      nextPanes[foundPaneId]![foundIdx] = updated
+      matchedTabIds.add(updated.id)
+      if (!firstSyncedTabId && foundPaneId === primaryPaneId) firstSyncedTabId = updated.id
+      if (activeHostTabId && incoming.hostTabId === activeHostTabId) {
+        preferredActiveTabId = updated.id
+      }
+    } else {
+      const id = nextId('tab')
+      const created: PaneTab = {
+        id,
+        kind: incoming.kind,
+        title: incoming.title,
+        worktreeId: incoming.worktreeId,
+        cwd: incoming.cwd,
+        hostTabId: incoming.hostTabId,
+        hostLeafId: incoming.hostLeafId,
+        terminalId: incoming.terminalId,
+        sessionId: incoming.sessionId,
+        agentId: incoming.agentId,
+        filePath: incoming.filePath,
+        staged: incoming.staged,
+        unread: incoming.unread,
+        agentState: incoming.agentState,
+        ...(incoming.pendingHostTab && !incoming.terminalId
+          ? { metadata: { pendingHostTab: true } }
+          : {})
+      }
+      nextPanes[primaryPaneId]!.push(created)
+      matchedTabIds.add(id)
+      if (!firstSyncedTabId) firstSyncedTabId = id
+      if (activeHostTabId && incoming.hostTabId === activeHostTabId) {
+        preferredActiveTabId = id
+      }
+    }
+  }
+
+  // On authoritative session.tabs snapshots, retire host-synced tabs that closed on the remote host
+  if (authoritative) {
+    for (const pid of Object.keys(nextPanes)) {
+      nextPanes[pid] = nextPanes[pid]!.filter((t) => {
+        if (!t.hostTabId) return true
+        return matchedTabIds.has(t.id)
+      })
+    }
+  }
+
+  const nextActiveByPane: Record<string, string> = { ...snap.activeTabByPane }
+  for (const pid of Object.keys(nextPanes)) {
+    const list = nextPanes[pid]!
+    const cur = nextActiveByPane[pid]
+    if (!cur || !list.some((t) => t.id === cur)) {
+      if (pid === primaryPaneId && preferredActiveTabId && list.some((t) => t.id === preferredActiveTabId)) {
+        nextActiveByPane[pid] = preferredActiveTabId
+      } else if (pid === primaryPaneId && firstSyncedTabId && list.some((t) => t.id === firstSyncedTabId)) {
+        nextActiveByPane[pid] = firstSyncedTabId
+      } else if (list[0]) {
+        nextActiveByPane[pid] = list[0].id
+      } else {
+        delete nextActiveByPane[pid]
+      }
+    }
+  }
+
+  return {
+    ...snap,
+    panes: nextPanes,
+    activeTabByPane: nextActiveByPane
+  }
+}
+
 export const useWorkbenchStore = create<WorkbenchStoreState>((set, get) => ({
+  activeWorkspaceKey: null,
+  workspaces: {},
+  syncingWorkspaceId: null,
+  hostSessionCountsByWorktree: {},
+
   layout: { type: 'leaf', paneId: INITIAL_PANE_ID },
   panes: { [INITIAL_PANE_ID]: [] },
   activePaneId: INITIAL_PANE_ID,
   activeTabByPane: {},
+  dismissedHostKeys: [],
+
+  switchWorkspace: (worktreeId) => {
+    const state = get()
+    const nextKey = worktreeId || DEFAULT_WORKSPACE_KEY
+    const prevKey = state.activeWorkspaceKey || DEFAULT_WORKSPACE_KEY
+    if (state.activeWorkspaceKey === nextKey) return
+
+    const savedWorkspaces: Record<string, WorkspaceWorkbenchSnapshot> = {
+      ...state.workspaces,
+      [prevKey]: {
+        layout: state.layout,
+        panes: state.panes,
+        activePaneId: state.activePaneId,
+        activeTabByPane: state.activeTabByPane,
+        dismissedHostKeys: state.dismissedHostKeys
+      }
+    }
+
+    const restored = savedWorkspaces[nextKey] ?? createEmptyWorkspace()
+    savedWorkspaces[nextKey] = restored
+
+    set({
+      activeWorkspaceKey: nextKey,
+      workspaces: savedWorkspaces,
+      layout: restored.layout,
+      panes: restored.panes,
+      activePaneId: restored.activePaneId,
+      activeTabByPane: restored.activeTabByPane,
+      dismissedHostKeys: restored.dismissedHostKeys
+    })
+  },
+
+  setSyncingWorkspace: (worktreeId) => {
+    set({ syncingWorkspaceId: worktreeId })
+  },
+
+  setHostSessionCounts: (counts) => {
+    set({ hostSessionCountsByWorktree: counts })
+  },
+
+  syncHostTabs: (worktreeId, hostTabs, activeHostTabId, opts) => {
+    const state = get()
+    const key = worktreeId || DEFAULT_WORKSPACE_KEY
+    const isActive =
+      state.activeWorkspaceKey === key ||
+      (state.activeWorkspaceKey === null && key !== DEFAULT_WORKSPACE_KEY)
+
+    const currentSnap: WorkspaceWorkbenchSnapshot = isActive
+      ? {
+          layout: state.layout,
+          panes: state.panes,
+          activePaneId: state.activePaneId,
+          activeTabByPane: state.activeTabByPane,
+          dismissedHostKeys: state.dismissedHostKeys
+        }
+      : (state.workspaces[key] ?? createEmptyWorkspace())
+
+    const reconciled = reconcileWorkspaceSnapshot(
+      currentSnap,
+      hostTabs,
+      activeHostTabId,
+      Boolean(opts?.authoritative)
+    )
+
+    const nextCounts = {
+      ...state.hostSessionCountsByWorktree,
+      [worktreeId]: hostTabs.length
+    }
+
+    if (isActive) {
+      set({
+        activeWorkspaceKey: key,
+        workspaces: { ...state.workspaces, [key]: reconciled },
+        layout: reconciled.layout,
+        panes: reconciled.panes,
+        activePaneId: reconciled.activePaneId,
+        activeTabByPane: reconciled.activeTabByPane,
+        dismissedHostKeys: reconciled.dismissedHostKeys,
+        hostSessionCountsByWorktree: nextCounts
+      })
+    } else {
+      set({
+        workspaces: { ...state.workspaces, [key]: reconciled },
+        hostSessionCountsByWorktree: nextCounts
+      })
+    }
+  },
+
+  restoreDismissedHostTabs: (worktreeId) => {
+    const state = get()
+    const key = worktreeId ?? state.activeWorkspaceKey ?? DEFAULT_WORKSPACE_KEY
+    const isActive = state.activeWorkspaceKey === key
+    const existing = state.workspaces[key]
+    if (isActive) {
+      set({
+        dismissedHostKeys: [],
+        ...(existing
+          ? { workspaces: { ...state.workspaces, [key]: { ...existing, dismissedHostKeys: [] } } }
+          : {})
+      })
+    } else if (existing) {
+      set({
+        workspaces: { ...state.workspaces, [key]: { ...existing, dismissedHostKeys: [] } }
+      })
+    }
+  },
 
   openTab: (tabInput, paneId) => {
     const state = get()
@@ -149,6 +500,9 @@ export const useWorkbenchStore = create<WorkbenchStoreState>((set, get) => ({
     // Focus existing tab if it represents the same file or terminal/session
     const duplicate = existingTabs.find((t) => {
       if (t.kind !== tabInput.kind) return false
+      if (tabInput.hostTabId && t.hostTabId === tabInput.hostTabId) {
+        return true
+      }
       if (tabInput.kind === 'editor' && tabInput.filePath && t.filePath === tabInput.filePath) {
         return true
       }
@@ -187,6 +541,11 @@ export const useWorkbenchStore = create<WorkbenchStoreState>((set, get) => ({
 
     const id = nextId('tab')
     const newTab: PaneTab = { ...tabInput, id }
+    const key = hostIdentityKey(newTab)
+    const nextDismissed = key
+      ? state.dismissedHostKeys.filter((k) => k !== key)
+      : state.dismissedHostKeys
+
     set({
       panes: {
         ...state.panes,
@@ -196,7 +555,8 @@ export const useWorkbenchStore = create<WorkbenchStoreState>((set, get) => ({
       activeTabByPane: {
         ...state.activeTabByPane,
         [targetPane]: id
-      }
+      },
+      dismissedHostKeys: nextDismissed
     })
     return id
   },
@@ -207,6 +567,13 @@ export const useWorkbenchStore = create<WorkbenchStoreState>((set, get) => ({
     if (!tabs) return
     const index = tabs.findIndex((t) => t.id === tabId)
     if (index === -1) return
+
+    const closing = tabs[index]!
+    const dismissedKey = hostIdentityKey(closing)
+    const nextDismissed =
+      dismissedKey && !state.dismissedHostKeys.includes(dismissedKey)
+        ? [...state.dismissedHostKeys, dismissedKey]
+        : state.dismissedHostKeys
 
     const nextTabs = tabs.filter((t) => t.id !== tabId)
     const nextActiveByPane = { ...state.activeTabByPane }
@@ -225,7 +592,8 @@ export const useWorkbenchStore = create<WorkbenchStoreState>((set, get) => ({
         ...state.panes,
         [paneId]: nextTabs
       },
-      activeTabByPane: nextActiveByPane
+      activeTabByPane: nextActiveByPane,
+      dismissedHostKeys: nextDismissed
     })
   },
 
@@ -286,7 +654,6 @@ export const useWorkbenchStore = create<WorkbenchStoreState>((set, get) => ({
   closePane: (paneId) => {
     const state = get()
     if (state.layout.type === 'leaf') {
-      // Never remove the last remaining pane; just clear its tabs.
       const nextActiveByPane = { ...state.activeTabByPane }
       delete nextActiveByPane[paneId]
       set({
@@ -328,10 +695,15 @@ export const useWorkbenchStore = create<WorkbenchStoreState>((set, get) => ({
 
   resetWorkbench: () => {
     set({
+      activeWorkspaceKey: null,
+      workspaces: {},
+      syncingWorkspaceId: null,
+      hostSessionCountsByWorktree: {},
       layout: { type: 'leaf', paneId: INITIAL_PANE_ID },
       panes: { [INITIAL_PANE_ID]: [] },
       activePaneId: INITIAL_PANE_ID,
-      activeTabByPane: {}
+      activeTabByPane: {},
+      dismissedHostKeys: []
     })
   }
 }))

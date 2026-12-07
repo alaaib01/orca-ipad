@@ -18,6 +18,7 @@ import type {
   AgentSessionMutationResult,
   AgentSessionOptionsResult,
   AgentSessionQuestionAnswer,
+  AgentSessionStatusSummary,
   AgentSessionSummary,
   AgentSessionWireRefusal,
   ArtifactSummary,
@@ -28,6 +29,7 @@ import type {
   GitStatus,
   GitStatusEntry,
   HostInfo,
+  HostSessionTabsSnapshot,
   ListeningPortInfo,
   LocalBranchesResult,
   MutationEnvelope,
@@ -900,12 +902,49 @@ export const agentLaunchApi = {
   getAgentLaunchSettings: () =>
     orcaRpc.call<{ settings?: Record<string, unknown> }>('settings.getAgentLaunch', undefined),
   listSessionTabs: (worktree?: string) =>
-    orcaRpc.call<unknown>(worktree ? 'session.tabs.list' : 'session.tabs.listAll', worktree ? { worktree } : {}),
+    orcaRpc.call<HostSessionTabsSnapshot | { workspaces?: HostSessionTabsSnapshot[] }>(
+      worktree ? 'session.tabs.list' : 'session.tabs.listAll',
+      worktree ? { worktree } : null
+    ),
   subscribeSessionTabs: (
-    handlers: RpcSubscriptionHandlers<unknown>,
-    worktree?: string
+    handlers: RpcSubscriptionHandlers<HostSessionTabsSnapshot>,
+    worktree: string
   ): RpcSubscriptionHandle =>
-    orcaRpc.subscribe('session.tabs.subscribe', worktree ? { worktree } : {}, handlers)
+    orcaRpc.subscribe('session.tabs.subscribe', { worktree }, handlers)
+}
+
+export const sessionTabsApi = {
+  list: (worktree: string) =>
+    orcaRpc.call<HostSessionTabsSnapshot>('session.tabs.list', { worktree }),
+  listAll: () =>
+    orcaRpc.call<
+      | HostSessionTabsSnapshot[]
+      | { workspaces?: HostSessionTabsSnapshot[]; snapshots?: HostSessionTabsSnapshot[] }
+    >('session.tabs.listAll', null),
+  subscribe: (
+    worktree: string,
+    handlers: RpcSubscriptionHandlers<HostSessionTabsSnapshot>
+  ): RpcSubscriptionHandle =>
+    orcaRpc.subscribe('session.tabs.subscribe', { worktree }, handlers),
+  unsubscribe: (worktree: string, subscriptionId?: string) =>
+    orcaRpc.call<{ unsubscribed?: boolean }>('session.tabs.unsubscribe', {
+      worktree,
+      ...(subscriptionId ? { subscriptionId } : {})
+    }),
+  activate: (worktree: string, tabId: string, leafId?: string) =>
+    orcaRpc.call<HostSessionTabsSnapshot>('session.tabs.activate', {
+      worktree,
+      tabId,
+      ...(leafId ? { leafId } : {}),
+      navigation: 'caller'
+    }),
+  close: (worktree: string, tabId: string, terminal?: string) =>
+    orcaRpc.call<Record<string, unknown>>('session.tabs.close', {
+      worktree,
+      tabId,
+      reason: 'user',
+      ...(terminal ? { terminal } : {})
+    })
 }
 
 // ---------------------------------------------------------------------------
@@ -1620,8 +1659,14 @@ export const agentApi = {
     )
   },
 
-  subscribeStatus: (handlers: RpcSubscriptionHandlers<unknown>): RpcSubscriptionHandle =>
-    orcaRpc.subscribe('agentSession.subscribeStatus', {}, handlers),
+  subscribeStatus: (
+    handlers: RpcSubscriptionHandlers<
+      | { type: 'snapshot'; sessions: AgentSessionStatusSummary[] }
+      | { type: 'status'; session: AgentSessionStatusSummary }
+      | { type: 'removed'; sessionIds: string[] }
+      | { type: 'end' }
+    >
+  ): RpcSubscriptionHandle => orcaRpc.subscribe('agentSession.subscribeStatus', {}, handlers),
 
   unsubscribe: (sessionId: string, subscriptionId?: string) =>
     orcaRpc.call<void>('agentSession.unsubscribe', {

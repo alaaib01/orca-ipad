@@ -36,6 +36,7 @@ import {
   agentLaunchApi,
   generateAgentOperationId,
   orcaRpc,
+  sessionTabsApi,
   terminalApi,
   type TerminalSessionInfo,
 } from '@/rpc';
@@ -1002,6 +1003,14 @@ export function TerminalPane({ paneId, tab }: TerminalPaneProps) {
     };
   }, [connStatus, termState, attachSeq]);
 
+  // Keep terminalIdRef synced when a pending host tab resolves its PTY handle
+  useEffect(() => {
+    if (tab.terminalId && tab.terminalId !== terminalIdRef.current) {
+      terminalIdRef.current = tab.terminalId;
+      setAttachSeq((n) => n + 1);
+    }
+  }, [tab.terminalId]);
+
   // Create/attach remote PTY and subscribe to binary TerminalStreamFrame v1 + JSON events
   useEffect(() => {
     if (connStatus !== 'connected') {
@@ -1030,7 +1039,46 @@ export function TerminalPane({ paneId, tab }: TerminalPaneProps) {
         let termId =
           typeof terminalIdRef.current === 'string' && terminalIdRef.current.length > 0
             ? terminalIdRef.current
-            : null;
+            : typeof tab.terminalId === 'string' && tab.terminalId.length > 0
+              ? tab.terminalId
+              : null;
+        if (!termId) {
+          const meta = tabMetadataRef.current as
+            | {
+                launchOptions?: AgentTerminalLaunchOptions;
+                resumeProviderSession?: ResumeProviderSession;
+                initialPrompt?: string;
+                pendingHostTab?: boolean;
+              }
+            | undefined;
+
+          // A synced host terminal tab whose PTY handle is waking/pending: activate it instead of spawning a duplicate
+          if (meta?.pendingHostTab && tab.hostTabId) {
+            try {
+              const snap = await sessionTabsApi.activate(
+                worktreeTarget,
+                tab.hostTabId,
+                tab.hostLeafId
+              );
+              const matched = snap?.tabs?.find(
+                (t) => t.id === tab.hostTabId && typeof t.terminal === 'string' && t.terminal
+              );
+              if (matched?.terminal) {
+                termId = matched.terminal;
+                terminalIdRef.current = termId;
+                updateTab(paneId, tab.id, {
+                  terminalId: termId,
+                  metadata: { ...(tabMetadataRef.current ?? {}), pendingHostTab: undefined },
+                });
+              } else {
+                // Wait for live session.tabs.subscribe to deliver the handle
+                return;
+              }
+            } catch {
+              return;
+            }
+          }
+        }
         if (!termId) {
           const meta = tabMetadataRef.current as
             | {

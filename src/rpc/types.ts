@@ -423,6 +423,60 @@ export interface AgentLaunchResult {
   [key: string]: unknown
 }
 
+export interface HostSessionTab {
+  type: 'terminal' | 'agent-session' | 'file' | 'markdown' | 'browser' | string
+  id: string
+  title?: string
+  customTitle?: string | null
+  aiVaultTitle?: { title?: string } | string | null
+  generatedTitle?: string | null
+  parentTabId?: string
+  leafId?: string
+  ptyId?: string | null
+  terminal?: string | null
+  status?: 'ready' | 'pending-handle' | string
+  launchAgent?: string
+  agentStatus?: { state?: string; [key: string]: unknown } | null
+  startupCwd?: string
+  sessionId?: string
+  agent?: string
+  chatStatus?: { state?: string; [key: string]: unknown } | null
+  filePath?: string
+  relativePath?: string
+  mode?: 'edit' | 'diff' | 'markdown-preview' | string
+  diffSource?: 'staged' | 'unstaged' | string
+  url?: string
+  unread?: boolean
+  isActive?: boolean
+  [key: string]: unknown
+}
+
+export interface HostSessionTabsSnapshot {
+  type?: 'snapshot' | 'updated' | 'end' | string
+  worktree: string
+  publicationEpoch?: string
+  snapshotVersion?: number
+  activeGroupId?: string | null
+  activeTabId?: string | null
+  activeTabType?: string | null
+  tabs: HostSessionTab[]
+  [key: string]: unknown
+}
+
+export interface AgentSessionStatusSummary {
+  sessionId: string
+  workspaceId: string
+  agent: string
+  status: string | null
+  latestPrompt?: string
+  conversationName?: string
+  model?: string
+  awaitsApproval?: { tool: string; input?: string }
+  awaitsBlockingQuestion?: { text: string }
+  awaitsAnswer?: boolean
+  [key: string]: unknown
+}
+
 export interface AgentSessionSummary {
   id: string
   sessionId?: string

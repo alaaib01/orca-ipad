@@ -16,8 +16,15 @@ export {
   type PaneTabKind,
   type SplitDirection,
   type SplitNode,
+  type SyncedHostTabInput,
   type WorkbenchStoreState
 } from './workbenchStore'
+
+export {
+  buildSyncedHostTabs,
+  forceSyncActiveWorktree,
+  useHostSessionSync
+} from './hostSessionSync'
 
 export {
   useUiStore,

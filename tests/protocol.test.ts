@@ -54,6 +54,7 @@ import {
   selectionCharLength
 } from '../src/workbench/terminalSelection'
 import { projectJournalItems } from '../src/workbench/agent-chat/journalProjection'
+import { buildSyncedHostTabs } from '../src/state/hostSessionSync'
 
 describe('pairing protocol', () => {
   const sampleOffer: PairingOffer = {
@@ -620,5 +621,65 @@ describe('RPC helpers (unwrapForkEnvelope, createUnifiedDiff, createMutationEnve
     expect(res.pendingApprovals[0]!.toolName).toBe('Bash')
     expect(res.streaming).toBe(true)
     expect(res.activeTurn?.turnId).toBe('turn-1')
+  })
+
+  it('reconciles per-worktree remote host tabs (terminals + agent chats) across workspace switches without duplicating mounted tabs', () => {
+    useWorkbenchStore.getState().resetWorkbench()
+
+    // Switch to Worktree A and sync 1 terminal + 1 agent chat from host
+    useWorkbenchStore.getState().switchWorkspace('wt-a')
+    const syncedA = buildSyncedHostTabs({
+      worktreeId: 'wt-a',
+      worktreePath: '/repo/wt-a',
+      sessionTabs: [
+        {
+          type: 'terminal',
+          id: 'host-tab-1',
+          title: 'Claude Code',
+          terminal: 'term_111',
+          status: 'ready',
+          launchAgent: 'claude',
+          isActive: false
+        },
+        {
+          type: 'agent-session',
+          id: 'host-tab-2',
+          title: 'Refactor auth',
+          sessionId: 'sess-222',
+          agent: 'claude',
+          isActive: true
+        }
+      ]
+    })
+    useWorkbenchStore.getState().syncHostTabs('wt-a', syncedA, 'host-tab-2', { authoritative: true })
+
+    let st = useWorkbenchStore.getState()
+    const paneA = st.activePaneId
+    expect(st.panes[paneA]).toHaveLength(2)
+    expect(st.panes[paneA]![0]!.terminalId).toBe('term_111')
+    expect(st.panes[paneA]![1]!.sessionId).toBe('sess-222')
+    const firstChatTabId = st.panes[paneA]![1]!.id
+    expect(st.activeTabByPane[paneA]).toBe(firstChatTabId)
+
+    // Re-syncing updated title preserves the exact React tab id (no unmount!)
+    useWorkbenchStore.getState().syncHostTabs(
+      'wt-a',
+      [{ ...syncedA[0]! }, { ...syncedA[1]!, title: 'Refactor auth (done)' }],
+      'host-tab-2',
+      { authoritative: true }
+    )
+    st = useWorkbenchStore.getState()
+    expect(st.panes[paneA]![1]!.id).toBe(firstChatTabId)
+    expect(st.panes[paneA]![1]!.title).toBe('Refactor auth (done)')
+
+    // Switch to Worktree B -> clean pane, syncs Worktree B's own tabs
+    useWorkbenchStore.getState().switchWorkspace('wt-b')
+    st = useWorkbenchStore.getState()
+    expect(st.panes[st.activePaneId]).toHaveLength(0)
+
+    // Switch back to Worktree A -> tabs are preserved
+    useWorkbenchStore.getState().switchWorkspace('wt-a')
+    st = useWorkbenchStore.getState()
+    expect(st.panes[st.activePaneId]).toHaveLength(2)
   })
 })
