@@ -12,7 +12,15 @@ import {
   Send,
   Sun,
 } from 'lucide-react';
-import { useUiStore, type ThemePreference } from '@/state';
+import {
+  useUiStore,
+  type AccentColorId,
+  type AppSurfaceStyle,
+  type ChatWidthMode,
+  type PetCharacterId,
+  type SidebarAppearanceMode,
+  type ThemePreference,
+} from '@/state';
 import type { ForkFeatureFlags } from '@/rpc';
 import { nativeBridge, type NativePushStatus } from '@/native/bridge';
 import {
@@ -33,6 +41,7 @@ import {
   ToggleSwitch,
   type HostSettingsController,
 } from './types';
+import { AgentThemesCard } from './AgentThemesCard';
 
 /* -------------------------- Appearance & Layout --------------------------- */
 
@@ -74,6 +83,45 @@ const THEME_CARDS: Array<{
   },
 ];
 
+const SURFACE_STYLES: Array<{
+  id: AppSurfaceStyle;
+  label: string;
+  desc: string;
+}> = [
+  { id: 'default', label: 'Studio Default', desc: 'Crisp neutral paper & obsidian surfaces' },
+  { id: 'match-terminal', label: 'Match Terminal', desc: 'Synthesizes app chrome from your terminal theme' },
+  { id: 'midnight', label: 'Midnight OLED', desc: 'Deeper blacks with elevated contrast' },
+  { id: 'slate', label: 'Cool Slate', desc: 'Subtle blue-slate studio tint' },
+  { id: 'high-contrast', label: 'High Contrast', desc: 'Sharper borders & pure ink legibility' },
+];
+
+const ACCENT_SWATCHES: Array<{ id: AccentColorId; label: string; color: string }> = [
+  { id: 'mono', label: 'Monochrome', color: '#71717a' },
+  { id: 'blue', label: 'Ocean Blue', color: '#3b82f6' },
+  { id: 'violet', label: 'Studio Violet', color: '#8b5cf6' },
+  { id: 'emerald', label: 'Emerald', color: '#10b981' },
+  { id: 'amber', label: 'Amber', color: '#f59e0b' },
+  { id: 'rose', label: 'Rose', color: '#f43f5e' },
+  { id: 'cyan', label: 'Cyan', color: '#06b6d4' },
+];
+
+const SIDEBAR_TINT_SWATCHES = [
+  '#18181b',
+  '#1e3a8a',
+  '#4c1d95',
+  '#064e3b',
+  '#7c2d12',
+  '#831843',
+  '#164e63',
+];
+
+const PET_CHARACTERS: Array<{ id: PetCharacterId; label: string; desc: string }> = [
+  { id: 'orca', label: 'Orca', desc: 'Expressive killer whale mascot' },
+  { id: 'claudino', label: 'Claudino', desc: 'Arcane code mage companion' },
+  { id: 'codex-bot', label: 'Codex Bot', desc: 'Retro visor terminal droid' },
+  { id: 'gremlin', label: 'Gremlin', desc: 'Mischievous bug hunter imp' },
+];
+
 export function AppearanceSection({ ctrl }: { ctrl: HostSettingsController }) {
   const theme = useUiStore((s) => s.theme);
   const setTheme = useUiStore((s) => s.setTheme);
@@ -84,12 +132,32 @@ export function AppearanceSection({ ctrl }: { ctrl: HostSettingsController }) {
   const appearance = useUiStore((s) => s.appearanceSettings);
   const updateAppearance = useUiStore((s) => s.updateAppearanceSettings);
   const resetAppearance = useUiStore((s) => s.resetAppearanceSettings);
+  const petSettings = useUiStore((s) => s.petSettings);
+  const updatePetSettings = useUiStore((s) => s.updatePetSettings);
+  const resetPetSettings = useUiStore((s) => s.resetPetSettings);
+
+  const syncChatAppearanceToHost = (next: Partial<typeof appearance>) => {
+    const merged = { ...appearance, ...next };
+    updateAppearance(next);
+    void ctrl.updateHostSettings(
+      {
+        nativeChatAppearance: {
+          fontSize: merged.chatFontSize,
+          codeFontSize: merged.chatCodeFontSize,
+          lineHeight: merged.chatLineHeight,
+          width: merged.chatWidth,
+          matchTerminalInterface: merged.chatMatchTerminal,
+        },
+      },
+      'Agent chat appearance'
+    );
+  };
 
   return (
     <div className="space-y-5">
       <SectionHeader
-        title="Appearance & Layout"
-        description="Customize theme, UI font, zoom scale, visual effects, panel visibility, and remote host worktree card layout."
+        title="Appearance, Theming & Agent Themes"
+        description="Customize app surface style, accent colors, sidebar tint, chat typography, Claude/Codex/Antigravity themes, and Desktop Pet."
         scope="device"
         actions={
           <Button
@@ -106,7 +174,8 @@ export function AppearanceSection({ ctrl }: { ctrl: HostSettingsController }) {
         }
       />
 
-      <SettingCard title="Theme">
+      {/* Base Mode */}
+      <SettingCard title="Color Mode & Surface Style">
         <div className="p-4 grid grid-cols-1 sm:grid-cols-3 gap-3">
           {THEME_CARDS.map((card) => {
             const active = theme === card.id;
@@ -117,6 +186,7 @@ export function AppearanceSection({ ctrl }: { ctrl: HostSettingsController }) {
                 onClick={() => {
                   nativeBridge.haptic('light');
                   setTheme(card.id);
+                  void ctrl.updateHostSettings({ theme: card.id }, 'App theme mode');
                 }}
                 className={cn(
                   'rounded-[13px] p-3 text-left border transition-all cursor-pointer space-y-2.5',
@@ -151,6 +221,376 @@ export function AppearanceSection({ ctrl }: { ctrl: HostSettingsController }) {
             );
           })}
         </div>
+
+        <SettingRow
+          title="App Surface Style"
+          description="Match Terminal automatically tints every panel to harmonize with your selected terminal theme."
+          control={
+            <select
+              value={appearance.surfaceStyle}
+              onChange={(e) => {
+                const surfaceStyle = e.target.value as AppSurfaceStyle;
+                nativeBridge.haptic('light');
+                updateAppearance({ surfaceStyle });
+                const hostAppTheme = surfaceStyle === 'match-terminal' ? 'match-terminal' : null;
+                void ctrl.updateHostSettings(
+                  {
+                    pluginAppThemeDark: hostAppTheme,
+                    pluginAppThemeLight: hostAppTheme,
+                  },
+                  'App surface style'
+                );
+              }}
+              className="h-8 px-2.5 rounded-[8px] bg-surface border border-border text-xs text-foreground"
+            >
+              {SURFACE_STYLES.map((s) => (
+                <option key={s.id} value={s.id}>
+                  {s.label} — {s.desc}
+                </option>
+              ))}
+            </select>
+          }
+        />
+
+        <SettingRow
+          title="Accent Color"
+          description="Applies across primary actions, focus rings, and AI highlights."
+          control={
+            <div className="flex items-center gap-2 flex-wrap justify-end">
+              {ACCENT_SWATCHES.map((sw) => {
+                const active = appearance.accentColor === sw.id;
+                return (
+                  <button
+                    key={sw.id}
+                    type="button"
+                    title={sw.label}
+                    aria-label={sw.label}
+                    onClick={() => {
+                      nativeBridge.haptic('light');
+                      updateAppearance({ accentColor: sw.id });
+                    }}
+                    className={cn(
+                      'w-6 h-6 rounded-full flex items-center justify-center border transition-transform cursor-pointer',
+                      active
+                        ? 'scale-110 ring-2 ring-foreground/60 ring-offset-2 ring-offset-card border-white/40'
+                        : 'border-black/20 hover:scale-105'
+                    )}
+                    style={{ backgroundColor: sw.color }}
+                  >
+                    {active && <Check className="w-3 h-3 text-white drop-shadow" />}
+                  </button>
+                );
+              })}
+            </div>
+          }
+        />
+      </SettingCard>
+
+      {/* CLI Agent Themes (Claude Code, Codex, Antigravity) */}
+      <AgentThemesCard ctrl={ctrl} />
+
+      {/* Left Sidebar Appearance */}
+      <SettingCard
+        title="Sidebar Tint & Style"
+        description={`Synced with remote host (${ctrl.hostLabel}) leftSidebarAppearanceMode.`}
+      >
+        <SettingRow
+          title="Sidebar Surface Mode"
+          control={
+            <SegmentedControl<SidebarAppearanceMode>
+              size="sm"
+              value={appearance.sidebarAppearanceMode}
+              onChange={(sidebarAppearanceMode) => {
+                nativeBridge.haptic('light');
+                updateAppearance({ sidebarAppearanceMode });
+                void ctrl.updateHostSettings(
+                  { leftSidebarAppearanceMode: sidebarAppearanceMode },
+                  'Sidebar appearance mode'
+                );
+              }}
+              options={[
+                { value: 'default', label: 'Default' },
+                { value: 'match-terminal', label: 'Match Terminal' },
+                { value: 'tinted', label: 'Tinted' },
+              ]}
+            />
+          }
+        />
+        {appearance.sidebarAppearanceMode === 'tinted' && (
+          <>
+            <SettingRow
+              title="Sidebar Tint Color"
+              control={
+                <div className="flex items-center gap-2 flex-wrap justify-end">
+                  {SIDEBAR_TINT_SWATCHES.map((hex) => {
+                    const active = appearance.sidebarTintColor.toLowerCase() === hex;
+                    return (
+                      <button
+                        key={hex}
+                        type="button"
+                        aria-label={`Sidebar tint ${hex}`}
+                        onClick={() => {
+                          updateAppearance({ sidebarTintColor: hex });
+                          void ctrl.updateHostSettings(
+                            { leftSidebarTintColor: hex },
+                            'Sidebar tint color'
+                          );
+                        }}
+                        className={cn(
+                          'w-5 h-5 rounded-full border cursor-pointer',
+                          active
+                            ? 'ring-2 ring-foreground/60 ring-offset-1 ring-offset-card border-white/40'
+                            : 'border-white/15'
+                        )}
+                        style={{ backgroundColor: hex }}
+                      />
+                    );
+                  })}
+                  <input
+                    type="color"
+                    aria-label="Custom sidebar tint color"
+                    value={appearance.sidebarTintColor}
+                    onChange={(e) => {
+                      const hex = e.target.value;
+                      updateAppearance({ sidebarTintColor: hex });
+                      void ctrl.updateHostSettings(
+                        { leftSidebarTintColor: hex },
+                        'Sidebar tint color'
+                      );
+                    }}
+                    className="w-7 h-7 rounded-md bg-transparent border border-border cursor-pointer"
+                  />
+                </div>
+              }
+            />
+            <SettingRow
+              title="Tint Strength"
+              control={
+                <div className="flex items-center gap-2.5">
+                  <input
+                    type="range"
+                    min={0}
+                    max={35}
+                    step={1}
+                    aria-label="Sidebar tint opacity"
+                    value={Math.round(appearance.sidebarTintOpacity * 100)}
+                    onChange={(e) => {
+                      const opacity = Number(e.target.value) / 100;
+                      updateAppearance({ sidebarTintOpacity: opacity });
+                      void ctrl.updateHostSettings(
+                        { leftSidebarTintOpacity: opacity },
+                        'Sidebar tint opacity'
+                      );
+                    }}
+                    className="w-28 accent-foreground"
+                  />
+                  <span className="font-mono text-xs text-foreground w-10 text-right orca-tabular">
+                    {Math.round(appearance.sidebarTintOpacity * 100)}%
+                  </span>
+                </div>
+              }
+            />
+          </>
+        )}
+      </SettingCard>
+
+      {/* Native Agent Chat Appearance */}
+      <SettingCard
+        title="Agent Chat Appearance"
+        description={`Controls reading width, text size, code block size & line spacing (synced to ${ctrl.hostLabel}).`}
+      >
+        <SettingRow
+          title="Reading Width"
+          control={
+            <SegmentedControl<ChatWidthMode>
+              size="sm"
+              value={appearance.chatWidth}
+              onChange={(chatWidth) => syncChatAppearanceToHost({ chatWidth })}
+              options={[
+                { value: 'comfortable', label: 'Comfortable' },
+                { value: 'wide', label: 'Wide' },
+                { value: 'full', label: 'Full' },
+              ]}
+            />
+          }
+        />
+        <SettingRow
+          title="Chat Text Size"
+          control={
+            <div className="flex items-center gap-2.5">
+              <input
+                type="range"
+                min={12}
+                max={20}
+                step={0.5}
+                aria-label="Chat text size"
+                value={appearance.chatFontSize}
+                onChange={(e) => syncChatAppearanceToHost({ chatFontSize: Number(e.target.value) })}
+                className="w-28 accent-foreground"
+              />
+              <span className="font-mono text-xs text-foreground w-12 text-right orca-tabular">
+                {appearance.chatFontSize}px
+              </span>
+            </div>
+          }
+        />
+        <SettingRow
+          title="Chat Code Block Size"
+          control={
+            <div className="flex items-center gap-2.5">
+              <input
+                type="range"
+                min={11}
+                max={18}
+                step={0.5}
+                aria-label="Chat code block size"
+                value={appearance.chatCodeFontSize}
+                onChange={(e) =>
+                  syncChatAppearanceToHost({ chatCodeFontSize: Number(e.target.value) })
+                }
+                className="w-28 accent-foreground"
+              />
+              <span className="font-mono text-xs text-foreground w-12 text-right orca-tabular">
+                {appearance.chatCodeFontSize}px
+              </span>
+            </div>
+          }
+        />
+        <SettingRow
+          title="Chat Line Height"
+          control={
+            <div className="flex items-center gap-2.5">
+              <input
+                type="range"
+                min={1.3}
+                max={1.9}
+                step={0.05}
+                aria-label="Chat line height"
+                value={appearance.chatLineHeight}
+                onChange={(e) =>
+                  syncChatAppearanceToHost({ chatLineHeight: Number(e.target.value) })
+                }
+                className="w-28 accent-foreground"
+              />
+              <span className="font-mono text-xs text-foreground w-12 text-right orca-tabular">
+                {appearance.chatLineHeight.toFixed(2)}
+              </span>
+            </div>
+          }
+        />
+        <SettingRow
+          title="Match Terminal Interface in Chat"
+          description="Use monospace styling and terminal colors for agent chat sessions."
+          control={
+            <ToggleSwitch
+              checked={appearance.chatMatchTerminal}
+              onChange={(chatMatchTerminal) => syncChatAppearanceToHost({ chatMatchTerminal })}
+              label="Match terminal interface in chat"
+            />
+          }
+        />
+      </SettingCard>
+
+      {/* Desktop Pet Companion */}
+      <SettingCard
+        title="Desktop Pet Companion"
+        description="Interactive macOS & desktop companion that reacts live to remote agents, surfaces waiting approvals, and opens the quick Command Hub."
+        actions={
+          <Button
+            size="xs"
+            variant="ghost"
+            icon={<RotateCcw className="w-3 h-3" />}
+            onClick={() => {
+              nativeBridge.haptic('light');
+              resetPetSettings();
+            }}
+          >
+            Reset Pet
+          </Button>
+        }
+      >
+        <SettingRow
+          title="Show Desktop Pet"
+          description="Enabled by default on macOS / desktop screens. Drag anywhere or click to open the Pet Command Hub."
+          control={
+            <ToggleSwitch
+              checked={petSettings.enabled}
+              onChange={(enabled) => updatePetSettings({ enabled, peekMinimized: false })}
+              label="Enable desktop pet"
+            />
+          }
+        />
+        {petSettings.enabled && (
+          <>
+            <SettingRow
+              title="Companion Character"
+              control={
+                <SegmentedControl<PetCharacterId>
+                  size="sm"
+                  value={petSettings.character}
+                  onChange={(character) => {
+                    nativeBridge.haptic('light');
+                    updatePetSettings({ character });
+                  }}
+                  options={PET_CHARACTERS.map((c) => ({ value: c.id, label: c.label }))}
+                />
+              }
+            />
+            <SettingRow
+              title="Pet Size"
+              control={
+                <div className="flex items-center gap-2.5">
+                  <input
+                    type="range"
+                    min={64}
+                    max={148}
+                    step={4}
+                    aria-label="Pet size"
+                    value={petSettings.size}
+                    onChange={(e) => updatePetSettings({ size: Number(e.target.value) })}
+                    className="w-28 accent-foreground"
+                  />
+                  <span className="font-mono text-xs text-foreground w-10 text-right orca-tabular">
+                    {petSettings.size}px
+                  </span>
+                </div>
+              }
+            />
+            <SettingRow
+              title="Floating Agent Alert Bubbles"
+              description="Float glass speech bubbles next to the pet when an agent needs input or finishes."
+              control={
+                <ToggleSwitch
+                  checked={petSettings.showBubbles}
+                  onChange={(showBubbles) => updatePetSettings({ showBubbles })}
+                  label="Show pet floating alert bubbles"
+                />
+              }
+            />
+            <SettingRow
+              title="Hover Quick Action Pill"
+              description="Show quick actions (Inbox, Refine Prompt, New Chat, Snooze) when hovering the pet."
+              control={
+                <ToggleSwitch
+                  checked={petSettings.showQuickBar}
+                  onChange={(showQuickBar) => updatePetSettings({ showQuickBar })}
+                  label="Show pet hover quick actions"
+                />
+              }
+            />
+            <SettingRow
+              title="Gentle Celebration Chimes"
+              description="Play a soft Web Audio chime when an agent finishes or needs approval."
+              control={
+                <ToggleSwitch
+                  checked={petSettings.soundEffects}
+                  onChange={(soundEffects) => updatePetSettings({ soundEffects })}
+                  label="Enable pet sound chimes"
+                />
+              }
+            />
+          </>
+        )}
       </SettingCard>
 
       <SettingCard title="Typography, Scale & Effects (This Device)">
@@ -165,6 +605,20 @@ export function AppearanceSection({ ctrl }: { ctrl: HostSettingsController }) {
               options={[
                 { value: 'geist', label: 'Geist' },
                 { value: 'system', label: 'System SF Pro' },
+              ]}
+            />
+          }
+        />
+        <SettingRow
+          title="Interface Density"
+          control={
+            <SegmentedControl
+              size="sm"
+              value={appearance.density}
+              onChange={(density) => updateAppearance({ density })}
+              options={[
+                { value: 'comfortable', label: 'Comfortable' },
+                { value: 'compact', label: 'Compact' },
               ]}
             />
           }
@@ -198,7 +652,11 @@ export function AppearanceSection({ ctrl }: { ctrl: HostSettingsController }) {
                 step={1}
                 aria-label="Code editor font size"
                 value={appearance.editorFontSize}
-                onChange={(e) => updateAppearance({ editorFontSize: Number(e.target.value) })}
+                onChange={(e) => {
+                  const editorFontSize = Number(e.target.value);
+                  updateAppearance({ editorFontSize });
+                  void ctrl.updateHostSettings({ editorFontSize }, 'Editor font size');
+                }}
                 className="w-28 accent-foreground"
               />
               <span className="font-mono text-xs text-foreground w-10 text-right orca-tabular">
@@ -213,7 +671,10 @@ export function AppearanceSection({ ctrl }: { ctrl: HostSettingsController }) {
           control={
             <ToggleSwitch
               checked={appearance.reduceEffects}
-              onChange={(reduceEffects) => updateAppearance({ reduceEffects })}
+              onChange={(reduceEffects) => {
+                updateAppearance({ reduceEffects });
+                void ctrl.updateHostSettings({ reduceVisualEffects: reduceEffects }, 'Reduce visual effects');
+              }}
               label="Reduce visual effects"
             />
           }

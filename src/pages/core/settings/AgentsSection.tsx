@@ -29,6 +29,7 @@ import {
 const KNOWN_AGENTS: Array<{ id: string; label: string }> = [
   { id: 'claude', label: 'Claude Code' },
   { id: 'codex', label: 'Codex' },
+  { id: 'antigravity', label: 'Antigravity (agy)' },
   { id: 'gemini', label: 'Gemini CLI' },
   { id: 'opencode', label: 'OpenCode' },
   { id: 'cursor', label: 'Cursor' },

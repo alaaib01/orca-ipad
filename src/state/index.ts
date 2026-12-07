@@ -29,8 +29,16 @@ export {
 export {
   useUiStore,
   applyThemeToDocument,
+  applyAppearanceToDocument,
+  type AccentColorId,
+  type AppearanceSettings,
+  type AppSurfaceStyle,
+  type ChatWidthMode,
+  type DesktopPetSettings,
   type ForkGroupId,
   type InspectorTabId,
+  type PetCharacterId,
+  type SidebarAppearanceMode,
   type ThemePreference,
   type TopLevelViewId,
   type UiStoreState

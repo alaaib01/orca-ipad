@@ -12,6 +12,7 @@ import { nativeBridge } from '@/native/bridge';
 import type { HardwareShortcutEvent } from '@/native/bridge';
 import { loadPushPrefs, syncPushRegistrationWithHost } from '@/native/push';
 import { CommandPalette } from '@/components/CommandPalette';
+import { DesktopPetOverlay } from '@/components/pet/DesktopPetOverlay';
 import { ErrorBoundary } from '@/components/ErrorBoundary';
 import { Button, LoadingState, StatusDot } from '@/components/ui';
 import { ContextSidebar } from './ContextSidebar';
@@ -329,6 +330,9 @@ export function AppShell() {
 
       {/* Floating Spotlight Command Palette (⌘K) */}
       <CommandPalette />
+
+      {/* Interactive Desktop Pet Companion (enabled by default on macOS / desktop) */}
+      <DesktopPetOverlay />
     </div>
   );
 }

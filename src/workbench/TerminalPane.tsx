@@ -22,6 +22,7 @@ import {
   Terminal as TerminalIcon,
   TextSelect,
   Trash2,
+  Wand2,
   X,
   Zap,
 } from 'lucide-react';
@@ -48,6 +49,7 @@ import {
 } from '@/protocol/terminal-stream';
 import { nativeBridge } from '@/native/bridge';
 import { Badge, Button, ErrorBanner, IconButton, Modal, StatusDot, cn } from '@/components/ui';
+import { PromptRefinerPopover } from '@/components/PromptRefinerPopover';
 import { TerminalAccessoryBar } from './TerminalAccessoryBar';
 import {
   AgentTerminalLauncher,
@@ -215,6 +217,7 @@ export function TerminalPane({ paneId, tab }: TerminalPaneProps) {
   const [showHandles, setShowHandles] = useState(false);
   const [overlayLayout, setOverlayLayout] = useState<OverlayLayout | null>(null);
   const [copiedFlash, setCopiedFlash] = useState(false);
+  const [refinerOpen, setRefinerOpen] = useState(false);
 
   const flashCopied = useCallback(() => {
     setCopiedFlash(true);
@@ -1696,6 +1699,36 @@ export function TerminalPane({ paneId, tab }: TerminalPaneProps) {
             <TextSelect className="w-3 h-3" />
             <span>{showHandles || hasSelection ? 'Done' : 'Select'}</span>
           </button>
+
+          {/* Prompt Refiner Popover (Refine & Auto-Copy to Clipboard) */}
+          <div className="relative">
+            <IconButton
+              label="Refine prompt & copy to clipboard"
+              size="xs"
+              active={refinerOpen}
+              onClick={() => {
+                nativeBridge.haptic('light');
+                setAgentMenuOpen(false);
+                setMoreMenuOpen(false);
+                setRefinerOpen((o) => !o);
+              }}
+            >
+              <Wand2 className="w-3.5 h-3.5 text-ai-action" />
+            </IconButton>
+            <PromptRefinerPopover
+              open={refinerOpen}
+              onClose={() => setRefinerOpen(false)}
+              cwd={tab.cwd}
+              defaultTargetAgent={tab.agentId}
+              placement="below"
+              insertLabel="Paste to CLI"
+              onInsert={(refined) => {
+                // Bracketed paste so multiline refined prompts land cleanly in CLI input without auto-submitting
+                sendInput(`\x1b[200~${refined}\x1b[201~`);
+                xtermRef.current?.focus();
+              }}
+            />
+          </div>
 
           {/* Attach Running Host Terminals */}
           <IconButton

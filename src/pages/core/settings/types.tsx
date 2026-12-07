@@ -83,10 +83,10 @@ export const SETTINGS_SECTIONS: SettingsSectionMeta[] = [
   {
     id: 'appearance',
     group: 'device',
-    label: 'Appearance & Layout',
-    shortDesc: 'Theme, sidebar, inspector & worktree card density',
+    label: 'Appearance & Themes',
+    shortDesc: 'App style, accents, Claude/Codex/AGY themes, chat & pet',
     keywords:
-      'appearance theme dark light system obsidian paper sidebar inspector layout compact worktree cards density',
+      'appearance theme dark light system obsidian paper surface match terminal accent color sidebar tint claude codex agy antigravity chat width font zoom pet companion inspector layout compact worktree cards density',
     icon: <Palette className="w-4 h-4" />,
   },
   {

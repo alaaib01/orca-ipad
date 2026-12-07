@@ -68,7 +68,8 @@ export const TERMINAL_FONT_PRESETS: Array<{
   {
     id: 'jetbrains',
     label: 'JetBrains Mono',
-    stack: '"JetBrains Mono", "JetBrainsMono Nerd Font", "OrcaNerdSymbols", "SF Mono", Menlo, monospace',
+    stack:
+      '"JetBrains Mono", "JetBrainsMono Nerd Font", "OrcaNerdSymbols", "SF Mono", Menlo, monospace',
   },
   {
     id: 'fira-code',
@@ -155,7 +156,7 @@ export const TERMINAL_THEME_PRESETS: TerminalThemePreset[] = [
     },
   },
   {
-    id: 'TokyoNight',
+    id: 'Tokyo Night',
     name: 'Tokyo Night',
     mode: 'dark',
     theme: {
@@ -243,15 +244,15 @@ export const TERMINAL_THEME_PRESETS: TerminalThemePreset[] = [
     name: 'One Dark',
     mode: 'dark',
     theme: {
-      background: '#1e2127',
+      background: '#282c34',
       foreground: '#abb2bf',
       cursor: '#528bff',
-      cursorAccent: '#1e2127',
+      cursorAccent: '#282c34',
       selectionBackground: 'rgba(82, 139, 255, 0.3)',
       black: '#282c34',
       red: '#e06c75',
       green: '#98c379',
-      yellow: '#d19a66',
+      yellow: '#e5c07b',
       blue: '#61afef',
       magenta: '#c678dd',
       cyan: '#56b6c2',
@@ -295,7 +296,7 @@ export const TERMINAL_THEME_PRESETS: TerminalThemePreset[] = [
     },
   },
   {
-    id: 'GruvboxDark',
+    id: 'Gruvbox Dark',
     name: 'Gruvbox Dark',
     mode: 'dark',
     theme: {
@@ -322,7 +323,231 @@ export const TERMINAL_THEME_PRESETS: TerminalThemePreset[] = [
       brightWhite: '#fbf1c7',
     },
   },
-  // High-contrast light themes (ANSI white/brightWhite stay dark enough to read on light backgrounds)
+  {
+    id: 'Monokai',
+    name: 'Monokai',
+    mode: 'dark',
+    theme: {
+      background: '#272822',
+      foreground: '#f8f8f2',
+      cursor: '#f8f8f0',
+      cursorAccent: '#272822',
+      selectionBackground: '#49483e',
+      black: '#272822',
+      red: '#f92672',
+      green: '#a6e22e',
+      yellow: '#f4bf75',
+      blue: '#66d9ef',
+      magenta: '#ae81ff',
+      cyan: '#a1efe4',
+      white: '#f8f8f2',
+      brightBlack: '#75715e',
+      brightRed: '#f92672',
+      brightGreen: '#a6e22e',
+      brightYellow: '#f4bf75',
+      brightBlue: '#66d9ef',
+      brightMagenta: '#ae81ff',
+      brightCyan: '#a1efe4',
+      brightWhite: '#f9f8f5',
+    },
+  },
+  {
+    id: 'Solarized Dark',
+    name: 'Solarized Dark',
+    mode: 'dark',
+    theme: {
+      background: '#002b36',
+      foreground: '#93a1a1',
+      cursor: '#93a1a1',
+      cursorAccent: '#002b36',
+      selectionBackground: '#073642',
+      black: '#073642',
+      red: '#dc322f',
+      green: '#859900',
+      yellow: '#b58900',
+      blue: '#268bd2',
+      magenta: '#d33682',
+      cyan: '#2aa198',
+      white: '#eee8d5',
+      brightBlack: '#586e75',
+      brightRed: '#cb4b16',
+      brightGreen: '#859900',
+      brightYellow: '#b58900',
+      brightBlue: '#268bd2',
+      brightMagenta: '#6c71c4',
+      brightCyan: '#2aa198',
+      brightWhite: '#fdf6e3',
+    },
+  },
+  {
+    id: 'Rose Pine',
+    name: 'Rosé Pine',
+    mode: 'dark',
+    theme: {
+      background: '#191724',
+      foreground: '#e0def4',
+      cursor: '#ebbcba',
+      cursorAccent: '#191724',
+      selectionBackground: '#403d52',
+      black: '#26233a',
+      red: '#eb6f92',
+      green: '#31748f',
+      yellow: '#f6c177',
+      blue: '#9ccfd8',
+      magenta: '#c4a7e7',
+      cyan: '#ebbcba',
+      white: '#e0def4',
+      brightBlack: '#6e6a86',
+      brightRed: '#eb6f92',
+      brightGreen: '#31748f',
+      brightYellow: '#f6c177',
+      brightBlue: '#9ccfd8',
+      brightMagenta: '#c4a7e7',
+      brightCyan: '#ebbcba',
+      brightWhite: '#e0def4',
+    },
+  },
+  {
+    id: 'Kanagawa',
+    name: 'Kanagawa',
+    mode: 'dark',
+    theme: {
+      background: '#1f1f28',
+      foreground: '#dcd7ba',
+      cursor: '#c8c093',
+      cursorAccent: '#1f1f28',
+      selectionBackground: '#2d4f67',
+      black: '#090618',
+      red: '#c34043',
+      green: '#76946a',
+      yellow: '#c0a36e',
+      blue: '#7e9cd8',
+      magenta: '#957fb8',
+      cyan: '#6a9589',
+      white: '#c8c093',
+      brightBlack: '#727169',
+      brightRed: '#e82424',
+      brightGreen: '#98bb6c',
+      brightYellow: '#e6c384',
+      brightBlue: '#7fb4ca',
+      brightMagenta: '#938aa9',
+      brightCyan: '#7aa89f',
+      brightWhite: '#dcd7ba',
+    },
+  },
+  {
+    id: 'Ayu Dark',
+    name: 'Ayu Dark',
+    mode: 'dark',
+    theme: {
+      background: '#0a0e14',
+      foreground: '#b3b1ad',
+      cursor: '#e6b450',
+      cursorAccent: '#0a0e14',
+      selectionBackground: '#273747',
+      black: '#01060e',
+      red: '#ea6c73',
+      green: '#91b362',
+      yellow: '#f9af4f',
+      blue: '#53bdfa',
+      magenta: '#fae994',
+      cyan: '#90e1c6',
+      white: '#c7c7c7',
+      brightBlack: '#686868',
+      brightRed: '#f07178',
+      brightGreen: '#c2d94c',
+      brightYellow: '#ffb454',
+      brightBlue: '#59c2ff',
+      brightMagenta: '#ffee99',
+      brightCyan: '#95e6cb',
+      brightWhite: '#ffffff',
+    },
+  },
+  {
+    id: 'Night Owl',
+    name: 'Night Owl',
+    mode: 'dark',
+    theme: {
+      background: '#011627',
+      foreground: '#d6deeb',
+      cursor: '#80a4c2',
+      cursorAccent: '#011627',
+      selectionBackground: '#1d3b53',
+      black: '#011627',
+      red: '#ef5350',
+      green: '#22da6e',
+      yellow: '#addb67',
+      blue: '#82aaff',
+      magenta: '#c792ea',
+      cyan: '#21c7a8',
+      white: '#ffffff',
+      brightBlack: '#575656',
+      brightRed: '#ef5350',
+      brightGreen: '#22da6e',
+      brightYellow: '#ffeb95',
+      brightBlue: '#82aaff',
+      brightMagenta: '#c792ea',
+      brightCyan: '#7fdbca',
+      brightWhite: '#ffffff',
+    },
+  },
+  {
+    id: 'Everforest Dark',
+    name: 'Everforest Dark',
+    mode: 'dark',
+    theme: {
+      background: '#2d353b',
+      foreground: '#d3c6aa',
+      cursor: '#d3c6aa',
+      cursorAccent: '#2d353b',
+      selectionBackground: '#475258',
+      black: '#475258',
+      red: '#e67e80',
+      green: '#a7c080',
+      yellow: '#dbbc7f',
+      blue: '#7fbbb3',
+      magenta: '#d699b6',
+      cyan: '#83c092',
+      white: '#d3c6aa',
+      brightBlack: '#7a8478',
+      brightRed: '#e67e80',
+      brightGreen: '#a7c080',
+      brightYellow: '#dbbc7f',
+      brightBlue: '#7fbbb3',
+      brightMagenta: '#d699b6',
+      brightCyan: '#83c092',
+      brightWhite: '#d3c6aa',
+    },
+  },
+  {
+    id: 'Material Dark',
+    name: 'Material Dark',
+    mode: 'dark',
+    theme: {
+      background: '#263238',
+      foreground: '#eeffff',
+      cursor: '#ffcc00',
+      cursorAccent: '#263238',
+      selectionBackground: '#546e7a',
+      black: '#000000',
+      red: '#f07178',
+      green: '#c3e88d',
+      yellow: '#ffcb6b',
+      blue: '#82aaff',
+      magenta: '#c792ea',
+      cyan: '#89ddff',
+      white: '#eeffff',
+      brightBlack: '#546e7a',
+      brightRed: '#f07178',
+      brightGreen: '#c3e88d',
+      brightYellow: '#ffcb6b',
+      brightBlue: '#82aaff',
+      brightMagenta: '#c792ea',
+      brightCyan: '#89ddff',
+      brightWhite: '#ffffff',
+    },
+  },
+  // High-contrast light themes (ANSI white/brightWhite stay readable on light backgrounds)
   {
     id: 'GitHub Light',
     name: 'GitHub Light',
@@ -377,6 +602,34 @@ export const TERMINAL_THEME_PRESETS: TerminalThemePreset[] = [
       brightMagenta: '#9333ea',
       brightCyan: '#0891b2',
       brightWhite: '#27272a',
+    },
+  },
+  {
+    id: 'One Light',
+    name: 'One Light',
+    mode: 'light',
+    theme: {
+      background: '#fafafa',
+      foreground: '#383a42',
+      cursor: '#526fff',
+      cursorAccent: '#fafafa',
+      selectionBackground: '#e5e5e6',
+      black: '#383a42',
+      red: '#e45649',
+      green: '#50a14f',
+      yellow: '#c18401',
+      blue: '#4078f2',
+      magenta: '#a626a4',
+      cyan: '#0184bc',
+      white: '#5c6070',
+      brightBlack: '#696c77',
+      brightRed: '#e45649',
+      brightGreen: '#50a14f',
+      brightYellow: '#c18401',
+      brightBlue: '#4078f2',
+      brightMagenta: '#a626a4',
+      brightCyan: '#0184bc',
+      brightWhite: '#383a42',
     },
   },
   {
@@ -435,7 +688,123 @@ export const TERMINAL_THEME_PRESETS: TerminalThemePreset[] = [
       brightWhite: '#073642',
     },
   },
+  {
+    id: 'Rose Pine Dawn',
+    name: 'Rosé Pine Dawn',
+    mode: 'light',
+    theme: {
+      background: '#faf4ed',
+      foreground: '#575279',
+      cursor: '#9893a5',
+      cursorAccent: '#faf4ed',
+      selectionBackground: '#dfdad9',
+      black: '#575279',
+      red: '#b4637a',
+      green: '#286983',
+      yellow: '#ea9d34',
+      blue: '#56949f',
+      magenta: '#907aa9',
+      cyan: '#d7827e',
+      white: '#797593',
+      brightBlack: '#9893a5',
+      brightRed: '#b4637a',
+      brightGreen: '#286983',
+      brightYellow: '#ea9d34',
+      brightBlue: '#56949f',
+      brightMagenta: '#907aa9',
+      brightCyan: '#d7827e',
+      brightWhite: '#575279',
+    },
+  },
+  {
+    id: 'Tokyo Night Light',
+    name: 'Tokyo Night Light',
+    mode: 'light',
+    theme: {
+      background: '#e6e7ed',
+      foreground: '#343b58',
+      cursor: '#343b58',
+      cursorAccent: '#e6e7ed',
+      selectionBackground: '#c1c6d6',
+      black: '#343b58',
+      red: '#8c4351',
+      green: '#485e30',
+      yellow: '#8f5e15',
+      blue: '#34548a',
+      magenta: '#5a4a78',
+      cyan: '#0f4b6e',
+      white: '#565a6e',
+      brightBlack: '#6c6e75',
+      brightRed: '#8c4351',
+      brightGreen: '#485e30',
+      brightYellow: '#8f5e15',
+      brightBlue: '#34548a',
+      brightMagenta: '#5a4a78',
+      brightCyan: '#0f4b6e',
+      brightWhite: '#343b58',
+    },
+  },
+  {
+    id: 'Gruvbox Light',
+    name: 'Gruvbox Light',
+    mode: 'light',
+    theme: {
+      background: '#fbf1c7',
+      foreground: '#3c3836',
+      cursor: '#3c3836',
+      cursorAccent: '#fbf1c7',
+      selectionBackground: '#d5c4a1',
+      black: '#3c3836',
+      red: '#cc241d',
+      green: '#98971a',
+      yellow: '#d79921',
+      blue: '#458588',
+      magenta: '#b16286',
+      cyan: '#689d6a',
+      white: '#665c54',
+      brightBlack: '#7c6f64',
+      brightRed: '#9d0006',
+      brightGreen: '#79740e',
+      brightYellow: '#b57614',
+      brightBlue: '#076678',
+      brightMagenta: '#8f3f71',
+      brightCyan: '#427b58',
+      brightWhite: '#3c3836',
+    },
+  },
+  {
+    id: 'Everforest Light',
+    name: 'Everforest Light',
+    mode: 'light',
+    theme: {
+      background: '#fdf6e3',
+      foreground: '#5c6a72',
+      cursor: '#5c6a72',
+      cursorAccent: '#fdf6e3',
+      selectionBackground: '#eae4ca',
+      black: '#5c6a72',
+      red: '#f85552',
+      green: '#8da101',
+      yellow: '#dfa000',
+      blue: '#3a94c5',
+      magenta: '#df69ba',
+      cyan: '#35a77c',
+      white: '#708089',
+      brightBlack: '#829181',
+      brightRed: '#f85552',
+      brightGreen: '#8da101',
+      brightYellow: '#dfa000',
+      brightBlue: '#3a94c5',
+      brightMagenta: '#df69ba',
+      brightCyan: '#35a77c',
+      brightWhite: '#5c6a72',
+    },
+  },
 ];
+
+function normalizeThemeKey(raw: string): string {
+  return raw.toLowerCase().replace(/[^a-z0-9]/g, '');
+}
 
 export function resolveTerminalTheme(
   isDarkMode: boolean,
@@ -445,12 +814,63 @@ export function resolveTerminalTheme(
     isDarkMode || !settings.useSeparateLightTheme
       ? settings.darkTheme
       : settings.lightTheme;
-  const exact = TERMINAL_THEME_PRESETS.find(
-    (p) => p.id.toLowerCase() === targetId.trim().toLowerCase()
-  );
+  const targetKey = normalizeThemeKey(targetId);
+  const exact = TERMINAL_THEME_PRESETS.find((p) => normalizeThemeKey(p.id) === targetKey);
   if (exact) return exact.theme;
   return (
     TERMINAL_THEME_PRESETS.find((p) => p.mode === (isDarkMode ? 'dark' : 'light'))?.theme ??
     TERMINAL_THEME_PRESETS[0].theme
   );
+}
+
+function parseHexRgb(hex: string | undefined): [number, number, number] | null {
+  if (!hex) return null;
+  const clean = hex.trim().replace(/^#/, '');
+  if (!/^[0-9a-fA-F]{6}$/.test(clean)) return null;
+  return [
+    parseInt(clean.slice(0, 2), 16),
+    parseInt(clean.slice(2, 4), 16),
+    parseInt(clean.slice(4, 6), 16),
+  ];
+}
+
+function mixHex(a: string, b: string, ratio: number): string {
+  const ra = parseHexRgb(a);
+  const rb = parseHexRgb(b);
+  if (!ra || !rb) return a;
+  const t = Math.min(1, Math.max(0, ratio));
+  const r = Math.round(ra[0] + (rb[0] - ra[0]) * t);
+  const g = Math.round(ra[1] + (rb[1] - ra[1]) * t);
+  const bl = Math.round(ra[2] + (rb[2] - ra[2]) * t);
+  return `#${r.toString(16).padStart(2, '0')}${g.toString(16).padStart(2, '0')}${bl.toString(16).padStart(2, '0')}`;
+}
+
+export function synthesizeAppPaletteFromTerminal(
+  theme: ITheme,
+  isDark: boolean
+): Record<string, string> {
+  const bg = theme.background ?? (isDark ? '#17191e' : '#ffffff');
+  const fg = theme.foreground ?? (isDark ? '#e6eaf0' : '#1f2328');
+  const accent = theme.blue ?? theme.magenta ?? (isDark ? '#60a5fa' : '#2563eb');
+  const liftTarget = isDark ? '#ffffff' : '#000000';
+  const card = isDark ? mixHex(bg, liftTarget, 0.055) : mixHex(bg, '#ffffff', 0.5);
+  const surface = mixHex(bg, liftTarget, isDark ? 0.1 : 0.055);
+  const sidebar = mixHex(bg, isDark ? '#000000' : liftTarget, isDark ? 0.14 : 0.035);
+  const muted = mixHex(bg, liftTarget, isDark ? 0.12 : 0.075);
+  const mutedFg = mixHex(fg, bg, 0.38);
+
+  return {
+    '--background': bg,
+    '--foreground': fg,
+    '--card': card,
+    '--card-foreground': fg,
+    '--surface': surface,
+    '--sidebar': sidebar,
+    '--worktree-sidebar': mixHex(bg, isDark ? '#000000' : liftTarget, isDark ? 0.18 : 0.045),
+    '--editor-surface': bg,
+    '--muted': muted,
+    '--muted-foreground': mutedFg,
+    '--ring': accent,
+    '--ai-action': theme.magenta ?? accent,
+  };
 }

@@ -18,6 +18,7 @@ import {
   Square,
   Target,
   Terminal,
+  Wand2,
   X,
   Zap
 } from 'lucide-react'
@@ -60,6 +61,7 @@ import {
   StatusDot,
   cn
 } from '@/components/ui'
+import { PromptRefinerPopover } from '@/components/PromptRefinerPopover'
 import {
   AccountUsageModal,
   ApprovalCard,
@@ -188,6 +190,8 @@ export function AgentChatPane({ paneId, tab }: AgentChatPaneProps) {
   )
   const [slashOpen, setSlashOpen] = useState(false)
   const [mentionOpen, setMentionOpen] = useState(false)
+  const [refinerOpen, setRefinerOpen] = useState(false)
+  const chatMatchTerminal = useUiStore((s) => s.appearanceSettings.chatMatchTerminal)
   const [mentionQuery, setMentionQuery] = useState('')
   const [mentionFiles, setMentionFiles] = useState<string[]>([])
 
@@ -1364,7 +1368,7 @@ export function AgentChatPane({ paneId, tab }: AgentChatPaneProps) {
         }}
         className="flex-1 min-h-0 overflow-y-auto orca-scroll px-3 sm:px-5 py-4"
       >
-        <div className="max-w-3xl mx-auto space-y-3.5">
+        <div className={cn('orca-chat-stream mx-auto space-y-3.5', chatMatchTerminal && 'font-mono')}>
           {hasOlder && (
             <div className="flex justify-center">
               <Button
@@ -1715,7 +1719,24 @@ export function AgentChatPane({ paneId, tab }: AgentChatPaneProps) {
           </div>
         )}
 
-        <div className="max-w-3xl mx-auto space-y-1.5">
+        {/* Prompt Refiner Popover */}
+        <div className="orca-chat-stream mx-auto relative">
+          <PromptRefinerPopover
+            open={refinerOpen}
+            onClose={() => setRefinerOpen(false)}
+            cwd={tab.cwd}
+            initialPrompt={input}
+            defaultTargetAgent={agentId}
+            placement="above"
+            insertLabel="Insert in Chat"
+            onInsert={(refined) => {
+              setInput(refined)
+              composerRef.current?.focus()
+            }}
+          />
+        </div>
+
+        <div className="orca-chat-stream mx-auto space-y-1.5">
           {/* Attached Skills & Images Chips */}
           {(attachedSkills.length > 0 || attachedImages.length > 0) && (
             <div className="flex flex-wrap items-center gap-1.5">
@@ -1822,6 +1843,18 @@ export function AgentChatPane({ paneId, tab }: AgentChatPaneProps) {
                   ) : (
                     <ImagePlus className="w-3.5 h-3.5" />
                   )}
+                </IconButton>
+                <IconButton
+                  label="Refine prompt & copy to clipboard"
+                  size="xs"
+                  active={refinerOpen}
+                  onClick={() => {
+                    setSlashOpen(false)
+                    setMentionOpen(false)
+                    setRefinerOpen((o) => !o)
+                  }}
+                >
+                  <Wand2 className="w-3.5 h-3.5 text-ai-action" />
                 </IconButton>
               </div>
 

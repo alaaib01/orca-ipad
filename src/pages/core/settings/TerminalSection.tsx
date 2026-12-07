@@ -37,6 +37,7 @@ import {
   ToggleSwitch,
   type HostSettingsController,
 } from './types';
+import { AgentThemesCard } from './AgentThemesCard';
 
 export function TerminalSection({ ctrl }: { ctrl: HostSettingsController }) {
   const { hostSettings, saving, hostLabel, updateHostSettings } = ctrl;
@@ -530,6 +531,9 @@ export function TerminalSection({ ctrl }: { ctrl: HostSettingsController }) {
           }
         />
       </SettingCard>
+
+      {/* CLI Agent Themes (Claude Code, Codex, Antigravity) */}
+      <AgentThemesCard ctrl={ctrl} />
 
       {/* Terminal Quick Commands */}
       <SettingCard

@@ -2,12 +2,40 @@ import { create } from 'zustand'
 import { DEFAULT_FORK_FEATURE_FLAGS, type ForkFeatureFlags } from '../rpc/types'
 import {
   DEFAULT_TERMINAL_VISUAL_SETTINGS,
+  resolveTerminalTheme,
+  synthesizeAppPaletteFromTerminal,
   type TerminalVisualSettings
 } from '../workbench/terminalThemes'
 
 export type ThemePreference = 'dark' | 'light' | 'system'
+export type AppSurfaceStyle =
+  | 'default'
+  | 'match-terminal'
+  | 'midnight'
+  | 'slate'
+  | 'high-contrast'
+export type AccentColorId =
+  | 'mono'
+  | 'blue'
+  | 'violet'
+  | 'emerald'
+  | 'amber'
+  | 'rose'
+  | 'cyan'
+export type SidebarAppearanceMode = 'default' | 'match-terminal' | 'tinted'
+export type ChatWidthMode = 'comfortable' | 'wide' | 'full'
 
 export interface AppearanceSettings {
+  surfaceStyle: AppSurfaceStyle
+  accentColor: AccentColorId
+  sidebarAppearanceMode: SidebarAppearanceMode
+  sidebarTintColor: string
+  sidebarTintOpacity: number
+  chatWidth: ChatWidthMode
+  chatFontSize: number
+  chatCodeFontSize: number
+  chatLineHeight: number
+  chatMatchTerminal: boolean
   uiScale: number
   uiFont: 'geist' | 'system'
   density: 'comfortable' | 'compact'
@@ -16,11 +44,65 @@ export interface AppearanceSettings {
 }
 
 export const DEFAULT_APPEARANCE_SETTINGS: AppearanceSettings = {
+  surfaceStyle: 'default',
+  accentColor: 'mono',
+  sidebarAppearanceMode: 'default',
+  sidebarTintColor: '#18181b',
+  sidebarTintOpacity: 0.14,
+  chatWidth: 'comfortable',
+  chatFontSize: 13.5,
+  chatCodeFontSize: 12,
+  chatLineHeight: 1.55,
+  chatMatchTerminal: false,
   uiScale: 100,
   uiFont: 'geist',
   density: 'comfortable',
   reduceEffects: false,
   editorFontSize: 13
+}
+
+export type PetCharacterId = 'orca' | 'claudino' | 'codex-bot' | 'gremlin'
+
+export interface DesktopPetSettings {
+  enabled: boolean
+  character: PetCharacterId
+  size: number
+  showBubbles: boolean
+  showQuickBar: boolean
+  soundEffects: boolean
+  autoSleepMinutes: number
+  peekMinimized: boolean
+  xp: number
+  petsCount: number
+  position: { x: number; y: number } | null
+}
+
+function detectDesktopDefaultPetEnabled(): boolean {
+  if (typeof window === 'undefined') return false
+  const win = window as unknown as {
+    __ORCA_NATIVE_PLATFORM__?: string
+    webkit?: { messageHandlers?: Record<string, unknown> }
+  }
+  if (win.__ORCA_NATIVE_PLATFORM__ === 'macos') return true
+  if (typeof navigator !== 'undefined') {
+    const ua = navigator.userAgent || ''
+    if (/Macintosh/i.test(ua) && navigator.maxTouchPoints <= 1) return true
+  }
+  return window.innerWidth >= 1180
+}
+
+export const DEFAULT_DESKTOP_PET_SETTINGS: DesktopPetSettings = {
+  enabled: detectDesktopDefaultPetEnabled(),
+  character: 'orca',
+  size: 92,
+  showBubbles: true,
+  showQuickBar: true,
+  soundEffects: false,
+  autoSleepMinutes: 5,
+  peekMinimized: false,
+  xp: 0,
+  petsCount: 0,
+  position: null
 }
 
 export type TopLevelViewId =
@@ -60,6 +142,7 @@ export interface UiStoreState {
   defaultAgent: string
   terminalSettings: TerminalVisualSettings
   appearanceSettings: AppearanceSettings
+  petSettings: DesktopPetSettings
 
   setTheme: (theme: ThemePreference) => void
   setDefaultAgent: (agentId: string) => void
@@ -67,6 +150,9 @@ export interface UiStoreState {
   resetTerminalSettings: () => void
   updateAppearanceSettings: (patch: Partial<AppearanceSettings>) => void
   resetAppearanceSettings: () => void
+  updatePetSettings: (patch: Partial<DesktopPetSettings>) => void
+  addPetXp: (delta: number, countedAsPet?: boolean) => void
+  resetPetSettings: () => void
   setActiveView: (view: TopLevelViewId) => void
   setSidebarOpen: (open: boolean) => void
   toggleSidebar: () => void
@@ -85,6 +171,22 @@ const FORK_GROUPS_STORAGE_KEY = 'orca.ipad.forkGroups.v1'
 const DEFAULT_AGENT_STORAGE_KEY = 'orca.ipad.defaultAgent.v1'
 const TERMINAL_SETTINGS_STORAGE_KEY = 'orca.ipad.terminalSettings.v1'
 const APPEARANCE_SETTINGS_STORAGE_KEY = 'orca.ipad.appearanceSettings.v1'
+const PET_SETTINGS_STORAGE_KEY = 'orca.ipad.petSettings.v1'
+
+const SYNTH_TOKEN_KEYS = [
+  '--background',
+  '--foreground',
+  '--card',
+  '--card-foreground',
+  '--surface',
+  '--sidebar',
+  '--worktree-sidebar',
+  '--editor-surface',
+  '--muted',
+  '--muted-foreground',
+  '--ring',
+  '--ai-action'
+]
 
 function loadInitialTerminalSettings(): TerminalVisualSettings {
   if (typeof localStorage === 'undefined') return { ...DEFAULT_TERMINAL_VISUAL_SETTINGS }
@@ -110,14 +212,86 @@ function loadInitialAppearanceSettings(): AppearanceSettings {
   }
 }
 
-export function applyAppearanceToDocument(settings: AppearanceSettings): void {
+function loadInitialPetSettings(): DesktopPetSettings {
+  const defaults = {
+    ...DEFAULT_DESKTOP_PET_SETTINGS,
+    enabled: detectDesktopDefaultPetEnabled()
+  }
+  if (typeof localStorage === 'undefined') return defaults
+  try {
+    const raw = localStorage.getItem(PET_SETTINGS_STORAGE_KEY)
+    if (!raw) return defaults
+    const parsed = JSON.parse(raw) as Partial<DesktopPetSettings>
+    return { ...defaults, ...parsed }
+  } catch {
+    return defaults
+  }
+}
+
+function resolveIsDark(theme: ThemePreference): boolean {
+  const prefersDark =
+    typeof window !== 'undefined' &&
+    typeof window.matchMedia === 'function' &&
+    window.matchMedia('(prefers-color-scheme: dark)').matches
+  return theme === 'system' ? prefersDark : theme === 'dark'
+}
+
+export function applyAppearanceToDocument(
+  settings: AppearanceSettings,
+  theme?: ThemePreference,
+  terminalSettings?: TerminalVisualSettings
+): void {
   if (typeof document === 'undefined') return
   const root = document.documentElement
   root.dataset.uiFont = settings.uiFont
   root.dataset.density = settings.density
   root.dataset.reduceEffects = settings.reduceEffects ? 'true' : 'false'
+  root.dataset.surfaceStyle = settings.surfaceStyle
+  root.dataset.accentColor = settings.accentColor
+  root.dataset.sidebarMode = settings.sidebarAppearanceMode
+
   const clampedScale = Math.min(115, Math.max(85, settings.uiScale || 100))
   root.style.fontSize = clampedScale === 100 ? '' : `${clampedScale}%`
+
+  // Chat typography & max-width custom properties
+  const chatMaxWidth =
+    settings.chatWidth === 'full'
+      ? '100%'
+      : settings.chatWidth === 'wide'
+        ? '62rem'
+        : '48rem'
+  root.style.setProperty('--chat-max-width', chatMaxWidth)
+  root.style.setProperty('--chat-font-size', `${settings.chatFontSize}px`)
+  root.style.setProperty('--chat-code-font-size', `${settings.chatCodeFontSize}px`)
+  root.style.setProperty('--chat-line-height', String(settings.chatLineHeight))
+
+  // Sidebar tint CSS vars
+  root.style.setProperty('--sidebar-tint-color', settings.sidebarTintColor || '#18181b')
+  root.style.setProperty(
+    '--sidebar-tint-opacity',
+    String(Math.min(0.35, Math.max(0, settings.sidebarTintOpacity ?? 0.14)))
+  )
+
+  // Match-terminal dynamic synthesis
+  for (const key of SYNTH_TOKEN_KEYS) {
+    root.style.removeProperty(key)
+  }
+
+  const activeTheme = theme ?? (root.dataset.theme === 'light' ? 'light' : 'dark')
+  const isDark = resolveIsDark(activeTheme)
+  const termSettings = terminalSettings ?? loadInitialTerminalSettings()
+  const resolvedTerm = resolveTerminalTheme(isDark, termSettings)
+
+  if (settings.surfaceStyle === 'match-terminal') {
+    const tokens = synthesizeAppPaletteFromTerminal(resolvedTerm, isDark)
+    for (const [k, v] of Object.entries(tokens)) {
+      root.style.setProperty(k, v)
+    }
+  } else if (settings.sidebarAppearanceMode === 'match-terminal' && resolvedTerm.background) {
+    const tokens = synthesizeAppPaletteFromTerminal(resolvedTerm, isDark)
+    root.style.setProperty('--sidebar', tokens['--sidebar'])
+    root.style.setProperty('--worktree-sidebar', tokens['--worktree-sidebar'])
+  }
 }
 
 function loadInitialDefaultAgent(): string {
@@ -179,27 +353,25 @@ function loadInitialTheme(): ThemePreference {
 export function applyThemeToDocument(theme: ThemePreference): void {
   if (typeof document === 'undefined') return
   const root = document.documentElement
-  const prefersDark =
-    typeof window !== 'undefined' &&
-    typeof window.matchMedia === 'function' &&
-    window.matchMedia('(prefers-color-scheme: dark)').matches
-  const resolved = theme === 'system' ? (prefersDark ? 'dark' : 'light') : theme
+  const resolved = resolveIsDark(theme) ? 'dark' : 'light'
   root.classList.toggle('dark', resolved === 'dark')
   root.classList.toggle('light', resolved === 'light')
   root.dataset.theme = resolved
 }
 
 const initialTheme = loadInitialTheme()
-applyThemeToDocument(initialTheme)
+const initialTerminal = loadInitialTerminalSettings()
 const initialAppearance = loadInitialAppearanceSettings()
-applyAppearanceToDocument(initialAppearance)
+applyThemeToDocument(initialTheme)
+applyAppearanceToDocument(initialAppearance, initialTheme, initialTerminal)
 
 if (typeof window !== 'undefined' && typeof window.matchMedia === 'function') {
   const mediaQuery = window.matchMedia('(prefers-color-scheme: dark)')
   mediaQuery.addEventListener?.('change', () => {
-    const currentTheme = useUiStore.getState().theme
-    if (currentTheme === 'system') {
+    const state = useUiStore.getState()
+    if (state.theme === 'system') {
       applyThemeToDocument('system')
+      applyAppearanceToDocument(state.appearanceSettings, 'system', state.terminalSettings)
     }
   })
 }
@@ -214,16 +386,19 @@ export const useUiStore = create<UiStoreState>((set) => ({
   forkGroupsOpen: loadInitialForkGroups(),
   featureFlags: loadInitialFeatureFlags(),
   defaultAgent: loadInitialDefaultAgent(),
-  terminalSettings: loadInitialTerminalSettings(),
+  terminalSettings: initialTerminal,
   appearanceSettings: initialAppearance,
+  petSettings: loadInitialPetSettings(),
 
-  setTheme: (theme) => {
-    if (typeof localStorage !== 'undefined') {
-      localStorage.setItem(THEME_STORAGE_KEY, theme)
-    }
-    applyThemeToDocument(theme)
-    set({ theme })
-  },
+  setTheme: (theme) =>
+    set((s) => {
+      if (typeof localStorage !== 'undefined') {
+        localStorage.setItem(THEME_STORAGE_KEY, theme)
+      }
+      applyThemeToDocument(theme)
+      applyAppearanceToDocument(s.appearanceSettings, theme, s.terminalSettings)
+      return { theme }
+    }),
 
   setDefaultAgent: (agentId) => {
     const clean = agentId.trim() || 'claude'
@@ -247,15 +422,24 @@ export const useUiStore = create<UiStoreState>((set) => ({
           // ignore quota errors
         }
       }
+      if (
+        s.appearanceSettings.surfaceStyle === 'match-terminal' ||
+        s.appearanceSettings.sidebarAppearanceMode === 'match-terminal'
+      ) {
+        applyAppearanceToDocument(s.appearanceSettings, s.theme, next)
+      }
       return { terminalSettings: next }
     }),
 
-  resetTerminalSettings: () => {
-    if (typeof localStorage !== 'undefined') {
-      localStorage.removeItem(TERMINAL_SETTINGS_STORAGE_KEY)
-    }
-    set({ terminalSettings: { ...DEFAULT_TERMINAL_VISUAL_SETTINGS } })
-  },
+  resetTerminalSettings: () =>
+    set((s) => {
+      if (typeof localStorage !== 'undefined') {
+        localStorage.removeItem(TERMINAL_SETTINGS_STORAGE_KEY)
+      }
+      const next = { ...DEFAULT_TERMINAL_VISUAL_SETTINGS }
+      applyAppearanceToDocument(s.appearanceSettings, s.theme, next)
+      return { terminalSettings: next }
+    }),
 
   updateAppearanceSettings: (patch) =>
     set((s) => {
@@ -267,17 +451,60 @@ export const useUiStore = create<UiStoreState>((set) => ({
           // ignore quota errors
         }
       }
-      applyAppearanceToDocument(next)
+      applyAppearanceToDocument(next, s.theme, s.terminalSettings)
       return { appearanceSettings: next }
     }),
 
-  resetAppearanceSettings: () => {
+  resetAppearanceSettings: () =>
+    set((s) => {
+      if (typeof localStorage !== 'undefined') {
+        localStorage.removeItem(APPEARANCE_SETTINGS_STORAGE_KEY)
+      }
+      const next = { ...DEFAULT_APPEARANCE_SETTINGS }
+      applyAppearanceToDocument(next, s.theme, s.terminalSettings)
+      return { appearanceSettings: next }
+    }),
+
+  updatePetSettings: (patch) =>
+    set((s) => {
+      const next = { ...s.petSettings, ...patch }
+      if (typeof localStorage !== 'undefined') {
+        try {
+          localStorage.setItem(PET_SETTINGS_STORAGE_KEY, JSON.stringify(next))
+        } catch {
+          // ignore quota errors
+        }
+      }
+      return { petSettings: next }
+    }),
+
+  addPetXp: (delta, countedAsPet = false) =>
+    set((s) => {
+      const next = {
+        ...s.petSettings,
+        xp: Math.max(0, (s.petSettings.xp || 0) + delta),
+        petsCount: countedAsPet ? (s.petSettings.petsCount || 0) + 1 : s.petSettings.petsCount || 0
+      }
+      if (typeof localStorage !== 'undefined') {
+        try {
+          localStorage.setItem(PET_SETTINGS_STORAGE_KEY, JSON.stringify(next))
+        } catch {
+          // ignore quota errors
+        }
+      }
+      return { petSettings: next }
+    }),
+
+  resetPetSettings: () => {
     if (typeof localStorage !== 'undefined') {
-      localStorage.removeItem(APPEARANCE_SETTINGS_STORAGE_KEY)
+      localStorage.removeItem(PET_SETTINGS_STORAGE_KEY)
     }
-    const next = { ...DEFAULT_APPEARANCE_SETTINGS }
-    applyAppearanceToDocument(next)
-    set({ appearanceSettings: next })
+    set({
+      petSettings: {
+        ...DEFAULT_DESKTOP_PET_SETTINGS,
+        enabled: detectDesktopDefaultPetEnabled()
+      }
+    })
   },
 
   setActiveView: (activeView) => set({ activeView }),

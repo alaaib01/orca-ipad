@@ -432,7 +432,7 @@ export function ContextSidebar({ tier, onNavigate }: ContextSidebarProps) {
     <aside
       aria-label="Workspace Sidebar"
       className={cn(
-        'h-full bg-worktree-sidebar/95 backdrop-blur-xl border-r border-border flex flex-col select-none shrink-0',
+        'orca-context-sidebar h-full bg-worktree-sidebar/95 backdrop-blur-xl border-r border-border flex flex-col select-none shrink-0',
         tier === 'large' ? 'w-[280px]' : 'w-[268px]'
       )}
     >
