@@ -194,15 +194,37 @@ function normalizeWorktree(
   }
 }
 
+function normalizeProjectGroup(raw: Record<string, unknown>): ProjectGroupSummary | null {
+  const id = typeof raw.id === 'string' && raw.id.trim() ? raw.id.trim() : ''
+  if (!id) return null
+  const name =
+    (typeof raw.name === 'string' && raw.name.trim()) ||
+    pathBasename(typeof raw.parentPath === 'string' ? raw.parentPath : '') ||
+    id
+  return {
+    ...raw,
+    id,
+    name,
+    parentPath: typeof raw.parentPath === 'string' ? raw.parentPath : null,
+    parentGroupId: typeof raw.parentGroupId === 'string' ? raw.parentGroupId : null,
+    color: typeof raw.color === 'string' ? raw.color : null,
+    isCollapsed: raw.isCollapsed === true,
+    tabOrder: typeof raw.tabOrder === 'number' ? raw.tabOrder : undefined
+  }
+}
+
 export interface WorkspaceStoreState {
   repos: RepoSummary[]
+  hiddenRepos: RepoSummary[]
   worktrees: WorktreeSummary[]
   projectGroups: ProjectGroupSummary[]
+  projectGroupsError: string | null
   folderWorkspaces: FolderWorkspaceSummary[]
   activeWorktreeId: string | null
   activeWorktreePath: string | null
   activeRepoId: string | null
   expandedProjects: Record<string, boolean>
+  collapsedProjectGroups: Record<string, boolean>
   loading: boolean
   error: string | null
 
@@ -211,23 +233,54 @@ export interface WorkspaceStoreState {
   selectProject: (repoId: string) => void
   toggleProjectExpanded: (repoId: string) => void
   setAllProjectsExpanded: (expanded: boolean) => void
+  toggleProjectGroupCollapsed: (groupId: string) => void
+  createProjectGroup: (params: {
+    name: string
+    color?: string | null
+    parentPath?: string
+    initialRepoId?: string
+  }) => Promise<ProjectGroupSummary | null>
+  updateProjectGroup: (
+    groupId: string,
+    updates: { name?: string; color?: string | null; isCollapsed?: boolean }
+  ) => Promise<void>
+  deleteProjectGroup: (groupId: string, removeRepos?: boolean) => Promise<void>
+  moveProjectToGroup: (repoId: string, groupId: string | null) => Promise<void>
+  setRepoHidden: (repoId: string, hidden: boolean) => Promise<void>
   createWorktree: (
     repoId: string,
     branch?: string,
-    baseBranch?: string
+    baseBranch?: string,
+    parentWorktree?: string
   ) => Promise<WorktreeSummary>
+  setWorktreeMeta: (
+    worktreeId: string,
+    updates: {
+      displayName?: string
+      comment?: string
+      isPinned?: boolean
+      isUnread?: boolean
+      acknowledgeAttention?: boolean
+    }
+  ) => Promise<void>
+  sleepWorktree: (worktreeId: string) => Promise<void>
+  archiveWorktree: (worktreeId: string) => Promise<void>
+  restoreWorktree: (worktreeId: string) => Promise<void>
   removeWorktree: (id: string) => Promise<void>
 }
 
 export const useWorkspaceStore = create<WorkspaceStoreState>((set, get) => ({
   repos: [],
+  hiddenRepos: [],
   worktrees: [],
   projectGroups: [],
+  projectGroupsError: null,
   folderWorkspaces: [],
   activeWorktreeId: null,
   activeWorktreePath: null,
   activeRepoId: null,
   expandedProjects: loadExpandedProjects(),
+  collapsedProjectGroups: {},
   loading: false,
   error: null,
 
@@ -254,10 +307,25 @@ export const useWorkspaceStore = create<WorkspaceStoreState>((set, get) => ({
         worktreesRes.status === 'fulfilled'
           ? normalizeArray<Record<string, unknown>>(worktreesRes.value, ['worktrees'])
           : []
-      const projectGroups =
+      const rawGroups =
         groupsRes.status === 'fulfilled'
-          ? normalizeArray<ProjectGroupSummary>(groupsRes.value, ['groups', 'projectGroups'])
+          ? normalizeArray<Record<string, unknown>>(groupsRes.value, ['groups', 'projectGroups'])
           : []
+      const projectGroups = rawGroups
+        .map(normalizeProjectGroup)
+        .filter((g): g is ProjectGroupSummary => g !== null)
+        .sort((a, b) => {
+          const oa = typeof a.tabOrder === 'number' ? a.tabOrder : Number.MAX_SAFE_INTEGER
+          const ob = typeof b.tabOrder === 'number' ? b.tabOrder : Number.MAX_SAFE_INTEGER
+          if (oa !== ob) return oa - ob
+          return a.name.localeCompare(b.name)
+        })
+      const projectGroupsError =
+        groupsRes.status === 'rejected'
+          ? groupsRes.reason instanceof Error
+            ? groupsRes.reason.message
+            : String(groupsRes.reason)
+          : null
       const folderWorkspaces =
         foldersRes.status === 'fulfilled'
           ? normalizeArray<FolderWorkspaceSummary>(foldersRes.value, ['folderWorkspaces', 'folders'])
@@ -273,9 +341,9 @@ export const useWorkspaceStore = create<WorkspaceStoreState>((set, get) => ({
         if (key) psById.set(key, row)
       }
 
-      const repos = rawRepos
-        .map(normalizeRepo)
-        .filter((r) => !r.hidden)
+      const normalizedAllRepos = rawRepos.map(normalizeRepo)
+      const repos = normalizedAllRepos.filter((r) => !r.hidden)
+      const hiddenRepos = normalizedAllRepos.filter((r) => r.hidden)
 
       const worktrees = rawWorktrees.map((wt) => normalizeWorktree(wt, psById))
 
@@ -315,8 +383,10 @@ export const useWorkspaceStore = create<WorkspaceStoreState>((set, get) => ({
 
       set({
         repos,
+        hiddenRepos,
         worktrees,
         projectGroups,
+        projectGroupsError,
         folderWorkspaces,
         activeWorktreeId: fallback?.id ?? null,
         activeWorktreePath: fallback?.path ?? null,
@@ -381,17 +451,99 @@ export const useWorkspaceStore = create<WorkspaceStoreState>((set, get) => ({
 
   setAllProjectsExpanded: (expanded: boolean) => {
     const next: Record<string, boolean> = {}
+    const nextGroups: Record<string, boolean> = {}
     if (expanded) {
       for (const r of get().repos) {
         next[r.id] = true
       }
+      for (const g of get().projectGroups) {
+        nextGroups[g.id] = false
+      }
+    } else {
+      for (const g of get().projectGroups) {
+        nextGroups[g.id] = true
+      }
     }
     saveExpandedProjects(next)
-    set({ expandedProjects: next })
+    set({ expandedProjects: next, collapsedProjectGroups: nextGroups })
   },
 
-  createWorktree: async (repoId: string, branch?: string, baseBranch?: string) => {
-    const created = await workspacesApi.createWorktree({ repoId, branch, baseBranch })
+  toggleProjectGroupCollapsed: (groupId: string) => {
+    const prev = get().collapsedProjectGroups
+    const group = get().projectGroups.find((g) => g.id === groupId)
+    const currentlyCollapsed =
+      prev[groupId] !== undefined ? prev[groupId] : Boolean(group?.isCollapsed)
+    const nextCollapsed = !currentlyCollapsed
+    set({
+      collapsedProjectGroups: { ...prev, [groupId]: nextCollapsed },
+      projectGroups: get().projectGroups.map((g) =>
+        g.id === groupId ? { ...g, isCollapsed: nextCollapsed } : g
+      )
+    })
+    void workspacesApi.updateProjectGroup(groupId, { isCollapsed: nextCollapsed }).catch(() => {})
+  },
+
+  createProjectGroup: async (params) => {
+    const res = (await workspacesApi.createProjectGroup({
+      name: params.name,
+      parentPath: params.parentPath,
+      createdFrom: 'manual'
+    })) as { group?: Record<string, unknown> } | Record<string, unknown>
+    const rawGroup =
+      res && typeof res === 'object' && 'group' in res && res.group
+        ? (res.group as Record<string, unknown>)
+        : (res as Record<string, unknown>)
+    const created = rawGroup ? normalizeProjectGroup(rawGroup) : null
+    if (created && params.color) {
+      await workspacesApi.updateProjectGroup(created.id, { color: params.color }).catch(() => {})
+    }
+    if (created && params.initialRepoId) {
+      await workspacesApi.moveProjectToGroup(params.initialRepoId, created.id).catch(() => {})
+    }
+    await get().refresh()
+    return created
+  },
+
+  updateProjectGroup: async (groupId, updates) => {
+    await workspacesApi.updateProjectGroup(groupId, updates)
+    await get().refresh()
+  },
+
+  deleteProjectGroup: async (groupId, removeRepos = false) => {
+    if (removeRepos) {
+      const contained = [...get().repos, ...get().hiddenRepos].filter(
+        (r) => r.projectGroupId === groupId
+      )
+      for (const repo of contained) {
+        await workspacesApi.removeRepo(repo.id).catch(() => {})
+      }
+    }
+    await workspacesApi.deleteProjectGroup(groupId)
+    await get().refresh()
+  },
+
+  moveProjectToGroup: async (repoId, groupId) => {
+    await workspacesApi.moveProjectToGroup(repoId, groupId)
+    await get().refresh()
+  },
+
+  setRepoHidden: async (repoId, hidden) => {
+    await workspacesApi.setRepoHidden(repoId, hidden)
+    await get().refresh()
+  },
+
+  createWorktree: async (
+    repoId: string,
+    branch?: string,
+    baseBranch?: string,
+    parentWorktree?: string
+  ) => {
+    const created = await workspacesApi.createWorktree({
+      repoId,
+      branch,
+      baseBranch,
+      parentWorktree
+    })
     await get().refresh()
     if (created?.id) {
       get().selectWorktree(created.id)
@@ -399,8 +551,57 @@ export const useWorkspaceStore = create<WorkspaceStoreState>((set, get) => ({
     return created
   },
 
+  setWorktreeMeta: async (worktreeId, updates) => {
+    const selector = resolveWorktreeSelector({ worktreeId }) ?? worktreeId
+    // Optimistic update for crisp UI response
+    set({
+      worktrees: get().worktrees.map((w) =>
+        w.id === worktreeId
+          ? {
+              ...w,
+              ...(updates.displayName !== undefined
+                ? { displayName: updates.displayName, name: updates.displayName || w.branch || w.name }
+                : {}),
+              ...(updates.isPinned !== undefined ? { isPinned: updates.isPinned } : {}),
+              ...(updates.isUnread !== undefined
+                ? {
+                    isUnread: updates.isUnread,
+                    agentStatus: updates.isUnread
+                      ? w.agentStatus ?? 'unread'
+                      : w.agentStatus === 'unread'
+                        ? undefined
+                        : w.agentStatus
+                  }
+                : {})
+            }
+          : w
+      )
+    })
+    await workspacesApi.setWorktree(selector, updates)
+    await get().refresh()
+  },
+
+  sleepWorktree: async (worktreeId) => {
+    const selector = resolveWorktreeSelector({ worktreeId }) ?? worktreeId
+    await workspacesApi.sleepWorktree(selector)
+    await get().refresh()
+  },
+
+  archiveWorktree: async (worktreeId) => {
+    const selector = resolveWorktreeSelector({ worktreeId }) ?? worktreeId
+    await workspacesApi.archiveWorktree(selector)
+    await get().refresh()
+  },
+
+  restoreWorktree: async (worktreeId) => {
+    const selector = resolveWorktreeSelector({ worktreeId }) ?? worktreeId
+    await workspacesApi.restoreWorktree(selector)
+    await get().refresh()
+  },
+
   removeWorktree: async (id: string) => {
-    await workspacesApi.removeWorktree(id)
+    const selector = resolveWorktreeSelector({ worktreeId: id }) ?? id
+    await workspacesApi.removeWorktree(selector)
     const remaining = get().worktrees.filter((w) => w.id !== id)
     const wasActive = get().activeWorktreeId === id
     const nextActive = wasActive ? (remaining[0] ?? null) : null

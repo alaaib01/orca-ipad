@@ -6,6 +6,7 @@ import {
   FolderGit2,
   FolderPlus,
   GitBranch,
+  Pencil,
   Plus,
   RefreshCw,
   Search,
@@ -27,13 +28,30 @@ import {
 import { SectionHeader, SettingCard, type HostSettingsController } from './types';
 import { ProjectDetailEditor } from './ProjectDetailEditor';
 
+const GROUP_COLOR_SWATCHES = [
+  '#3b82f6',
+  '#8b5cf6',
+  '#10b981',
+  '#f59e0b',
+  '#f43f5e',
+  '#06b6d4',
+  '#ec4899',
+];
+
 export function ProjectsSection({ ctrl }: { ctrl: HostSettingsController }) {
-  const repos = useWorkspaceStore((s) => s.repos);
+  const visibleRepos = useWorkspaceStore((s) => s.repos);
+  const hiddenRepos = useWorkspaceStore((s) => s.hiddenRepos);
   const worktrees = useWorkspaceStore((s) => s.worktrees);
   const projectGroups = useWorkspaceStore((s) => s.projectGroups);
+  const projectGroupsError = useWorkspaceStore((s) => s.projectGroupsError);
   const activeRepoId = useWorkspaceStore((s) => s.activeRepoId);
   const refreshWorkspaces = useWorkspaceStore((s) => s.refresh);
   const loadingWorkspaces = useWorkspaceStore((s) => s.loading);
+  const createProjectGroupStore = useWorkspaceStore((s) => s.createProjectGroup);
+  const updateProjectGroupStore = useWorkspaceStore((s) => s.updateProjectGroup);
+  const deleteProjectGroupStore = useWorkspaceStore((s) => s.deleteProjectGroup);
+
+  const repos = useMemo(() => [...visibleRepos, ...hiddenRepos], [visibleRepos, hiddenRepos]);
 
   const [selectedRepoId, setSelectedRepoId] = useState<string | null>(null);
   const [query, setQuery] = useState('');
@@ -52,9 +70,11 @@ export function ProjectsSection({ ctrl }: { ctrl: HostSettingsController }) {
   const [cloneFolder, setCloneFolder] = useState('');
   const [addBusy, setAddBusy] = useState(false);
 
-  // Create group modal
+  // Create / Rename group modal
   const [groupOpen, setGroupOpen] = useState(false);
+  const [editingGroupId, setEditingGroupId] = useState<string | null>(null);
   const [groupName, setGroupName] = useState('');
+  const [groupColor, setGroupColor] = useState<string | null>('#3b82f6');
   const [groupBusy, setGroupBusy] = useState(false);
 
   const worktreeCountByRepo = useMemo(() => {
@@ -125,12 +145,21 @@ export function ProjectsSection({ ctrl }: { ctrl: HostSettingsController }) {
     setGroupBusy(true);
     setActionError(null);
     try {
-      await workspacesApi.createProjectGroup({ name: groupName.trim() });
+      if (editingGroupId) {
+        await updateProjectGroupStore(editingGroupId, {
+          name: groupName.trim(),
+          color: groupColor,
+        });
+        await notifyUpdated(`Updated group "${groupName.trim()}"`);
+      } else {
+        await createProjectGroupStore({ name: groupName.trim(), color: groupColor });
+        await notifyUpdated(`Created group "${groupName.trim()}"`);
+      }
       setGroupName('');
+      setEditingGroupId(null);
       setGroupOpen(false);
-      await notifyUpdated(`Created group "${groupName.trim()}"`);
     } catch (err) {
-      setActionError(err instanceof Error ? err.message : 'Failed to create group');
+      setActionError(err instanceof Error ? err.message : 'Failed to save group');
     } finally {
       setGroupBusy(false);
     }
@@ -139,7 +168,7 @@ export function ProjectsSection({ ctrl }: { ctrl: HostSettingsController }) {
   const handleDeleteGroup = async (id: string, name: string) => {
     setActionError(null);
     try {
-      await workspacesApi.deleteProjectGroup(id);
+      await deleteProjectGroupStore(id);
       await notifyUpdated(`Deleted group "${name}"`);
     } catch (err) {
       setActionError(err instanceof Error ? err.message : 'Failed to delete group');
@@ -190,7 +219,12 @@ export function ProjectsSection({ ctrl }: { ctrl: HostSettingsController }) {
               size="xs"
               variant="secondary"
               icon={<FolderPlus className="w-3.5 h-3.5" />}
-              onClick={() => setGroupOpen(true)}
+              onClick={() => {
+                setEditingGroupId(null);
+                setGroupName('');
+                setGroupColor('#3b82f6');
+                setGroupOpen(true);
+              }}
             >
               New Group
             </Button>
@@ -222,32 +256,91 @@ export function ProjectsSection({ ctrl }: { ctrl: HostSettingsController }) {
         </div>
       )}
 
-      {/* Project Groups */}
-      {projectGroups.length > 0 && (
-        <SettingCard
-          title={`Project Groups (${projectGroups.length})`}
-          description="Assign projects to groups inside any project's General settings."
-        >
-          <div className="flex flex-wrap items-center gap-2 p-3.5">
-            {projectGroups.map((g) => (
-              <div
-                key={g.id}
-                className="inline-flex items-center gap-2 px-2.5 py-1 rounded-[9px] bg-surface border border-border text-xs"
-              >
-                <span className="font-medium text-foreground">{g.name}</span>
-                <button
-                  type="button"
-                  aria-label={`Delete group ${g.name}`}
-                  onClick={() => void handleDeleteGroup(g.id, g.name)}
-                  className="text-muted-foreground hover:text-destructive cursor-pointer transition-colors"
-                >
-                  <Trash2 className="w-3 h-3" />
-                </button>
-              </div>
-            ))}
+      {/* Project Groups (always visible so users can list, create, rename, recolor & delete groups) */}
+      <SettingCard
+        title={`Project Groups (${projectGroups.length})`}
+        description="Organize projects into collapsible groups in the left sidebar. Assign projects from the sidebar ⋯ menu or inside Project Settings."
+        actions={
+          <Button
+            size="xs"
+            variant="secondary"
+            icon={<FolderPlus className="w-3.5 h-3.5" />}
+            onClick={() => {
+              setEditingGroupId(null);
+              setGroupName('');
+              setGroupColor('#3b82f6');
+              setGroupOpen(true);
+            }}
+          >
+            New Group
+          </Button>
+        }
+      >
+        {projectGroupsError && (
+          <div className="p-3">
+            <ErrorBanner message={`Failed to load groups: ${projectGroupsError}`} onRetry={() => void refreshWorkspaces()} />
           </div>
-        </SettingCard>
-      )}
+        )}
+        {projectGroups.length === 0 ? (
+          <div className="px-4 py-4 flex items-center justify-between gap-3 text-xs text-muted-foreground">
+            <span>No project groups yet. Create a group to organize related repositories together.</span>
+            <Button
+              size="xs"
+              variant="primary"
+              onClick={() => {
+                setEditingGroupId(null);
+                setGroupName('');
+                setGroupColor('#3b82f6');
+                setGroupOpen(true);
+              }}
+            >
+              Create First Group
+            </Button>
+          </div>
+        ) : (
+          <div className="flex flex-wrap items-center gap-2 p-3.5">
+            {projectGroups.map((g) => {
+              const memberCount = repos.filter((r) => r.projectGroupId === g.id).length;
+              return (
+                <div
+                  key={g.id}
+                  className="inline-flex items-center gap-2 px-2.5 py-1.5 rounded-[10px] bg-surface border border-border text-xs"
+                >
+                  <span
+                    className="w-2.5 h-2.5 rounded-full shrink-0"
+                    style={{ backgroundColor: g.color || '#71717a' }}
+                  />
+                  <span className="font-medium text-foreground">{g.name}</span>
+                  <span className="text-[10px] font-mono text-muted-foreground orca-tabular">
+                    {memberCount}
+                  </span>
+                  <button
+                    type="button"
+                    aria-label={`Edit group ${g.name}`}
+                    onClick={() => {
+                      setEditingGroupId(g.id);
+                      setGroupName(g.name);
+                      setGroupColor(g.color ?? null);
+                      setGroupOpen(true);
+                    }}
+                    className="text-muted-foreground hover:text-foreground cursor-pointer transition-colors"
+                  >
+                    <Pencil className="w-3 h-3" />
+                  </button>
+                  <button
+                    type="button"
+                    aria-label={`Delete group ${g.name}`}
+                    onClick={() => void handleDeleteGroup(g.id, g.name)}
+                    className="text-muted-foreground hover:text-destructive cursor-pointer transition-colors"
+                  >
+                    <Trash2 className="w-3 h-3" />
+                  </button>
+                </div>
+              );
+            })}
+          </div>
+        )}
+      </SettingCard>
 
       {/* Projects List */}
       <SettingCard
@@ -488,38 +581,83 @@ export function ProjectsSection({ ctrl }: { ctrl: HostSettingsController }) {
         </form>
       </Modal>
 
-      {/* Create Group Modal */}
+      {/* Create / Edit Group Modal */}
       <Modal
         open={groupOpen}
-        onClose={() => setGroupOpen(false)}
-        title="New Project Group"
+        onClose={() => {
+          setGroupOpen(false);
+          setEditingGroupId(null);
+        }}
+        title={editingGroupId ? 'Edit Project Group' : 'New Project Group'}
         maxWidthClass="max-w-sm"
         footer={
           <>
-            <Button size="sm" variant="ghost" onClick={() => setGroupOpen(false)}>
+            <Button
+              size="sm"
+              variant="ghost"
+              onClick={() => {
+                setGroupOpen(false);
+                setEditingGroupId(null);
+              }}
+            >
               Cancel
             </Button>
             <Button
               size="sm"
               variant="primary"
               loading={groupBusy}
+              disabled={!groupName.trim()}
               onClick={(e) => void handleCreateGroup(e)}
             >
-              Create Group
+              {editingGroupId ? 'Save Changes' : 'Create Group'}
             </Button>
           </>
         }
       >
-        <form onSubmit={(e) => void handleCreateGroup(e)} className="space-y-2">
-          <label className="text-xs font-medium text-foreground">Group Name</label>
-          <input
-            type="text"
-            value={groupName}
-            onChange={(e) => setGroupName(e.target.value)}
-            placeholder="Core Platform"
-            className="w-full h-9 px-3 rounded-[9px] bg-surface border border-border text-xs text-foreground focus:outline-none focus:ring-2 focus:ring-ring/40"
-            autoFocus
-          />
+        <form onSubmit={(e) => void handleCreateGroup(e)} className="space-y-3.5">
+          <div className="space-y-1.5">
+            <label className="text-xs font-medium text-foreground">Group Name</label>
+            <input
+              type="text"
+              value={groupName}
+              onChange={(e) => setGroupName(e.target.value)}
+              placeholder="Core Platform"
+              className="w-full h-9 px-3 rounded-[9px] bg-surface border border-border text-xs text-foreground focus:outline-none focus:ring-2 focus:ring-ring/40"
+              autoFocus
+            />
+          </div>
+          <div className="space-y-1.5">
+            <label className="text-xs font-medium text-foreground">Group Color</label>
+            <div className="flex items-center gap-2 flex-wrap">
+              <button
+                type="button"
+                onClick={() => setGroupColor(null)}
+                className={cn(
+                  'h-6 px-2 rounded-md border text-[10.5px] cursor-pointer',
+                  groupColor === null
+                    ? 'bg-card border-foreground/50 text-foreground'
+                    : 'bg-surface border-border text-muted-foreground'
+                )}
+              >
+                None
+              </button>
+              {GROUP_COLOR_SWATCHES.map((hex) => (
+                <button
+                  key={hex}
+                  type="button"
+                  aria-label={`Color ${hex}`}
+                  onClick={() => setGroupColor(hex)}
+                  className={cn(
+                    'w-6 h-6 rounded-full border cursor-pointer transition-transform',
+                    groupColor === hex
+                      ? 'scale-110 ring-2 ring-foreground/60 ring-offset-2 ring-offset-card border-white/40'
+                      : 'border-white/20 hover:scale-105'
+                  )}
+                  style={{ backgroundColor: hex }}
+                />
+              ))}
+            </div>
+          </div>
         </form>
       </Modal>
     </div>

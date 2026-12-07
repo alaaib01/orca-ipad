@@ -4,7 +4,10 @@ import {
   forkApi,
   monitorApi,
   settingsApi,
+  terminalApi,
   type AgentJournalRenderItem,
+  type AgentSessionStatusSummary,
+  type TerminalSessionInfo,
 } from '@/rpc';
 import type { RpcSubscriptionHandle } from '@/protocol/rpc-client';
 import {
@@ -106,6 +109,11 @@ export function usePetHostController(): PetHostControllerResult {
   const [hearts, setHearts] = useState(0);
   const [notifications, setNotifications] = useState<PetNotificationItem[]>([]);
 
+  // Live host-wide structured agent sessions (via agentSession.subscribeStatus)
+  const [liveAgentSessions, setLiveAgentSessions] = useState<AgentSessionStatusSummary[]>([]);
+  // Live host-wide running terminals with attention metadata (via terminal.list)
+  const [liveTerminals, setLiveTerminals] = useState<TerminalSessionInfo[]>([]);
+
   // Mini Pet Chat state
   const [chatSessionId, setChatSessionId] = useState<string | null>(null);
   const [chatWorktreeId, setChatWorktreeId] = useState<string | null>(activeWorktreeId);
@@ -136,6 +144,66 @@ export function usePetHostController(): PetHostControllerResult {
     totalSec: 25 * 60,
   });
 
+  // Subscribe to ALL live remote agent sessions across ALL worktrees
+  useEffect(() => {
+    if (connectionStatus !== 'connected') {
+      setLiveAgentSessions([]);
+      return;
+    }
+    const map = new Map<string, AgentSessionStatusSummary>();
+    const flush = () => setLiveAgentSessions(Array.from(map.values()));
+
+    const sub = agentApi.subscribeStatus({
+      onData: (ev) => {
+        if (!ev || typeof ev !== 'object') return;
+        if (ev.type === 'snapshot' && Array.isArray(ev.sessions)) {
+          map.clear();
+          for (const s of ev.sessions) {
+            if (s?.sessionId) map.set(s.sessionId, s);
+          }
+          flush();
+        } else if (ev.type === 'status' && ev.session?.sessionId) {
+          map.set(ev.session.sessionId, ev.session);
+          flush();
+        } else if (ev.type === 'removed' && Array.isArray(ev.sessionIds)) {
+          for (const id of ev.sessionIds) map.delete(id);
+          flush();
+        }
+      },
+      onError: () => {},
+    });
+
+    return () => {
+      sub.unsubscribe();
+    };
+  }, [connectionStatus]);
+
+  // Poll remote CLI agent terminals lightly (every 6s while connected) so CLI TUI sessions
+  // waiting for permission / actively running also show up in the Pet & accept direct answers
+  useEffect(() => {
+    if (connectionStatus !== 'connected' || !petSettings.enabled) {
+      setLiveTerminals([]);
+      return;
+    }
+    let cancelled = false;
+    const poll = async () => {
+      try {
+        const list = await terminalApi.list({ includeAttention: true, includePreview: false });
+        if (!cancelled && Array.isArray(list)) {
+          setLiveTerminals(list);
+        }
+      } catch {
+        // ignore transient poll failures
+      }
+    };
+    void poll();
+    const id = window.setInterval(() => void poll(), 6000);
+    return () => {
+      cancelled = true;
+      window.clearInterval(id);
+    };
+  }, [connectionStatus, petSettings.enabled]);
+
   // Keep default chat worktree aligned if unset
   useEffect(() => {
     if (!chatWorktreeId && activeWorktreeId) {
@@ -146,6 +214,11 @@ export function usePetHostController(): PetHostControllerResult {
   const repoNameById = useMemo(
     () => new Map(repos.map((r) => [r.id, r.displayName || r.name || r.id])),
     [repos]
+  );
+
+  const worktreeById = useMemo(
+    () => new Map(worktrees.map((w) => [w.id, w])),
+    [worktrees]
   );
 
   const worktreeOptions = useMemo<PetWorktreeOption[]>(
@@ -169,61 +242,216 @@ export function usePetHostController(): PetHostControllerResult {
     );
   }, [worktreeOptions, chatWorktreeId, activeWorktreeId]);
 
-  // Build unified live attention items
+  // Build unified live attention & active-session list:
+  // 1. Live structured remote sessions (agentSession.subscribeStatus)
+  // 2. Live remote CLI agent terminals (terminal.list)
+  // 3. Open workbench tabs (panes)
+  // 4. Worktree rollup fallback (worktrees)
   const attentionItems = useMemo<PetAttentionItem[]>(() => {
     const list: PetAttentionItem[] = [];
-    const seenWorktrees = new Set<string>();
+    const seenSessionIds = new Set<string>();
+    const seenTerminalIds = new Set<string>();
+    const coveredWorktreeIds = new Set<string>();
 
-    for (const wt of worktrees) {
-      if (wt.agentStatus === 'question') {
-        seenWorktrees.add(wt.id);
-        list.push({
-          id: `wt-wait-${wt.id}`,
-          kind: 'waiting',
-          title: wt.branch || wt.name || 'Worktree',
-          subtitle: 'Agent waiting for your approval or reply',
-          worktreeId: wt.id,
-        });
-      } else if (wt.agentStatus === 'working') {
-        seenWorktrees.add(wt.id);
-        list.push({
-          id: `wt-work-${wt.id}`,
-          kind: 'working',
-          title: wt.branch || wt.name || 'Worktree',
-          subtitle: 'Remote agent is working',
-          worktreeId: wt.id,
-        });
-      } else if (wt.agentStatus === 'unread' || wt.isUnread) {
-        seenWorktrees.add(wt.id);
-        list.push({
-          id: `wt-done-${wt.id}`,
-          kind: 'done',
-          title: wt.branch || wt.name || 'Worktree',
-          subtitle: 'Agent finished a run',
-          worktreeId: wt.id,
-        });
+    // Helper: find matching open pane/tab for a session or terminal
+    const findPaneTab = (opts: { sessionId?: string; terminalId?: string; worktreeId?: string }) => {
+      for (const [paneId, tabs] of Object.entries(panes)) {
+        for (const t of tabs) {
+          if (opts.sessionId && t.sessionId === opts.sessionId) return { paneId, tab: t };
+          if (opts.terminalId && t.terminalId === opts.terminalId) return { paneId, tab: t };
+        }
       }
+      return null;
+    };
+
+    // 1. Structured remote agent sessions
+    for (const s of liveAgentSessions) {
+      const st = (s.status || '').toLowerCase();
+      const hasApproval = Boolean(s.awaitsApproval);
+      const hasQuestion = Boolean(s.awaitsBlockingQuestion) || s.awaitsAnswer === true;
+      const isWaiting =
+        hasApproval ||
+        hasQuestion ||
+        st === 'question' ||
+        st === 'waiting' ||
+        st === 'permission' ||
+        st === 'blocked';
+      const isWorking = !isWaiting && (st === 'working' || st === 'running' || st === 'active');
+      const wt = s.workspaceId ? worktreeById.get(s.workspaceId) : undefined;
+      const isDone = !isWaiting && !isWorking && Boolean(wt?.isUnread || wt?.agentStatus === 'unread');
+
+      if (!isWaiting && !isWorking && !isDone) continue;
+
+      seenSessionIds.add(s.sessionId);
+      if (s.workspaceId) coveredWorktreeIds.add(s.workspaceId);
+
+      const paneMatch = findPaneTab({ sessionId: s.sessionId });
+      const branchLabel = wt ? wt.branch || wt.name || '' : '';
+      const title =
+        s.conversationName ||
+        (branchLabel ? `${s.agent || 'agent'} · ${branchLabel}` : `${s.agent || 'agent'} session`);
+
+      const waitingPrompt = s.awaitsApproval
+        ? `${s.awaitsApproval.tool}${s.awaitsApproval.input ? `: ${s.awaitsApproval.input}` : ''}`
+        : s.awaitsBlockingQuestion?.text || (hasQuestion ? 'Agent is asking a question' : undefined);
+
+      const subtitle = isWaiting
+        ? waitingPrompt || 'Waiting for your approval or reply'
+        : isWorking
+          ? s.latestPrompt?.trim() || `${s.agent || 'Agent'} is working…`
+          : 'Finished a run · ready to review';
+
+      list.push({
+        id: `session:${s.sessionId}`,
+        kind: isWaiting ? 'waiting' : isWorking ? 'working' : 'done',
+        title,
+        subtitle,
+        agentId: s.agent || 'claude',
+        worktreeId: s.workspaceId || wt?.id,
+        cwd: wt?.path,
+        sessionId: s.sessionId,
+        paneId: paneMatch?.paneId,
+        tabId: paneMatch?.tab.id,
+        canAnswerInPet: true,
+        waitingPrompt,
+        waitingKind: hasApproval ? 'approval' : hasQuestion ? 'question' : undefined,
+      });
     }
 
+    // 2. Live remote CLI agent terminals (PTYs)
+    for (const term of liveTerminals) {
+      const termRec = term as unknown as Record<string, unknown>;
+      const termId = String(term.handle || term.id || '');
+      if (!termId) continue;
+      const attention = termRec.attention as Record<string, unknown> | undefined;
+      const agentStatusObj = termRec.agentStatus as Record<string, unknown> | undefined;
+      const rawStatus = String(
+        agentStatusObj?.status ?? attention?.status ?? attention?.kind ?? term.status ?? ''
+      ).toLowerCase();
+
+      const needsInput =
+        rawStatus === 'permission' ||
+        rawStatus === 'question' ||
+        rawStatus === 'waiting' ||
+        rawStatus === 'blocked' ||
+        attention?.needsInput === true;
+      const isWorking =
+        !needsInput &&
+        (rawStatus === 'working' ||
+          rawStatus === 'running' ||
+          agentStatusObj?.isRunningAgent === true);
+
+      if (!needsInput && !isWorking) continue;
+
+      seenTerminalIds.add(termId);
+      const wtId =
+        typeof termRec.worktreeId === 'string'
+          ? termRec.worktreeId
+          : typeof termRec.workspaceId === 'string'
+            ? termRec.workspaceId
+            : undefined;
+      if (wtId) coveredWorktreeIds.add(wtId);
+
+      const wt = wtId ? worktreeById.get(wtId) : undefined;
+      const paneMatch = findPaneTab({ terminalId: termId });
+      const agentName = String(
+        agentStatusObj?.agent ?? termRec.agent ?? term.title ?? 'CLI Agent'
+      );
+      const waitingPrompt =
+        typeof attention?.message === 'string'
+          ? attention.message
+          : typeof attention?.summary === 'string'
+            ? attention.summary
+            : needsInput
+              ? 'Terminal agent waiting for input (y/n or reply)'
+              : undefined;
+
+      list.push({
+        id: `term:${termId}`,
+        kind: needsInput ? 'waiting' : 'working',
+        title: term.title || `${agentName}${wt ? ` · ${wt.branch || wt.name}` : ''}`,
+        subtitle: waitingPrompt || `${agentName} running in remote terminal`,
+        agentId: typeof agentStatusObj?.agent === 'string' ? agentStatusObj.agent : undefined,
+        worktreeId: wtId,
+        cwd: term.cwd || wt?.path,
+        terminalId: termId,
+        paneId: paneMatch?.paneId,
+        tabId: paneMatch?.tab.id,
+        canAnswerInPet: true,
+        waitingPrompt,
+        waitingKind: needsInput ? 'terminal' : undefined,
+      });
+    }
+
+    // 3. Open workbench tabs (in case host status hasn't arrived yet)
     for (const [paneId, tabs] of Object.entries(panes)) {
       for (const t of tabs) {
+        if (t.sessionId && seenSessionIds.has(t.sessionId)) continue;
+        if (t.terminalId && seenTerminalIds.has(t.terminalId)) continue;
         if (t.kind !== 'agent-session' && !t.agentId) continue;
-        if (t.worktreeId && seenWorktrees.has(t.worktreeId)) continue;
         const st = (t.agentState || '').toLowerCase();
         const isWaiting =
           st === 'question' || st === 'waiting' || st === 'permission' || st === 'blocked';
         const isWorking = st === 'working' || st === 'running';
-        if (isWaiting || isWorking || t.unread) {
-          list.push({
-            id: `tab-${t.id}`,
-            kind: isWaiting ? 'waiting' : isWorking ? 'working' : 'done',
-            title: t.title || t.agentId || 'Agent',
-            subtitle: t.cwd ? t.cwd.split('/').slice(-2).join('/') : 'Workbench pane',
-            worktreeId: t.worktreeId,
-            paneId,
-            tabId: t.id,
-          });
-        }
+        if (!isWaiting && !isWorking && !t.unread) continue;
+        if (t.worktreeId) coveredWorktreeIds.add(t.worktreeId);
+        list.push({
+          id: t.sessionId ? `session:${t.sessionId}` : t.terminalId ? `term:${t.terminalId}` : `tab:${t.id}`,
+          kind: isWaiting ? 'waiting' : isWorking ? 'working' : 'done',
+          title: t.title || t.agentId || 'Agent',
+          subtitle: isWaiting
+            ? 'Waiting for input'
+            : isWorking
+              ? t.cwd
+                ? `Working in ${t.cwd.split('/').slice(-2).join('/')}`
+                : 'Working…'
+              : 'Finished run',
+          agentId: t.agentId,
+          worktreeId: t.worktreeId,
+          cwd: t.cwd,
+          sessionId: t.sessionId,
+          terminalId: t.terminalId,
+          paneId,
+          tabId: t.id,
+          canAnswerInPet: Boolean(t.sessionId || t.terminalId),
+          waitingKind: t.terminalId ? 'terminal' : 'question',
+        });
+      }
+    }
+
+    // 4. Worktree status fallback for anything not yet covered
+    for (const wt of worktrees) {
+      if (coveredWorktreeIds.has(wt.id)) continue;
+      if (wt.agentStatus === 'question') {
+        list.push({
+          id: `wt:${wt.id}`,
+          kind: 'waiting',
+          title: wt.branch || wt.name || 'Worktree',
+          subtitle: 'Agent waiting for your approval or reply',
+          worktreeId: wt.id,
+          cwd: wt.path,
+          canAnswerInPet: false,
+        });
+      } else if (wt.agentStatus === 'working') {
+        list.push({
+          id: `wt:${wt.id}`,
+          kind: 'working',
+          title: wt.branch || wt.name || 'Worktree',
+          subtitle: 'Remote agent is working',
+          worktreeId: wt.id,
+          cwd: wt.path,
+          canAnswerInPet: false,
+        });
+      } else if (wt.agentStatus === 'unread' || wt.isUnread) {
+        list.push({
+          id: `wt:${wt.id}`,
+          kind: 'done',
+          title: wt.branch || wt.name || 'Worktree',
+          subtitle: 'Agent finished a run',
+          worktreeId: wt.id,
+          cwd: wt.path,
+          canAnswerInPet: false,
+        });
       }
     }
 
@@ -231,7 +459,7 @@ export function usePetHostController(): PetHostControllerResult {
       const rank = { waiting: 0, working: 1, done: 2 };
       return rank[a.kind] - rank[b.kind];
     });
-  }, [worktrees, panes]);
+  }, [liveAgentSessions, liveTerminals, panes, worktrees, worktreeById]);
 
   // Project live Pet Chat journal items
   const chatSnapshot = useMemo<PetChatSnapshot>(() => {
@@ -267,7 +495,6 @@ export function usePetHostController(): PetHostControllerResult {
       }
     }
 
-    // Reconcile optimistic user messages
     const existingUsers = new Set(
       messages.filter((m) => m.role === 'user').map((m) => m.text.trim())
     );
@@ -353,7 +580,11 @@ export function usePetHostController(): PetHostControllerResult {
           const items = Array.isArray(ev.items) ? ev.items : [];
           for (const it of items) {
             if (it && typeof it === 'object') {
-              const id = String((it as Record<string, unknown>).itemId ?? (it as Record<string, unknown>).id ?? Math.random());
+              const id = String(
+                (it as Record<string, unknown>).itemId ??
+                  (it as Record<string, unknown>).id ??
+                  Math.random()
+              );
               journalMapRef.current.set(id, it as Record<string, unknown>);
             }
           }
@@ -367,7 +598,11 @@ export function usePetHostController(): PetHostControllerResult {
               : [];
           for (const it of items) {
             if (it && typeof it === 'object') {
-              const id = String((it as Record<string, unknown>).itemId ?? (it as Record<string, unknown>).id ?? Math.random());
+              const id = String(
+                (it as Record<string, unknown>).itemId ??
+                  (it as Record<string, unknown>).id ??
+                  Math.random()
+              );
               journalMapRef.current.set(id, it as Record<string, unknown>);
             }
           }
@@ -393,16 +628,35 @@ export function usePetHostController(): PetHostControllerResult {
     };
   }, [chatSessionId, connectionStatus]);
 
+  // Deterministic OS notification tracking so resolved "waiting" notifications are AUTOMATICALLY cleared!
+  const activeWaitingNotifIdsRef = useRef<Map<string, string>>(new Map());
+
+  const clearWaitingNotificationForKey = useCallback((attentionItemId: string) => {
+    const notifId = activeWaitingNotifIdsRef.current.get(attentionItemId);
+    if (notifId) {
+      activeWaitingNotifIdsRef.current.delete(attentionItemId);
+      nativeBridge.clearLocalNotifications([notifId]);
+      setNotifications((prev) => prev.filter((n) => n.id !== notifId));
+    }
+  }, []);
+
   const pushNotificationRecord = useCallback(
-    (item: Omit<PetNotificationItem, 'id' | 'createdAt' | 'read'>, sendOS: boolean) => {
-      const id = `pet-notif-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+    (
+      item: Omit<PetNotificationItem, 'id' | 'createdAt' | 'read'> & { deterministicId?: string },
+      sendOS: boolean
+    ) => {
+      const id =
+        item.deterministicId || `pet-notif-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
       const entry: PetNotificationItem = {
-        ...item,
         id,
+        kind: item.kind,
+        title: item.title,
+        body: item.body,
+        worktreeId: item.worktreeId,
         createdAt: Date.now(),
         read: false,
       };
-      setNotifications((prev) => [entry, ...prev].slice(0, 30));
+      setNotifications((prev) => [entry, ...prev.filter((n) => n.id !== id)].slice(0, 30));
       if (sendOS && petSettings.nativeNotifications) {
         void nativeBridge.sendLocalNotification({
           id,
@@ -412,11 +666,12 @@ export function usePetHostController(): PetHostControllerResult {
           sound: true,
         });
       }
+      return id;
     },
     [petSettings.nativeNotifications]
   );
 
-  // React to live agent status transitions -> OS notifications + celebrate + XP + chime
+  // React to live agent status transitions -> emit OS alerts & AUTO-CLEAR waiting alerts once resolved!
   const prevWorkingRef = useRef(false);
   const prevWaitingIdsRef = useRef<Set<string>>(new Set());
   const prevDoneIdsRef = useRef<Set<string>>(new Set());
@@ -429,14 +684,32 @@ export function usePetHostController(): PetHostControllerResult {
     const currentWaitingIds = new Set(waiting.map((i) => i.id));
     const currentDoneIds = new Set(done.map((i) => i.id));
 
+    // 1. AUTO-CLEAR any previously waiting notification whose input has now been answered/resolved!
+    const clearedOsIds: string[] = [];
+    for (const [itemId, notifId] of Array.from(activeWaitingNotifIdsRef.current.entries())) {
+      if (!currentWaitingIds.has(itemId)) {
+        activeWaitingNotifIdsRef.current.delete(itemId);
+        clearedOsIds.push(notifId);
+      }
+    }
+    if (clearedOsIds.length > 0) {
+      nativeBridge.clearLocalNotifications(clearedOsIds);
+      const clearedSet = new Set(clearedOsIds);
+      setNotifications((prev) => prev.filter((n) => !clearedSet.has(n.id)));
+    }
+
+    // 2. Emit new waiting alerts with deterministic IDs
     for (const item of waiting) {
       if (!prevWaitingIdsRef.current.has(item.id)) {
         if (petSettings.soundEffects) playPetChime('waiting');
+        const deterministicId = `orca-wait-${item.id}`;
+        activeWaitingNotifIdsRef.current.set(item.id, deterministicId);
         pushNotificationRecord(
           {
+            deterministicId,
             kind: 'waiting',
-            title: `Agent needs input · ${item.title}`,
-            body: item.subtitle,
+            title: `Input needed · ${item.title}`,
+            body: item.waitingPrompt || item.subtitle,
             worktreeId: item.worktreeId,
           },
           true
@@ -444,6 +717,7 @@ export function usePetHostController(): PetHostControllerResult {
       }
     }
 
+    // 3. Emit finished alerts when working transitions to done
     for (const item of done) {
       if (!prevDoneIdsRef.current.has(item.id) && prevWorkingRef.current) {
         setCelebrating(true);
@@ -602,6 +876,7 @@ export function usePetHostController(): PetHostControllerResult {
             expectedRuntimeFence: chatFenceRef.current,
           });
           if (typeof res.fence === 'number') chatFenceRef.current = res.fence;
+          clearWaitingNotificationForKey(`session:${chatSessionId}`);
         }
         addPetXp(3, false);
       } catch (err) {
@@ -619,6 +894,7 @@ export function usePetHostController(): PetHostControllerResult {
       chatSessionId,
       activeWorktreePath,
       addPetXp,
+      clearWaitingNotificationForKey,
     ]
   );
 
@@ -655,6 +931,24 @@ export function usePetHostController(): PetHostControllerResult {
     [chatWorktreeId, chatAgentId, handleResetChat]
   );
 
+  // Attach any existing live remote session directly into the Pet Chat (without opening main app!)
+  const handleAttachSessionInPet = useCallback((item: PetAttentionItem) => {
+    if (item.sessionId) {
+      journalMapRef.current.clear();
+      chatFenceRef.current = 1;
+      setOptimisticMsgs([]);
+      setChatError(null);
+      setChatServerWorking(item.kind === 'working');
+      if (item.worktreeId) setChatWorktreeId(item.worktreeId);
+      if (item.agentId) setChatAgentId(item.agentId);
+      setChatSessionId(item.sessionId);
+      setJournalTick((t) => t + 1);
+    } else if (item.worktreeId) {
+      setChatWorktreeId(item.worktreeId);
+      if (item.agentId) setChatAgentId(item.agentId);
+    }
+  }, []);
+
   const handleRespondApproval = useCallback(
     async (itemId: string, revision: number, optionId: string) => {
       if (!chatSessionId) return;
@@ -667,11 +961,13 @@ export function usePetHostController(): PetHostControllerResult {
           expectedRuntimeFence: chatFenceRef.current,
         });
         if (typeof res.fence === 'number') chatFenceRef.current = res.fence;
+        clearWaitingNotificationForKey(`session:${chatSessionId}`);
+        nativeBridge.haptic('success');
       } catch (err) {
         setChatError(err instanceof Error ? err.message : 'Approval failed');
       }
     },
-    [chatSessionId]
+    [chatSessionId, clearWaitingNotificationForKey]
   );
 
   const handleRespondQuestion = useCallback(
@@ -694,11 +990,93 @@ export function usePetHostController(): PetHostControllerResult {
           expectedRuntimeFence: chatFenceRef.current,
         });
         if (typeof res.fence === 'number') chatFenceRef.current = res.fence;
+        clearWaitingNotificationForKey(`session:${chatSessionId}`);
+        nativeBridge.haptic('success');
       } catch (err) {
         setChatError(err instanceof Error ? err.message : 'Reply failed');
       }
     },
-    [chatSessionId]
+    [chatSessionId, clearWaitingNotificationForKey]
+  );
+
+  // Answer ANY waiting session directly from a Floating Bubble or Inbox card (structured chat OR CLI terminal!)
+  const handleAnswerAttentionItem = useCallback(
+    async (item: PetAttentionItem, answer: string) => {
+      const clean = answer.trim();
+      if (!clean) return;
+
+      // Case A: Remote CLI terminal PTY waiting for input
+      if (item.terminalId) {
+        try {
+          await terminalApi.send(item.terminalId, `${clean}\r`);
+          clearWaitingNotificationForKey(item.id);
+          nativeBridge.haptic('success');
+        } catch (err) {
+          setChatError(err instanceof Error ? err.message : 'Failed to send reply to terminal');
+        }
+        return;
+      }
+
+      // Case B: Structured remote agent session
+      if (item.sessionId) {
+        try {
+          const hist = await agentApi.history(item.sessionId, 'tail', undefined, 30);
+          const rawItems = Array.isArray(hist?.page?.items) ? hist.page.items : [];
+          const proj = projectJournalItems(rawItems);
+          const pendingApp = proj.pendingApprovals[0];
+          const pendingQ = proj.pendingQuestions[0];
+
+          if (pendingApp && (clean === '__approve__' || clean === '__deny__')) {
+            const wantDeny = clean === '__deny__';
+            const opt =
+              pendingApp.options.find((o) =>
+                wantDeny
+                  ? o.intent === 'reject_once' ||
+                    o.intent === 'reject_always' ||
+                    /deny|reject|decline|no/i.test(o.label)
+                  : o.intent === 'allow_once' ||
+                    o.intent === 'allow_always' ||
+                    /approve|allow|yes|accept/i.test(o.label)
+              ) ??
+              (wantDeny
+                ? pendingApp.options[pendingApp.options.length - 1]
+                : pendingApp.options[0]);
+            await agentApi.respondToApproval({
+              sessionId: item.sessionId,
+              itemId: pendingApp.itemId,
+              expectedRevision: pendingApp.revision,
+              optionId: opt?.id || (wantDeny ? 'deny' : 'approve'),
+              expectedRuntimeFence: hist?.fence ?? 1,
+            });
+          } else if (pendingQ) {
+            const qDef = pendingQ.questions[0];
+            const matchedOpt = (qDef?.options ?? pendingQ.options).find(
+              (o) => o.label.toLowerCase() === clean.toLowerCase() || o.id === clean
+            );
+            await agentApi.respondToQuestion({
+              sessionId: item.sessionId,
+              itemId: pendingQ.itemId,
+              expectedRevision: pendingQ.revision,
+              ...(matchedOpt
+                ? { optionId: matchedOpt.id }
+                : { answers: [{ questionId: qDef?.id || 'q1', optionIds: [], other: clean }] }),
+            });
+          } else {
+            await agentApi.send({
+              sessionId: item.sessionId,
+              text: clean === '__approve__' ? 'yes' : clean === '__deny__' ? 'no' : clean,
+              delivery: 'queue-if-active',
+            });
+          }
+
+          clearWaitingNotificationForKey(item.id);
+          nativeBridge.haptic('success');
+        } catch (err) {
+          setChatError(err instanceof Error ? err.message : 'Failed to answer agent');
+        }
+      }
+    },
+    [clearWaitingNotificationForKey]
   );
 
   const handlePopOutChatToMain = useCallback(() => {
@@ -769,15 +1147,36 @@ export function usePetHostController(): PetHostControllerResult {
     [selectedChatWorktree?.cwd, activeWorktreePath]
   );
 
+  // Open any live session (working, waiting, or done) directly inside Orca's main workbench
   const handleJumpToItem = useCallback(
     (item: PetAttentionItem) => {
       nativeBridge.haptic('light');
       if (item.worktreeId) selectWorktree(item.worktreeId);
-      if (item.paneId && item.tabId) setActiveTab(item.paneId, item.tabId);
+      if (item.paneId && item.tabId) {
+        setActiveTab(item.paneId, item.tabId);
+      } else if (item.sessionId) {
+        openTab({
+          kind: 'agent-session',
+          title: item.title,
+          agentId: item.agentId || 'claude',
+          sessionId: item.sessionId,
+          worktreeId: item.worktreeId,
+          cwd: item.cwd,
+        });
+      } else if (item.terminalId) {
+        openTab({
+          kind: 'terminal',
+          title: item.title,
+          terminalId: item.terminalId,
+          agentId: item.agentId,
+          worktreeId: item.worktreeId,
+          cwd: item.cwd,
+        });
+      }
       setActiveView('workbench');
       nativeBridge.floatingPetOpenMain();
     },
-    [selectWorktree, setActiveTab, setActiveView]
+    [selectWorktree, setActiveTab, openTab, setActiveView]
   );
 
   const handleLaunchView = useCallback(
@@ -840,6 +1239,15 @@ export function usePetHostController(): PetHostControllerResult {
     setNotifications((prev) => prev.map((n) => ({ ...n, read: true })));
   }, []);
 
+  const handleClearAllNotifications = useCallback(() => {
+    setNotifications((prev) => {
+      const ids = prev.map((n) => n.id);
+      if (ids.length > 0) nativeBridge.clearLocalNotifications(ids);
+      return [];
+    });
+    activeWaitingNotifIdsRef.current.clear();
+  }, []);
+
   const handlePetCompanion = useCallback(() => {
     setHearts((h) => h + 1);
     setCelebrating(true);
@@ -876,11 +1284,14 @@ export function usePetHostController(): PetHostControllerResult {
       onPopOutChatToMain: handlePopOutChatToMain,
       onRefinePrompt: handleRefinePrompt,
       onJumpToItem: handleJumpToItem,
+      onAttachSessionInPet: handleAttachSessionInPet,
+      onAnswerAttentionItem: handleAnswerAttentionItem,
       onLaunchView: handleLaunchView,
       onLaunchNewTerminal: handleLaunchNewTerminal,
       onLaunchNewMainChat: handleLaunchNewMainChat,
       onSendTestNotification: handleSendTestNotification,
       onMarkNotificationsRead: handleMarkNotificationsRead,
+      onClearAllNotifications: handleClearAllNotifications,
       onRefreshVitals: () => void refreshVitals(),
       onUpdatePetSettings: (patch: Partial<DesktopPetSettings>) => updatePetSettings(patch),
       onPetCompanion: handlePetCompanion,
@@ -898,11 +1309,14 @@ export function usePetHostController(): PetHostControllerResult {
       handlePopOutChatToMain,
       handleRefinePrompt,
       handleJumpToItem,
+      handleAttachSessionInPet,
+      handleAnswerAttentionItem,
       handleLaunchView,
       handleLaunchNewTerminal,
       handleLaunchNewMainChat,
       handleSendTestNotification,
       handleMarkNotificationsRead,
+      handleClearAllNotifications,
       refreshVitals,
       updatePetSettings,
       handlePetCompanion,
@@ -1010,6 +1424,17 @@ export function usePetHostController(): PetHostControllerResult {
               );
               reply({ ok: true });
               break;
+            case 'attachSession':
+              h.onAttachSessionInPet(action.item as PetAttentionItem);
+              reply({ ok: true });
+              break;
+            case 'answerAttention':
+              await h.onAnswerAttentionItem(
+                action.item as PetAttentionItem,
+                String(action.answer ?? '')
+              );
+              reply({ ok: true });
+              break;
             case 'respondApproval':
               await h.onRespondApproval(
                 String(action.itemId ?? ''),
@@ -1066,6 +1491,10 @@ export function usePetHostController(): PetHostControllerResult {
             }
             case 'markNotificationsRead':
               h.onMarkNotificationsRead();
+              reply({ ok: true });
+              break;
+            case 'clearAllNotifications':
+              h.onClearAllNotifications();
               reply({ ok: true });
               break;
             case 'refreshVitals':

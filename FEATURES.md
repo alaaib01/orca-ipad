@@ -63,7 +63,10 @@ Complete inventory of features discovered in `/Volumes/dev/orca-new` (upstream c
 
 ## 4. Workspaces, Repositories, Git & Right Inspector
 
-- [x] Projects & Git Worktrees sidebar (repo grouping, worktree switching, status & agent activity dots, Create Worktree modal, remove worktree)
+- [x] **Projects, Groups & Git Worktrees Left Sidebar** (`ContextSidebar` + `SidebarModals`):
+  - **First-class Project Groups** (`projectGroup.list`/`create`/`update`/`delete`/`moveProject`/`scanNested`/`importNested`): lists ALL groups (including empty groups), collapsible with color badges, project counts & rolled-up agent dots, `+ New Project Group` right in the sidebar `+` Add menu & Settings, inline group `⋯` menu (Rename/Recolor, Move Project Into Group, Scan Nested Repos, Delete Group)
+  - **Sidebar Toolbar & Extras**: `+` Add Menu (New Group, New Worktree, Add Existing Project, Clone Git URL), Live Active-Agents filter chip (`needs input · running`), **Pinned Worktrees** section, Filter chips (`All`/`Active`/`Pinned`/`Unread`), Sort modes (`Activity`/`Recent`/`Name`), Compact/Detailed row toggle, Collapse/Expand All, Scroll-to-Active (`Crosshair`), and collapsible **Hidden Projects** section with 1-click **Show**
+  - **Full Project & Worktree `⋯` / Right-Click Menus**: New Worktree, New Child Worktree, New Agent Chat / Terminal directly in any project or worktree, Pin/Unpin, Rename & Workspace Notes (`worktree.set`), Mark Read/Unread, Sleep Workspace (`worktree.sleep`), Copy Branch/Path, Move to/Remove from Group, Project Settings, Hide/Remove Project, Archive/Restore (`worktree.archive`/`restore`), and confirmed Delete Worktree
 - [x] Folder workspaces & execution host metadata display
 - [x] Right Inspector — **Files** (remote directory tree browser, tap to open in Editor)
 - [x] Right Inspector — **Search** (remote ripgrep workspace search)
@@ -134,7 +137,8 @@ Organized in the 3 collapsible sidebar groups (**Workflows**, **Agent tools**, *
 - [x] **Desktop Pet Companion & Native macOS Floating Desktop Window** (`FloatingPetPanelController` NSPanel + `FloatingPetSurface` + `DesktopPetOverlay` + `PetCommandHub` + `usePetHostController`):
   - **Native macOS Floating Desktop Panel**: Borderless, transparent, always-on-top `NSPanel` floating across ALL macOS monitors, Spaces, and full-screen apps — drag anywhere across your desktop and hide the main Orca window while keeping your live E2EE v2 connection active
   - **Built-in Live Agent Chat inside the Pet**: Chat directly with Claude, Codex, Antigravity, or Gemini on any remote worktree right inside the pet **without opening the main app**, with live streaming, tool pills, inline Approval/Question cards, inline Prompt Refiner, and 1-click Pop Out to Main App
-  - **Native OS Notifications (`UNUserNotificationCenter`)**: Automatic macOS/iPadOS banners when agents need input, finish runs, or Focus Timer ends (click banner to jump straight to worktree) + Alert History & Test Notification button
+  - **Live Working Sessions & Direct In-Pet Answering**: Tracks ALL active structured agent sessions (`agentSession.subscribeStatus`) & remote CLI terminals (`terminal.list`) — floats **Working Now** & **Needs Input** cards right above the pet with 1-click **Approve / Decline**, **Yes (y) / No (n)**, inline custom text replies, **Watch / Answer in Pet Chat**, and **Open Session**
+  - **Native OS Notifications with Auto-Clear (`UNUserNotificationCenter`)**: Automatic macOS/iPadOS banners when agents need input, finish runs, or Focus Timer ends (click banner to jump straight to worktree); **automatically removes stale "Needs input" OS banners and alerts** the instant required input is answered/resolved, plus Alert History, Clear All & Test Notification button
   - **5-Tab Command Hub & Companion Delight**: `Chat`, `Inbox & Alerts`, `Run` (live Host CPU/RAM vitals, Host Quick Commands, Plans/Orchestra/Monitor/Usage, Show/Hide Main App), `Refine` (auto-copy Prompt Refiner + Use in Pet Chat), and `Pet` (4 expressive multi-state animated SVG companions, built-in 25m/5m Pomodoro Focus Timer, XP/Level, high-five hearts, corner Peek minimize pill, optional chimes)
 - [ ] Detached OS pop-out windows (`popout.html?fork=pet|plan|record`)
 - [ ] Right-sidebar plugin panel full-area expand (`fork.pluginPanelExpand.enabled`)

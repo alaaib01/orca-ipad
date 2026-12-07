@@ -80,6 +80,19 @@ export function DesktopPetOverlay() {
     hovered,
   ]);
 
+  useEffect(() => {
+    const activeIds = new Set(attentionItems.map((i) => i.id));
+    setDismissedIds((prev) => {
+      let changed = false;
+      const next = new Set<string>();
+      for (const id of prev) {
+        if (activeIds.has(id)) next.add(id);
+        else changed = true;
+      }
+      return changed ? next : prev;
+    });
+  }, [attentionItems]);
+
   // When native macOS Floating Desktop Pet NSPanel is active, only render there (no duplicate pet!)
   if (!petSettings.enabled || usingNativeFloatingWindow) {
     return null;
@@ -116,9 +129,7 @@ export function DesktopPetOverlay() {
 
   const visibleBubbles =
     petSettings.showBubbles && !hubOpen && !petSettings.peekMinimized
-      ? attentionItems
-          .filter((i) => (i.kind === 'waiting' || i.kind === 'done') && !dismissedIds.has(i.id))
-          .slice(0, 2)
+      ? attentionItems.filter((i) => !dismissedIds.has(i.id)).slice(0, 2)
       : [];
 
   if (petSettings.peekMinimized) {
@@ -231,52 +242,144 @@ export function DesktopPetOverlay() {
       onMouseLeave={() => setHovered(false)}
       className="fixed z-40 select-none"
     >
-      {/* Floating Speech Bubbles */}
+      {/* Floating Speech Bubbles (Waiting + Current Working Session + Finished) */}
       {visibleBubbles.length > 0 && (
         <div
           className={cn(
-            'absolute bottom-full mb-2 w-60 space-y-1.5 pointer-events-auto',
+            'absolute bottom-full mb-2 w-[272px] space-y-1.5 pointer-events-auto',
             alignHorizontal === 'right' ? 'right-0' : 'left-0'
           )}
         >
           {visibleBubbles.map((item) => (
             <div
               key={item.id}
-              className="rounded-[12px] orca-popover px-3 py-2 flex items-start justify-between gap-2 animate-orca-in"
+              className={cn(
+                'rounded-[12px] orca-popover px-3 py-2 space-y-1.5 animate-orca-in',
+                item.kind === 'waiting' && 'border border-warning/40'
+              )}
             >
-              <button
-                type="button"
-                onClick={() => handlers.onJumpToItem(item)}
-                className="flex-1 min-w-0 text-left cursor-pointer"
-              >
-                <div className="flex items-center gap-1.5">
-                  <StatusDot
-                    kind={item.kind === 'waiting' ? 'question' : 'connected'}
-                    pulse={item.kind === 'waiting'}
-                    size="xs"
-                  />
-                  <span className="text-[11px] font-semibold text-foreground truncate">
-                    {item.kind === 'waiting' ? 'Needs input' : 'Finished'} · {item.title}
-                  </span>
-                </div>
-                <div className="text-[10px] text-muted-foreground truncate mt-0.5">
-                  Tap to jump to workspace
-                </div>
-              </button>
-              <button
-                type="button"
-                aria-label="Dismiss bubble"
-                onClick={() =>
-                  setDismissedIds((prev) => {
-                    const next = new Set(prev);
-                    next.add(item.id);
-                    return next;
-                  })
-                }
-                className="p-0.5 rounded text-muted-foreground hover:text-foreground cursor-pointer"
-              >
-                <X className="w-3 h-3" />
-              </button>
+              <div className="flex items-start justify-between gap-2">
+                <button
+                  type="button"
+                  onClick={() => handlers.onJumpToItem(item)}
+                  className="flex-1 min-w-0 text-left cursor-pointer"
+                >
+                  <div className="flex items-center gap-1.5">
+                    <StatusDot
+                      kind={
+                        item.kind === 'waiting'
+                          ? 'question'
+                          : item.kind === 'working'
+                            ? 'working'
+                            : 'connected'
+                      }
+                      pulse={item.kind !== 'done'}
+                      size="xs"
+                    />
+                    <span className="text-[11px] font-semibold text-foreground truncate">
+                      {item.kind === 'waiting'
+                        ? 'Needs input'
+                        : item.kind === 'working'
+                          ? 'Working'
+                          : 'Finished'}{' '}
+                      · {item.title}
+                    </span>
+                  </div>
+                  <div className="text-[10px] text-muted-foreground truncate mt-0.5">
+                    {item.waitingPrompt || item.subtitle}
+                  </div>
+                </button>
+                <button
+                  type="button"
+                  aria-label="Dismiss bubble"
+                  onClick={() =>
+                    setDismissedIds((prev) => {
+                      const next = new Set(prev);
+                      next.add(item.id);
+                      return next;
+                    })
+                  }
+                  className="p-0.5 rounded text-muted-foreground hover:text-foreground cursor-pointer shrink-0"
+                >
+                  <X className="w-3 h-3" />
+                </button>
+              </div>
+
+              <div className="flex items-center gap-1 flex-wrap">
+                {item.kind === 'waiting' && item.waitingKind === 'approval' && item.canAnswerInPet && (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => void handlers.onAnswerAttentionItem(item, '__approve__')}
+                      className="h-5 px-2 rounded-md bg-primary text-primary-foreground text-[10px] font-medium cursor-pointer"
+                    >
+                      Approve
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => void handlers.onAnswerAttentionItem(item, '__deny__')}
+                      className="h-5 px-2 rounded-md bg-destructive/15 text-destructive text-[10px] font-medium cursor-pointer"
+                    >
+                      Decline
+                    </button>
+                  </>
+                )}
+                {item.kind === 'waiting' && item.waitingKind === 'terminal' && item.canAnswerInPet && (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => void handlers.onAnswerAttentionItem(item, 'y')}
+                      className="h-5 px-2 rounded-md bg-primary text-primary-foreground text-[10px] font-medium cursor-pointer"
+                    >
+                      Yes (y)
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => void handlers.onAnswerAttentionItem(item, 'n')}
+                      className="h-5 px-2 rounded-md bg-destructive/15 text-destructive text-[10px] font-medium cursor-pointer"
+                    >
+                      No (n)
+                    </button>
+                  </>
+                )}
+                {item.kind === 'waiting' && item.canAnswerInPet && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (item.sessionId) {
+                        handlers.onAttachSessionInPet(item);
+                        setHubTab('chat');
+                      } else {
+                        setHubTab('inbox');
+                      }
+                      setHubOpen(true);
+                    }}
+                    className="h-5 px-2 rounded-md bg-ai-action/15 text-ai-action text-[10px] font-medium cursor-pointer"
+                  >
+                    Answer
+                  </button>
+                )}
+                {item.kind === 'working' && item.sessionId && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      handlers.onAttachSessionInPet(item);
+                      setHubTab('chat');
+                      setHubOpen(true);
+                    }}
+                    className="h-5 px-2 rounded-md bg-ai-action/15 text-ai-action text-[10px] font-medium cursor-pointer"
+                  >
+                    Watch in Pet
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => handlers.onJumpToItem(item)}
+                  className="h-5 px-2 rounded-md bg-surface border border-border text-foreground text-[10px] font-medium cursor-pointer"
+                >
+                  Open
+                </button>
+              </div>
             </div>
           ))}
         </div>

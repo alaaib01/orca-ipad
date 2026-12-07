@@ -172,6 +172,13 @@ final class NativeBridge: NSObject, WKScriptMessageHandler {
                 self.resolveJS(requestId: requestId, result: ok, error: err)
             }
 
+        case "notification.clear":
+            let ids = (payload["ids"] as? [String]) ?? []
+            PushNotificationManager.shared.clearLocalNotifications(ids: ids)
+            if let requestId {
+                resolveJS(requestId: requestId, result: true, error: nil)
+            }
+
         case "floatingPet.setEnabled":
             let enabled = (payload["enabled"] as? Bool) ?? false
             #if os(macOS)
@@ -793,6 +800,13 @@ final class FloatingPetPanelController: NSObject, WKScriptMessageHandler, WKNavi
             ) { [weak self] ok, err in
                 guard let self, let requestId else { return }
                 self.resolvePetJS(requestId: requestId, result: ok, error: err)
+            }
+
+        case "notification.clear":
+            let ids = (payload["ids"] as? [String]) ?? []
+            PushNotificationManager.shared.clearLocalNotifications(ids: ids)
+            if let requestId {
+                resolvePetJS(requestId: requestId, result: true, error: nil)
             }
 
         case "openExternalUrl":

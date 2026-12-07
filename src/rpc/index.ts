@@ -475,22 +475,52 @@ export const workspacesApi = {
   removeRepo: (repoId: string) => orcaRpc.call<void>('repo.rm', { repo: repoId }),
 
   listProjectGroups: (opts?: RpcCallOptions) =>
-    orcaRpc.call<unknown>('projectGroup.list', undefined, opts),
-  createProjectGroup: (params: { name: string; parentPath?: string }) =>
+    orcaRpc.call<unknown>('projectGroup.list', null, opts),
+  createProjectGroup: (params: {
+    name: string
+    parentPath?: string
+    parentGroupId?: string | null
+    createdFrom?: 'manual' | 'folder-scan' | 'migration'
+  }) =>
     orcaRpc.call<unknown>('projectGroup.create', {
       name: params.name.trim(),
-      ...(params.parentPath?.trim() ? { parentPath: params.parentPath.trim() } : {})
+      ...(params.parentPath?.trim() ? { parentPath: params.parentPath.trim() } : {}),
+      ...(params.parentGroupId !== undefined ? { parentGroupId: params.parentGroupId } : {}),
+      ...(params.createdFrom ? { createdFrom: params.createdFrom } : {})
     }),
   updateProjectGroup: (
     groupId: string,
-    updates: { name?: string; color?: string | null; isCollapsed?: boolean }
+    updates: {
+      name?: string
+      color?: string | null
+      isCollapsed?: boolean
+      tabOrder?: number
+      rootProjectOrder?: number | null
+    }
   ) => orcaRpc.call<unknown>('projectGroup.update', { groupId, updates }),
   deleteProjectGroup: (groupId: string) =>
-    orcaRpc.call<void>('projectGroup.delete', { groupId }),
-  moveProjectToGroup: (repo: string, groupId: string | null) =>
-    orcaRpc.call<unknown>('projectGroup.moveProject', { repo, groupId }),
+    orcaRpc.call<unknown>('projectGroup.delete', { groupId }),
+  moveProjectToGroup: (repo: string, groupId: string | null, order?: number) =>
+    orcaRpc.call<unknown>('projectGroup.moveProject', {
+      repo,
+      groupId,
+      ...(order !== undefined ? { order } : {})
+    }),
+  scanNestedProjectGroup: (path: string) =>
+    orcaRpc.call<{
+      selectedPath: string
+      selectedPathKind: string
+      repos: Array<{ path: string; displayName: string; depth: number }>
+      truncated?: boolean
+    }>('projectGroup.scanNested', { path }),
+  importNestedProjectGroup: (params: {
+    parentPath: string
+    groupName?: string
+    projectPaths: string[]
+    mode: 'group' | 'separate'
+  }) => orcaRpc.call<unknown>('projectGroup.importNested', params),
   listFolderWorkspaces: (opts?: RpcCallOptions) =>
-    orcaRpc.call<unknown>('folderWorkspace.list', undefined, opts),
+    orcaRpc.call<unknown>('folderWorkspace.list', null, opts),
   createFolderWorkspace: (params: { path: string; name?: string; projectGroupId?: string }) =>
     orcaRpc.call<unknown>('folderWorkspace.create', params),
   deleteFolderWorkspace: (folderWorkspaceId: string) =>
@@ -509,6 +539,7 @@ export const workspacesApi = {
     branch?: string
     baseBranch?: string
     name?: string
+    parentWorktree?: string
   }): Promise<WorktreeSummary> => {
     const res = await orcaRpc.call<WorktreeSummary | { worktree: WorktreeSummary }>(
       'worktree.create',
@@ -516,7 +547,8 @@ export const workspacesApi = {
         repo: params.repoId,
         ...(params.name ? { name: params.name } : {}),
         ...(params.baseBranch ? { baseBranch: params.baseBranch } : {}),
-        ...(params.branch ? { branchNameOverride: params.branch } : {})
+        ...(params.branch ? { branchNameOverride: params.branch } : {}),
+        ...(params.parentWorktree ? { parentWorktree: params.parentWorktree } : {})
       }
     )
     if (res && typeof res === 'object' && 'worktree' in res && res.worktree) {
@@ -524,6 +556,20 @@ export const workspacesApi = {
     }
     return res as WorktreeSummary
   },
+  setWorktree: (
+    worktree: string,
+    updates: {
+      displayName?: string
+      comment?: string
+      isPinned?: boolean
+      isUnread?: boolean
+      acknowledgeAttention?: boolean
+      isArchived?: boolean
+      parentWorktree?: string
+    }
+  ) => orcaRpc.call<unknown>('worktree.set', { worktree, ...updates }),
+  sleepWorktree: (worktree: string) =>
+    orcaRpc.call<unknown>('worktree.sleep', { worktree }),
   removeWorktree: (id: string, force?: boolean) =>
     orcaRpc.call<void>('worktree.rm', {
       worktree: id,

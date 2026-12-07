@@ -451,6 +451,14 @@ export const nativeBridge = {
     return false
   },
 
+  clearLocalNotifications(ids: string[]): void {
+    if (!ids.length) return
+    const handler = getMessageHandler()
+    if (handler && this.isNativeApp) {
+      handler.postMessage({ action: 'notification.clear', payload: { ids } })
+    }
+  },
+
   async floatingPetSetEnabled(enabled: boolean): Promise<boolean> {
     if (!this.isNativeMac) return false
     try {

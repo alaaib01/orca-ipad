@@ -82,6 +82,8 @@ export function PetCommandHub({
   const [tab, setTab] = useState<PetHubTabId>(initialTab);
   const [chatDraft, setChatDraft] = useState('');
   const [questionDraft, setQuestionDraft] = useState('');
+  const [inlineReplyByItem, setInlineReplyByItem] = useState<Record<string, string>>({});
+  const [answeringItemId, setAnsweringItemId] = useState<string | null>(null);
   const [refineRough, setRefineRough] = useState('');
   const [refineModel, setRefineModel] = useState('claude-sonnet-5-5');
   const [refineOut, setRefineOut] = useState('');
@@ -340,6 +342,47 @@ export function PetCommandHub({
               </div>
             </div>
 
+            {/* Live Session Switcher Strip (attach to any active working/waiting remote session!) */}
+            {attentionItems.filter((i) => Boolean(i.sessionId)).length > 0 && (
+              <div className="flex items-center gap-1.5 px-3 py-1.5 border-b border-border/50 bg-sidebar/40 overflow-x-auto orca-scroll shrink-0">
+                <span className="text-[9.5px] font-semibold uppercase tracking-wider text-muted-foreground shrink-0">
+                  Live:
+                </span>
+                {attentionItems
+                  .filter((i) => Boolean(i.sessionId))
+                  .slice(0, 5)
+                  .map((item) => {
+                    const isAttached = chat.sessionId === item.sessionId;
+                    return (
+                      <button
+                        key={item.id}
+                        type="button"
+                        onClick={() => handlers.onAttachSessionInPet(item)}
+                        className={cn(
+                          'h-6 px-2 rounded-full border text-[10.5px] font-medium inline-flex items-center gap-1.5 shrink-0 cursor-pointer transition-colors max-w-[170px]',
+                          isAttached
+                            ? 'bg-card border-foreground/45 text-foreground shadow-xs'
+                            : 'bg-surface/60 border-border text-muted-foreground hover:text-foreground hover:bg-surface'
+                        )}
+                      >
+                        <StatusDot
+                          kind={
+                            item.kind === 'waiting'
+                              ? 'question'
+                              : item.kind === 'working'
+                                ? 'working'
+                                : 'connected'
+                          }
+                          pulse={item.kind !== 'done'}
+                          size="xs"
+                        />
+                        <span className="truncate">{item.title}</span>
+                      </button>
+                    );
+                  })}
+              </div>
+            )}
+
             {/* Messages */}
             <div
               ref={chatScrollRef}
@@ -395,7 +438,13 @@ export function PetCommandHub({
                       <Button
                         key={opt.id}
                         size="xs"
-                        variant={opt.intent === 'deny' ? 'danger' : 'primary'}
+                        variant={
+                          opt.intent === 'reject_once' ||
+                          opt.intent === 'reject_always' ||
+                          opt.intent === 'deny'
+                            ? 'danger'
+                            : 'primary'
+                        }
                         onClick={() =>
                           void handlers.onRespondApproval(
                             chat.pendingApproval!.itemId,
@@ -585,78 +634,220 @@ export function PetCommandHub({
                   <CheckCircle2 className="w-5 h-5 text-success mx-auto opacity-85" />
                   <div className="text-xs font-medium text-foreground">All agents caught up</div>
                   <p className="text-[10.5px] text-muted-foreground">
-                    Waiting approvals & finished runs pop up here and via native OS banners.
+                    Waiting approvals, active working sessions & finished runs appear here live.
                   </p>
                 </div>
               ) : (
-                attentionItems.map((item) => (
-                  <button
-                    key={item.id}
-                    type="button"
-                    onClick={() => {
-                      handlers.onJumpToItem(item);
-                      onClose();
-                    }}
-                    className="w-full text-left p-2.5 rounded-[11px] border border-border bg-surface/60 hover:bg-surface transition-colors cursor-pointer flex items-center justify-between gap-2.5"
-                  >
-                    <div className="flex items-center gap-2.5 min-w-0">
-                      <StatusDot
-                        kind={
-                          item.kind === 'waiting'
-                            ? 'question'
+                attentionItems.map((item) => {
+                  const replyVal = inlineReplyByItem[item.id] ?? '';
+                  const busy = answeringItemId === item.id;
+                  const sendInlineAnswer = async (ans: string) => {
+                    if (!ans.trim()) return;
+                    setAnsweringItemId(item.id);
+                    try {
+                      await handlers.onAnswerAttentionItem(item, ans);
+                      setInlineReplyByItem((prev) => ({ ...prev, [item.id]: '' }));
+                    } finally {
+                      setAnsweringItemId(null);
+                    }
+                  };
+
+                  return (
+                    <div
+                      key={item.id}
+                      className={cn(
+                        'p-2.5 rounded-[11px] border space-y-2',
+                        item.kind === 'waiting'
+                          ? 'border-warning/40 bg-warning/8'
+                          : item.kind === 'working'
+                            ? 'border-ai-action/30 bg-surface/65'
+                            : 'border-border bg-surface/55'
+                      )}
+                    >
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="flex items-start gap-2 min-w-0">
+                          <div className="mt-1">
+                            <StatusDot
+                              kind={
+                                item.kind === 'waiting'
+                                  ? 'question'
+                                  : item.kind === 'working'
+                                    ? 'working'
+                                    : 'connected'
+                              }
+                              pulse={item.kind !== 'done'}
+                              size="sm"
+                            />
+                          </div>
+                          <div className="min-w-0">
+                            <div className="text-xs font-semibold text-foreground truncate">
+                              {item.title}
+                            </div>
+                            <div className="text-[10.5px] text-muted-foreground line-clamp-2 mt-0.5">
+                              {item.waitingPrompt || item.subtitle}
+                            </div>
+                          </div>
+                        </div>
+                        <Badge
+                          variant={
+                            item.kind === 'waiting'
+                              ? 'warning'
+                              : item.kind === 'working'
+                                ? 'ai'
+                                : 'success'
+                          }
+                        >
+                          {item.kind === 'waiting'
+                            ? 'Needs You'
                             : item.kind === 'working'
-                              ? 'working'
-                              : 'connected'
-                        }
-                        pulse={item.kind !== 'done'}
-                        size="sm"
-                      />
-                      <div className="min-w-0">
-                        <div className="text-xs font-medium text-foreground truncate">
-                          {item.title}
+                              ? 'Working'
+                              : 'Done'}
+                        </Badge>
+                      </div>
+
+                      {/* Direct Answer Controls right inside the Pet when input is needed */}
+                      {item.kind === 'waiting' && item.canAnswerInPet && (
+                        <div className="space-y-1.5 pt-1 border-t border-border/50">
+                          <div className="flex items-center gap-1.5 flex-wrap">
+                            {item.waitingKind === 'approval' && (
+                              <>
+                                <Button
+                                  size="xs"
+                                  variant="primary"
+                                  loading={busy}
+                                  onClick={() => void sendInlineAnswer('__approve__')}
+                                >
+                                  Approve
+                                </Button>
+                                <Button
+                                  size="xs"
+                                  variant="danger"
+                                  disabled={busy}
+                                  onClick={() => void sendInlineAnswer('__deny__')}
+                                >
+                                  Decline
+                                </Button>
+                              </>
+                            )}
+                            {item.waitingKind === 'terminal' && (
+                              <>
+                                <Button
+                                  size="xs"
+                                  variant="primary"
+                                  loading={busy}
+                                  onClick={() => void sendInlineAnswer('y')}
+                                >
+                                  Send Yes (y)
+                                </Button>
+                                <Button
+                                  size="xs"
+                                  variant="danger"
+                                  disabled={busy}
+                                  onClick={() => void sendInlineAnswer('n')}
+                                >
+                                  Send No (n)
+                                </Button>
+                              </>
+                            )}
+                          </div>
+
+                          <div className="flex items-center gap-1.5">
+                            <input
+                              type="text"
+                              value={replyVal}
+                              onChange={(e) =>
+                                setInlineReplyByItem((prev) => ({
+                                  ...prev,
+                                  [item.id]: e.target.value,
+                                }))
+                              }
+                              onKeyDown={(e) => {
+                                if (e.key === 'Enter' && replyVal.trim()) {
+                                  e.preventDefault();
+                                  void sendInlineAnswer(replyVal);
+                                }
+                              }}
+                              placeholder={
+                                item.terminalId
+                                  ? 'Send reply to CLI terminal…'
+                                  : 'Answer directly from pet…'
+                              }
+                              className="flex-1 h-7 px-2 rounded-[7px] bg-card border border-border text-[11px] text-foreground placeholder:text-muted-foreground"
+                            />
+                            <Button
+                              size="xs"
+                              variant="primary"
+                              disabled={busy || !replyVal.trim()}
+                              icon={<Send className="w-3 h-3" />}
+                              onClick={() => void sendInlineAnswer(replyVal)}
+                            >
+                              Send
+                            </Button>
+                          </div>
                         </div>
-                        <div className="text-[10.5px] text-muted-foreground truncate">
-                          {item.subtitle}
-                        </div>
+                      )}
+
+                      {/* Session Actions: Inspect/Chat in Pet OR Open in Main App */}
+                      <div className="flex items-center gap-1.5 flex-wrap">
+                        {item.sessionId && (
+                          <Button
+                            size="xs"
+                            variant="secondary"
+                            icon={<MessageSquare className="w-3 h-3 text-ai-action" />}
+                            onClick={() => {
+                              handlers.onAttachSessionInPet(item);
+                              setTab('chat');
+                            }}
+                          >
+                            {item.kind === 'waiting' ? 'Answer in Pet Chat' : 'Watch in Pet'}
+                          </Button>
+                        )}
+                        <Button
+                          size="xs"
+                          variant="ghost"
+                          icon={<ExternalLink className="w-3 h-3" />}
+                          onClick={() => {
+                            handlers.onJumpToItem(item);
+                            onClose();
+                          }}
+                        >
+                          Open Session
+                        </Button>
                       </div>
                     </div>
-                    <Badge
-                      variant={
-                        item.kind === 'waiting'
-                          ? 'warning'
-                          : item.kind === 'working'
-                            ? 'ai'
-                            : 'success'
-                      }
-                    >
-                      {item.kind === 'waiting'
-                        ? 'Needs You'
-                        : item.kind === 'working'
-                          ? 'Running'
-                          : 'Done'}
-                    </Badge>
-                  </button>
-                ))
+                  );
+                })
               )}
             </div>
 
             {/* Notification History */}
             <div className="space-y-1.5 pt-2 border-t border-border/70">
-              <div className="flex items-center justify-between px-0.5">
+              <div className="flex items-center justify-between gap-2 px-0.5">
                 <span className="text-[10.5px] font-semibold uppercase tracking-wider text-muted-foreground">
                   Recent Alerts ({notifications.length})
                 </span>
-                <label className="inline-flex items-center gap-1.5 text-[10.5px] text-muted-foreground cursor-pointer">
-                  <input
-                    type="checkbox"
-                    checked={petSettings.nativeNotifications}
-                    onChange={(e) =>
-                      handlers.onUpdatePetSettings({ nativeNotifications: e.target.checked })
-                    }
-                    className="accent-foreground"
-                  />
-                  <span>OS Banners</span>
-                </label>
+                <div className="flex items-center gap-2">
+                  {notifications.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => handlers.onClearAllNotifications()}
+                      className="text-[10.5px] text-muted-foreground hover:text-foreground cursor-pointer"
+                    >
+                      Clear all
+                    </button>
+                  )}
+                  <label className="inline-flex items-center gap-1.5 text-[10.5px] text-muted-foreground cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={petSettings.nativeNotifications}
+                      onChange={(e) =>
+                        handlers.onUpdatePetSettings({ nativeNotifications: e.target.checked })
+                      }
+                      className="accent-foreground"
+                    />
+                    <span>OS Banners</span>
+                  </label>
+                </div>
               </div>
               {notifications.length === 0 ? (
                 <div className="text-[11px] text-muted-foreground px-1 py-2">

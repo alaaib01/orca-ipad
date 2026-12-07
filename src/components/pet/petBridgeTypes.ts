@@ -13,9 +13,16 @@ export interface PetAttentionItem {
   kind: 'waiting' | 'working' | 'done';
   title: string;
   subtitle: string;
+  agentId?: string;
   worktreeId?: string;
+  cwd?: string;
+  sessionId?: string;
+  terminalId?: string;
   paneId?: string;
   tabId?: string;
+  canAnswerInPet?: boolean;
+  waitingPrompt?: string;
+  waitingKind?: 'approval' | 'question' | 'terminal';
 }
 
 export interface PetWorktreeOption {
@@ -125,11 +132,14 @@ export interface PetActionHandlers {
     error?: string;
   }>;
   onJumpToItem: (item: PetAttentionItem) => void;
+  onAttachSessionInPet: (item: PetAttentionItem) => void;
+  onAnswerAttentionItem: (item: PetAttentionItem, answer: string) => Promise<void> | void;
   onLaunchView: (view: TopLevelViewId) => void;
   onLaunchNewTerminal: (initialCommand?: string) => void;
   onLaunchNewMainChat: () => void;
   onSendTestNotification: () => Promise<boolean> | void;
   onMarkNotificationsRead: () => void;
+  onClearAllNotifications: () => void;
   onRefreshVitals: () => void;
   onUpdatePetSettings: (patch: Partial<DesktopPetSettings>) => void;
   onPetCompanion: () => void;
