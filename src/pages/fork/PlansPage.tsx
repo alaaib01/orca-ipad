@@ -163,6 +163,11 @@ export function PlansPage() {
   const [runInitPresetId, setRunInitPresetId] = useState<string | null>(null);
   const [runInitAgent, setRunInitAgent] = useState<string | null>(null);
   const [worktreeModalOpen, setWorktreeModalOpen] = useState(false);
+  const [pendingRunAfterWorktree, setPendingRunAfterWorktree] = useState<{
+    task: ForkPlanTask | null;
+    initPresetId: string | null;
+    initAgent: string | null;
+  } | null>(null);
   const [archiveModalOpen, setArchiveModalOpen] = useState(false);
 
   const selectedIdRef = useRef(selectedId);
@@ -697,6 +702,43 @@ export function PlansPage() {
     }
   };
 
+  const resolveRequiredRepoIds = (): string[] => {
+    const ids: string[] = [...sidecar.repoIds];
+    for (const raw of detail?.repos ?? []) {
+      const key = raw.trim().toLowerCase();
+      if (!key) continue;
+      const matched = repos.find(
+        (r) =>
+          r.id.toLowerCase() === key ||
+          (r.name || '').toLowerCase() === key ||
+          (r.displayName || '').toLowerCase() === key ||
+          ((r.path || '').split('/').pop()?.toLowerCase() ?? '') === key
+      );
+      if (matched && !ids.includes(matched.id)) {
+        ids.push(matched.id);
+      }
+    }
+    return ids;
+  };
+
+  const findPlanWorktreeForRepo = (repoId: string | null | undefined) => {
+    if (!repoId || !detail) return null;
+    const planKey = detail.id.toLowerCase();
+    const slug = detail.title
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, '-')
+      .replace(/^-|-$/g, '')
+      .slice(0, 24);
+    const repoWorktrees = useWorkspaceStore
+      .getState()
+      .worktrees.filter((w) => w.repoId === repoId);
+    const matched = repoWorktrees.find((w) => {
+      const br = (w.branch || w.name || '').toLowerCase();
+      return br.includes(planKey) || (slug.length >= 4 && br.includes(slug));
+    });
+    return matched ?? null;
+  };
+
   const handleCreateWorktree = async (args: {
     repoId: string;
     branch: string;
@@ -712,6 +754,15 @@ export function PlansPage() {
       });
       await refreshWorkspaces();
       flashNotice(`Created worktree for ${args.branch}`);
+      if (pendingRunAfterWorktree) {
+        const next = pendingRunAfterWorktree;
+        setPendingRunAfterWorktree(null);
+        setWorktreeModalOpen(false);
+        setRunTargetTask(next.task);
+        setRunInitPresetId(next.initPresetId);
+        setRunInitAgent(next.initAgent);
+        setRunModalOpen(true);
+      }
       return true;
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to create worktree');
@@ -726,6 +777,17 @@ export function PlansPage() {
     initPresetId?: string | null,
     initAgent?: string | null,
   ) => {
+    const requiredRepoIds = resolveRequiredRepoIds();
+    const primaryRepoId = requiredRepoIds[0] ?? activeRepoId;
+    if (primaryRepoId && repos.length > 0 && !findPlanWorktreeForRepo(primaryRepoId)) {
+      setPendingRunAfterWorktree({
+        task,
+        initPresetId: initPresetId ?? null,
+        initAgent: initAgent ?? null,
+      });
+      setWorktreeModalOpen(true);
+      return;
+    }
     setRunTargetTask(task);
     setRunInitPresetId(initPresetId ?? null);
     setRunInitAgent(initAgent ?? null);
@@ -737,6 +799,13 @@ export function PlansPage() {
     setBusy(true);
     setError(null);
     try {
+      // Orchestra / Plan agent starts on the main project's plan worktree when available
+      const requiredRepoIds = resolveRequiredRepoIds();
+      const primaryRepoId = requiredRepoIds[0] ?? activeRepoId;
+      const mainPlanWt = findPlanWorktreeForRepo(primaryRepoId);
+      const targetWorktreeId = mainPlanWt?.id ?? activeWorktreeId ?? undefined;
+      const targetCwd = mainPlanWt?.path ?? (effectiveCwd || undefined);
+
       const tabTitle = payload.task
         ? `Task: ${payload.task.title}`
         : `Plan: ${detail.title}`;
@@ -745,8 +814,8 @@ export function PlansPage() {
           ? {
               kind: 'terminal',
               title: tabTitle,
-              worktreeId: activeWorktreeId ?? undefined,
-              cwd: effectiveCwd || undefined,
+              worktreeId: targetWorktreeId,
+              cwd: targetCwd,
               agentId: payload.agent,
               metadata: {
                 initialPrompt: payload.prompt,
@@ -757,11 +826,12 @@ export function PlansPage() {
           : {
               kind: 'agent-session',
               title: tabTitle,
-              worktreeId: activeWorktreeId ?? undefined,
-              cwd: effectiveCwd || undefined,
+              worktreeId: targetWorktreeId,
+              cwd: targetCwd,
               agentId: payload.agent,
               metadata: {
                 initialPrompt: payload.prompt,
+                autoSubmitPrompt: true,
                 model: payload.model || undefined,
                 effort: payload.effort || 'medium',
                 ...(payload.mode ? { permissionMode: payload.mode } : {}),
@@ -777,7 +847,7 @@ export function PlansPage() {
           runId: makeRunId(),
           ...(payload.task ? { taskId: payload.task.id } : {}),
           tabId,
-          worktreeId: activeWorktreeId ?? undefined,
+          worktreeId: targetWorktreeId,
           agent: payload.agent || 'claude',
           ...(payload.model ? { model: payload.model } : {}),
           ...(payload.presetId ? { presetId: payload.presetId } : {}),
@@ -1443,9 +1513,19 @@ export function PlansPage() {
         open={worktreeModalOpen}
         plan={detail}
         repos={repos}
-        defaultRepoId={sidecar.repoIds[0] ?? activeRepoId}
+        defaultRepoId={resolveRequiredRepoIds()[0] ?? activeRepoId}
         busy={busy}
-        onClose={() => setWorktreeModalOpen(false)}
+        onClose={() => {
+          setWorktreeModalOpen(false);
+          if (pendingRunAfterWorktree) {
+            const next = pendingRunAfterWorktree;
+            setPendingRunAfterWorktree(null);
+            setRunTargetTask(next.task);
+            setRunInitPresetId(next.initPresetId);
+            setRunInitAgent(next.initAgent);
+            setRunModalOpen(true);
+          }
+        }}
         onCreate={handleCreateWorktree}
       />
 

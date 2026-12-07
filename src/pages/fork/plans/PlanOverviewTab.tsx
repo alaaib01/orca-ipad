@@ -291,33 +291,84 @@ export function PlanOverviewTab({
           {repos.length === 0 ? (
             <p className="text-xs text-muted-foreground">No repositories loaded in workspace.</p>
           ) : (
-            <div className="flex flex-wrap gap-1.5">
-              {repos.map((repo) => {
-                const selected = sidecar.repoIds.includes(repo.id);
-                const isPrimary = sidecar.repoIds[0] === repo.id;
+            <div className="space-y-2">
+              <div className="flex flex-wrap gap-1.5">
+                {repos.map((repo) => {
+                  const selected = sidecar.repoIds.includes(repo.id);
+                  const repoNameLower = (repo.name || '').toLowerCase();
+                  const displayLower = (repo.displayName || '').toLowerCase();
+                  const baseLower = (repo.path || '').split('/').pop()?.toLowerCase() ?? '';
+                  const agentDefined = (plan.repos ?? []).some((r) => {
+                    const key = r.trim().toLowerCase();
+                    return (
+                      key === repo.id.toLowerCase() ||
+                      key === repoNameLower ||
+                      key === displayLower ||
+                      key === baseLower
+                    );
+                  });
+                  const isPrimary =
+                    sidecar.repoIds[0] === repo.id ||
+                    (sidecar.repoIds.length === 0 &&
+                      agentDefined &&
+                      (plan.repos?.[0] ?? '').trim().toLowerCase() ===
+                        (repoNameLower || displayLower || baseLower));
+                  return (
+                    <button
+                      key={repo.id}
+                      type="button"
+                      disabled={readOnly || busy}
+                      onClick={() => toggleRepo(repo.id)}
+                      className={cn(
+                        'inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border text-xs transition-colors',
+                        selected
+                          ? 'bg-ai-action/14 border-ai-action/35 text-foreground font-medium'
+                          : agentDefined
+                            ? 'bg-ai-action/8 border-ai-action/30 text-foreground'
+                            : 'bg-surface/60 border-border text-muted-foreground hover-surface hover-text-fg',
+                        (readOnly || busy) && 'opacity-60 cursor-not-allowed',
+                      )}
+                    >
+                      <span>{repo.displayName || repo.name}</span>
+                      {agentDefined && !selected && (
+                        <span className="text-[9.5px] uppercase tracking-wider text-ai-action">
+                          required
+                        </span>
+                      )}
+                      {isPrimary && (
+                        <span className="text-[9.5px] uppercase tracking-wider text-ai-action">
+                          primary
+                        </span>
+                      )}
+                    </button>
+                  );
+                })}
+              </div>
+              {(() => {
+                const unmatched = (plan.repos ?? []).filter((r) => {
+                  const key = r.trim().toLowerCase();
+                  return !repos.some(
+                    (repo) =>
+                      repo.id.toLowerCase() === key ||
+                      (repo.name || '').toLowerCase() === key ||
+                      (repo.displayName || '').toLowerCase() === key ||
+                      ((repo.path || '').split('/').pop()?.toLowerCase() ?? '') === key
+                  );
+                });
+                if (unmatched.length === 0) return null;
                 return (
-                  <button
-                    key={repo.id}
-                    type="button"
-                    disabled={readOnly || busy}
-                    onClick={() => toggleRepo(repo.id)}
-                    className={cn(
-                      'inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border text-xs transition-colors',
-                      selected
-                        ? 'bg-ai-action/14 border-ai-action/35 text-foreground font-medium'
-                        : 'bg-surface/60 border-border text-muted-foreground hover-surface hover-text-fg',
-                      (readOnly || busy) && 'opacity-60 cursor-not-allowed',
-                    )}
-                  >
-                    <span>{repo.displayName || repo.name}</span>
-                    {isPrimary && (
-                      <span className="text-[9.5px] uppercase tracking-wider text-ai-action">
-                        primary
-                      </span>
-                    )}
-                  </button>
+                  <div className="flex flex-wrap items-center gap-1.5 pt-1">
+                    <span className="text-[10.5px] text-warning-text">
+                      Unmatched required projects:
+                    </span>
+                    {unmatched.map((name) => (
+                      <Badge key={name} variant="warning">
+                        {name}
+                      </Badge>
+                    ))}
+                  </div>
                 );
-              })}
+              })()}
             </div>
           )}
         </div>

@@ -653,13 +653,31 @@ export function useAgentChatSession({ paneId, tab }: UseAgentChatSessionArgs) {
   const noteCursorRef = useRef(noteCursor)
   noteCursorRef.current = noteCursor
 
-  // Focus composer if tab opened with an initialPrompt handoff
+  const autoSubmittedPromptRef = useRef<string | null>(null)
+
+  // Focus composer (or auto-submit when launched from Plans/Orchestra) if tab opened with an initialPrompt handoff
   useEffect(() => {
-    if (typeof tab.metadata?.initialPrompt === 'string' && tab.metadata.initialPrompt.trim()) {
-      setInput(tab.metadata.initialPrompt)
-      requestAnimationFrame(() => composerRef.current?.focus())
+    const prompt =
+      typeof tab.metadata?.initialPrompt === 'string' ? tab.metadata.initialPrompt.trim() : ''
+    if (!prompt) return
+    if (tab.metadata?.autoSubmitPrompt === true) {
+      if (connStatus !== 'connected') return
+      const key = `${tab.id}:${prompt}`
+      if (autoSubmittedPromptRef.current === key) return
+      autoSubmittedPromptRef.current = key
+      updateTab(paneId, tab.id, {
+        metadata: {
+          ...(tab.metadata ?? {}),
+          autoSubmitPrompt: false
+        }
+      })
+      void handleSend(prompt)
+      return
     }
-  }, [tab.metadata?.initialPrompt])
+    setInput(prompt)
+    requestAnimationFrame(() => composerRef.current?.focus())
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [tab.metadata?.initialPrompt, tab.metadata?.autoSubmitPrompt, connStatus, tab.id, paneId])
 
   // Subscribe & hydrate journal when sessionId is active (single live source of truth)
   useEffect(() => {

@@ -1093,74 +1093,83 @@ export function RunPlanModal({
             </select>
           </div>
 
-          <div className="sm:col-span-2 grid grid-cols-1 sm:grid-cols-2 gap-3">
-            <div>
-              <label className={LABEL_CLASS}>
-                AI Provider & Model (≤ claude-sonnet-5-5)
-              </label>
-              <AiProviderModelPicker
-                variant="field"
-                providerId={agent}
-                onProviderChange={(next) => {
-                  setAgent(next);
-                  setModel('');
-                }}
-                model={model}
-                onModelChange={setModel}
-                allowHostDefaultModel={true}
-                modelFilter={(m) => isModelWithinCeiling(m.id)}
-              />
-            </div>
-
-            <div>
-              <label className={LABEL_CLASS}>Mode & Permissions</label>
-              <AiModeDropdown
-                variant="field"
-                providerId={agent}
-                surface={surface === 'terminal' ? 'terminal' : 'chat'}
-                mode={mode}
-                onModeChange={setMode}
-              />
-            </div>
+        {/* Launch Mode: Chat vs CLI Terminal (prominent at top) */}
+        <div className="space-y-1.5">
+          <span className={LABEL_CLASS}>Launch Mode</span>
+          <div className="grid grid-cols-2 gap-2">
+            <button
+              type="button"
+              onClick={() => setSurface('agent-session')}
+              className={cn(
+                'flex items-center gap-2.5 p-2.5 rounded-[10px] border text-left transition-all cursor-pointer',
+                surface === 'agent-session'
+                  ? 'border-ai-action bg-ai-action/12 ring-1 ring-ai-action/35 text-foreground'
+                  : 'border-border bg-surface/50 text-muted-foreground hover:text-foreground hover:bg-surface'
+              )}
+            >
+              <Sparkles className="w-4 h-4 text-ai-action shrink-0" />
+              <div className="min-w-0">
+                <div className="text-xs font-semibold truncate">Agent Chat</div>
+                <div className="text-[10.5px] text-muted-foreground truncate">
+                  Structured turns &amp; auto-send
+                </div>
+              </div>
+            </button>
+            <button
+              type="button"
+              onClick={() => setSurface('terminal')}
+              className={cn(
+                'flex items-center gap-2.5 p-2.5 rounded-[10px] border text-left transition-all cursor-pointer',
+                surface === 'terminal'
+                  ? 'border-ai-action bg-ai-action/12 ring-1 ring-ai-action/35 text-foreground'
+                  : 'border-border bg-surface/50 text-muted-foreground hover:text-foreground hover:bg-surface'
+              )}
+            >
+              <Terminal className="w-4 h-4 text-foreground shrink-0" />
+              <div className="min-w-0">
+                <div className="text-xs font-semibold truncate">Agent CLI (Terminal)</div>
+                <div className="text-[10.5px] text-muted-foreground truncate">
+                  Interactive TUI in remote PTY
+                </div>
+              </div>
+            </button>
           </div>
+        </div>
+
+        <div className="sm:col-span-2 grid grid-cols-1 sm:grid-cols-2 gap-3">
+          <div>
+            <label className={LABEL_CLASS}>AI Provider &amp; Model (Remote Host)</label>
+            <AiProviderModelPicker
+              variant="field"
+              providerId={agent}
+              onProviderChange={(next) => {
+                setAgent(next);
+                setModel('');
+              }}
+              model={model}
+              onModelChange={setModel}
+              allowHostDefaultModel={true}
+            />
+          </div>
+
+          <div>
+            <label className={LABEL_CLASS}>Mode &amp; Permissions</label>
+            <AiModeDropdown
+              variant="field"
+              providerId={agent}
+              surface={surface === 'terminal' ? 'terminal' : 'chat'}
+              mode={mode}
+              onModeChange={setMode}
+            />
+          </div>
+        </div>
         </div>
 
         <AiEffortSlider
           variant="inline"
           value={effort}
           onChange={setEffort}
-          choices={[
-            { id: 'low', label: 'Low' },
-            { id: 'medium', label: 'Medium' },
-          ]}
         />
-
-        {ceilingInvalid && (
-          <p className="text-xs text-destructive">
-            Model exceeds binding ceiling (max <code>claude-sonnet-5-5</code>, effort ≤ medium).
-          </p>
-        )}
-
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <span className="text-[11px] font-medium text-muted-foreground">Launch Surface</span>
-          <SegmentedControl<RunSurface>
-            size="sm"
-            value={surface}
-            onChange={setSurface}
-            options={[
-              {
-                value: 'agent-session',
-                label: 'Agent Session',
-                icon: <Sparkles className="w-3.5 h-3.5 text-ai-action" />,
-              },
-              {
-                value: 'terminal',
-                label: 'TUI Terminal',
-                icon: <Terminal className="w-3.5 h-3.5" />,
-              },
-            ]}
-          />
-        </div>
 
         <div>
           <div className="flex items-center justify-between mb-1">
