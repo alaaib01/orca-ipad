@@ -518,7 +518,7 @@ export function ChatComposer({ session, tab }: ChatComposerProps) {
     <div
       ref={rootRef}
       className={cn(
-        'border-t border-border bg-sidebar/85 px-3 sm:px-4 pt-2.5 shrink-0 relative',
+        'bg-editor-surface px-3 sm:px-5 pt-2 shrink-0 relative',
         composerBottomPadClass(keyboardOverlap)
       )}
     >
@@ -691,8 +691,8 @@ export function ChatComposer({ session, tab }: ChatComposerProps) {
             }
           }}
           className={cn(
-            'rounded-[12px] border bg-card focus-within:ring-2 focus-within:ring-ring/35 focus-within:border-border-strong transition-[border-color,box-shadow] motion-reduce:transition-none flex flex-col',
-            dragOverComposer ? 'border-ai-action ring-2 ring-ai-action/40' : 'border-border'
+            'rounded-[18px] border bg-card/95 shadow-[0_6px_24px_rgba(0,0,0,0.2)] focus-within:ring-2 focus-within:ring-ai-action/25 focus-within:border-border-strong transition-[border-color,box-shadow] motion-reduce:transition-none flex flex-col',
+            dragOverComposer ? 'border-ai-action ring-2 ring-ai-action/40' : 'border-border/80'
           )}
         >
           <textarea
@@ -740,7 +740,7 @@ export function ChatComposer({ session, tab }: ChatComposerProps) {
             enterKeyHint={enterKeyHintFor(softwareKeyboard)}
             rows={1}
             placeholder={placeholder}
-            className="w-full bg-transparent px-3 pt-2.5 pb-1.5 pointer-coarse:min-h-11 text-sm leading-5 text-foreground placeholder:text-muted-foreground focus:outline-none resize-none orca-scroll"
+            className="w-full bg-transparent px-4 pt-3 pb-2 pointer-coarse:min-h-11 text-sm leading-5 text-foreground placeholder:text-muted-foreground focus:outline-none resize-none orca-scroll"
           />
           <div className="flex items-center justify-between gap-2 px-2 pb-2 pt-0.5">
             <div className="flex items-center gap-1">

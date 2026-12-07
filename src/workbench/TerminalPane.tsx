@@ -1254,8 +1254,14 @@ export function TerminalPane({ paneId, tab }: TerminalPaneProps) {
                 });
               } catch (agentErr) {
                 const msg = agentErr instanceof Error ? agentErr.message : String(agentErr);
-                if (msg.includes('agent_session_legacy_required')) {
-                  // Legacy daemon fallback: spawn agent command inside standard PTY
+                const lower = msg.toLowerCase();
+                const shouldFallbackToPty =
+                  lower.includes('agent_session_legacy_required') ||
+                  lower.includes('method_not_found') ||
+                  lower.includes('not found') ||
+                  lower.includes('unsupported');
+                if (shouldFallbackToPty) {
+                  // Legacy/fallback daemon: spawn agent command inside standard PTY
                   const cmdParts = [tab.agentId];
                   if (launchOpts?.extraAgentArgs) cmdParts.push(launchOpts.extraAgentArgs);
                   created = await terminalApi.create({

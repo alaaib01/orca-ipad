@@ -667,25 +667,24 @@ export function MessageBubbleItem({
     >
       <div
         className={cn(
-          'max-w-[92%] sm:max-w-[85%] rounded-[14px] px-3.5 py-2.5 text-sm',
+          'text-[14px] leading-[1.6]',
           isUser
-            ? 'bg-primary text-primary-foreground rounded-br-[4px] shadow-sm'
+            ? 'max-w-[88%] sm:max-w-[78%] rounded-[18px] px-4 py-2.5 bg-surface/90 border border-border/75 text-foreground shadow-[0_1px_2px_rgba(0,0,0,0.12)]'
             : msg.role === 'system'
-              ? 'bg-surface border border-border text-muted-foreground text-xs'
-              : 'bg-card border border-border text-foreground rounded-bl-[4px] [box-shadow:var(--shadow-card)] w-full'
+              ? 'max-w-[92%] rounded-[12px] px-3 py-2 bg-surface/60 border border-border/60 text-muted-foreground text-xs'
+              : 'w-full px-0.5 py-0.5 text-foreground'
         )}
       >
         {!isUser && msg.role === 'assistant' && (
-          <div className="flex items-center justify-between gap-2 mb-1.5 text-[11px] text-muted-foreground">
-            <div className="flex items-center gap-1.5">
-              <Bot className="w-3.5 h-3.5" style={agentColor ? { color: agentColor } : undefined} />
-              <span className="font-semibold text-foreground/85">{agentLabel}</span>
-              {msg.state === 'running' && (
-                <Badge variant="ai" className="text-[10px]">
-                  streaming
-                </Badge>
-              )}
-            </div>
+          <div className="flex items-center gap-1.5 mb-1.5 text-[11.5px] text-muted-foreground select-none">
+            <Bot className="w-3.5 h-3.5 shrink-0" style={agentColor ? { color: agentColor } : undefined} />
+            <span className="font-medium text-foreground/80">{agentLabel}</span>
+            {msg.state === 'running' && (
+              <span className="inline-flex items-center gap-1 text-[10.5px] text-ai-action">
+                <span className="w-1.5 h-1.5 rounded-full bg-ai-action animate-pulse" />
+                thinking
+              </span>
+            )}
           </div>
         )}
 

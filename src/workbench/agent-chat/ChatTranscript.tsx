@@ -388,11 +388,11 @@ export function ChatTranscript({ session, tab }: ChatTranscriptProps) {
         role="feed"
         aria-busy={loading || loadingOlder}
         aria-label="Conversation"
-        className="flex-1 min-h-0 overflow-y-auto overscroll-contain orca-scroll px-3 sm:px-5 py-4 focus:outline-none"
+        className="flex-1 min-h-0 overflow-y-auto overscroll-contain orca-scroll px-4 sm:px-6 py-5 focus:outline-none"
       >
         <div
           ref={contentRef}
-          className={cn('orca-chat-stream mx-auto space-y-3.5', chatMatchTerminal && 'font-mono')}
+          className={cn('orca-chat-stream mx-auto space-y-5', chatMatchTerminal && 'font-mono')}
         >
           {hasOlder && (
             <div className="flex justify-center">
@@ -416,7 +416,7 @@ export function ChatTranscript({ session, tab }: ChatTranscriptProps) {
           ) : empty && !streaming ? (
             <ChatSetupCard session={session} tab={tab} />
           ) : (
-            <div ref={stackRef} className={win.slice ? undefined : 'space-y-3.5'}>
+            <div ref={stackRef} className={win.slice ? undefined : 'space-y-5'}>
               {win.slice ? (
                 <>
                   <div aria-hidden style={{ height: win.slice.topSpace }} />

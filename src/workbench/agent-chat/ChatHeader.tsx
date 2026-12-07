@@ -145,7 +145,7 @@ export function ChatHeader({ session, tab }: ChatHeaderProps) {
         </div>
       )}
       {/* Top Controls Bar — Clean, Non-Cramped Agent Chat Header */}
-      <div className="flex items-center justify-between gap-2 px-3 h-10 pointer-coarse:h-12 border-b border-border bg-sidebar/90 shrink-0 select-none">
+      <div className="flex items-center justify-between gap-2 px-3 sm:px-4 h-11 pointer-coarse:h-12 border-b border-border/60 bg-editor-surface/85 backdrop-blur-md shrink-0 select-none">
         <div className="flex items-center gap-1.5 min-w-0 overflow-x-auto orca-scroll">
           {/* Unified Connected Provider + Live Model + Reasoning Effort Popover */}
           <AiProviderModelPicker

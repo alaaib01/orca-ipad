@@ -1,5 +1,5 @@
-import { useId } from 'react'
-import { Bot, RefreshCw } from 'lucide-react'
+import { useId, useState } from 'react'
+import { ArrowUpRight, Bot, ChevronDown, RefreshCw, SlidersHorizontal, Sparkles } from 'lucide-react'
 import type { PaneTab } from '@/state'
 import { nativeBridge } from '@/native/bridge'
 import { cn } from '@/components/ui'
@@ -11,9 +11,18 @@ import {
 import type { AgentChatSession } from './useAgentChatSession'
 
 const STARTER_PROMPTS = [
-  'Summarize the current repository structure and recent changes.',
-  'Review my unstaged git changes for bugs or regressions.',
-  'Help me plan the implementation for a new feature step by step.'
+  {
+    title: 'Explore codebase',
+    prompt: 'Summarize the current repository structure and recent changes.'
+  },
+  {
+    title: 'Review changes',
+    prompt: 'Review my unstaged git changes for bugs or regressions.'
+  },
+  {
+    title: 'Plan a feature',
+    prompt: 'Help me plan the implementation for a new feature step by step.'
+  }
 ]
 
 interface ChatSetupCardProps {
@@ -21,7 +30,7 @@ interface ChatSetupCardProps {
   tab: PaneTab
 }
 
-/** Default-populated New Chat setup experience: provider/model/mode/effort card and starter prompts. */
+/** Clean, Codex/Antigravity-inspired empty state with compact provider pills, collapsible run config, and starter prompts. */
 export function ChatSetupCard({ session, tab }: ChatSetupCardProps) {
   const {
     agentId,
@@ -40,58 +49,47 @@ export function ChatSetupCard({ session, tab }: ChatSetupCardProps) {
     handleSend
   } = session
   const uid = useId()
+  const [configOpen, setConfigOpen] = useState(false)
+
+  const workspaceLabel = tab.cwd
+    ? tab.cwd.split('/').slice(-2).join('/')
+    : worktreeTarget || null
 
   return (
-    <div className="py-5 sm:py-8 space-y-5 max-w-2xl mx-auto">
-      <div className="text-center space-y-1.5">
-        <div
-          className="w-11 h-11 rounded-[14px] mx-auto border border-border bg-card flex items-center justify-center shadow-sm"
-          style={{ color: activeProviderMeta.color }}
-        >
-          <Bot className="w-5 h-5" />
-        </div>
-        <h2 className="text-sm font-semibold tracking-tight text-foreground">
-          New {activeProviderMeta.label} Chat
-        </h2>
-        <p className="text-xs text-muted-foreground">
-          {worktreeTarget
-            ? `Pre-configured from your settings for ${tab.cwd ? tab.cwd.split('/').slice(-2).join('/') : worktreeTarget}`
-            : 'Select a project or worktree in the sidebar, then start chatting.'}
-        </p>
-      </div>
-
-      {/* Pre-populated Provider / Model / Effort / Mode Setup Card */}
-      <div className="rounded-[16px] orca-card p-4 space-y-4">
-        {/* 1. Connected AI Providers */}
-        <div className="space-y-2">
-          <div className="flex items-center justify-between gap-2">
-            <span
-              id={`${uid}-provider`}
-              className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground"
-            >
-              1. Connected AI Provider
-            </span>
-            <button
-              type="button"
-              aria-label="Refresh providers"
-              onClick={() =>
-                void aiCatalog.refreshProviders({
-                  forceRefresh: true,
-                  worktreeId: tab.worktreeId
-                })
-              }
-              className="inline-flex items-center gap-1 text-[10.5px] pointer-coarse:min-h-11 pointer-coarse:min-w-11 pointer-coarse:justify-center text-muted-foreground hover:text-foreground cursor-pointer"
-            >
-              <RefreshCw
-                className={cn('w-3 h-3', aiCatalog.loadingProviders && 'animate-spin')}
-              />
-              <span>Refresh</span>
-            </button>
+    <div className="min-h-[52vh] flex flex-col items-center justify-center py-8 sm:py-12 px-2">
+      <div className="w-full max-w-2xl space-y-7">
+        {/* Hero */}
+        <div className="flex flex-col items-center text-center space-y-3">
+          <div
+            className="w-12 h-12 rounded-[16px] border border-border/80 bg-card/90 flex items-center justify-center shadow-[0_6px_24px_rgba(0,0,0,0.22)] relative"
+            style={{ color: activeProviderMeta.color }}
+          >
+            <Bot className="w-5 h-5" />
           </div>
+          <div className="space-y-1.5">
+            <h2 className="text-[20px] sm:text-[22px] font-semibold tracking-tight text-foreground">
+              What are we working on?
+            </h2>
+            <p className="text-[13px] text-muted-foreground">
+              {workspaceLabel ? (
+                <span className="inline-flex items-center gap-1.5">
+                  <span>{activeProviderMeta.label}</span>
+                  <span className="opacity-40">·</span>
+                  <span className="font-mono text-[12px] text-foreground/75">{workspaceLabel}</span>
+                </span>
+              ) : (
+                'Select a project or worktree in the sidebar, then start chatting.'
+              )}
+            </p>
+          </div>
+        </div>
+
+        {/* Compact Provider Pill Bar + Collapsible Config Toggle */}
+        <div className="flex flex-col items-center gap-2.5">
           <div
             role="group"
-            aria-labelledby={`${uid}-provider`}
-            className="grid grid-cols-2 sm:grid-cols-3 gap-2"
+            aria-label="Connected AI Provider"
+            className="flex flex-wrap items-center justify-center gap-1.5"
           >
             {aiCatalog.providers.map((p) => {
               const active = p.id === agentId
@@ -106,120 +104,137 @@ export function ChatSetupCard({ session, tab }: ChatSetupCardProps) {
                     void handleProviderChange(p.id)
                   }}
                   className={cn(
-                    'flex items-center gap-2 px-2.5 py-2 pointer-coarse:min-h-11 rounded-[10px] border text-left transition-[background-color,border-color,box-shadow,transform] motion-reduce:transition-none active:scale-[0.985] cursor-pointer',
+                    'inline-flex items-center gap-1.5 px-3 py-1.5 pointer-coarse:min-h-11 rounded-full border text-xs font-medium transition-all motion-reduce:transition-none active:scale-[0.98] cursor-pointer',
                     active
-                      ? 'border-ai-action bg-ai-action/12 ring-1 ring-ai-action/35 text-foreground'
-                      : 'border-border bg-surface/50 hover:bg-surface text-foreground',
+                      ? 'border-ai-action/60 bg-ai-action/12 text-foreground shadow-[0_0_0_1px_rgba(var(--ai-action-rgb,139,92,246),0.2)]'
+                      : 'border-border/70 bg-card/60 text-muted-foreground hover:text-foreground hover:bg-surface/80',
                     p.disabled && 'opacity-40 cursor-not-allowed'
                   )}
                 >
                   <span
-                    className="w-6 h-6 rounded-[7px] border border-border/70 bg-card flex items-center justify-center shrink-0 relative"
-                    style={{ color: p.color }}
-                  >
-                    <Bot className="w-3.5 h-3.5" />
-                    {(p.connected || p.installed) && !p.disabled && (
-                      <span
-                        aria-hidden
-                        className={cn(
-                          'absolute -right-0.5 -bottom-0.5 w-2 h-2 rounded-full border border-card',
-                          p.connected ? 'bg-success' : 'bg-sky-500'
-                        )}
-                      />
+                    aria-hidden
+                    className={cn(
+                      'w-1.5 h-1.5 rounded-full shrink-0',
+                      p.connected ? 'bg-success' : p.installed ? 'bg-sky-500' : 'bg-muted-foreground/40'
                     )}
-                  </span>
-                  <div className="min-w-0 flex-1">
-                    <div className="flex items-center gap-1">
-                      <span className="text-xs font-medium truncate">{p.label}</span>
-                      {p.plan && (
-                        <span className="text-[10px] font-semibold uppercase px-1 rounded bg-card border border-border text-muted-foreground shrink-0">
-                          {p.plan}
-                        </span>
-                      )}
-                    </div>
-                    <div className="text-[10px] text-muted-foreground truncate">
-                      {p.accountLabel ||
-                        (p.connected
-                          ? 'Connected'
-                          : p.installed
-                            ? 'CLI Ready'
-                            : 'Available')}
-                    </div>
-                  </div>
+                  />
+                  <span>{p.label}</span>
                 </button>
               )
             })}
-          </div>
-        </div>
 
-        {/* 2. Model & Mode */}
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-          <div className="space-y-1">
-            <span id={`${uid}-model`} className="block text-[11px] font-medium text-muted-foreground">
-              2. Model
-            </span>
-            <div role="group" aria-labelledby={`${uid}-model`}>
-            <AiProviderModelPicker
-              variant="field"
-              providerId={agentId}
-              showProviderList={false}
-              showModelPicker={true}
-              model={model}
-              onModelChange={(m) => void handleOptionChange('model', m)}
-              allowHostDefaultModel={true}
-              modelsOverride={availableModels.length > 0 ? availableModels : undefined}
-              worktreeSelector={worktreeTarget}
-              worktreeId={tab.worktreeId}
-            />
-            </div>
-          </div>
-          <div className="space-y-1">
-            <span id={`${uid}-mode`} className="block text-[11px] font-medium text-muted-foreground">
-              3. Workflow &amp; Approval Mode
-            </span>
-            <div role="group" aria-labelledby={`${uid}-mode`}>
-            <AiModeDropdown
-              variant="field"
-              providerId={agentId}
-              surface="chat"
-              supportsAutoMode={selectedModelObj?.supportsAutoMode}
-              interactionMode={interactionMode}
-              onInteractionModeChange={(next) =>
-                void handleOptionChange('interactionMode', next)
+            <button
+              type="button"
+              onClick={() => setConfigOpen((o) => !o)}
+              aria-expanded={configOpen}
+              className={cn(
+                'inline-flex items-center gap-1.5 px-3 py-1.5 pointer-coarse:min-h-11 rounded-full border text-xs transition-colors cursor-pointer',
+                configOpen
+                  ? 'border-border-strong bg-surface text-foreground'
+                  : 'border-border/60 bg-transparent text-muted-foreground hover:text-foreground hover:bg-surface/60'
+              )}
+            >
+              <SlidersHorizontal className="w-3 h-3" />
+              <span>Configure</span>
+              <ChevronDown
+                className={cn('w-3 h-3 transition-transform', configOpen && 'rotate-180')}
+              />
+            </button>
+
+            <button
+              type="button"
+              aria-label="Refresh providers"
+              onClick={() =>
+                void aiCatalog.refreshProviders({
+                  forceRefresh: true,
+                  worktreeId: tab.worktreeId
+                })
               }
-              permissionMode={permissionMode}
-              onPermissionModeChange={(next) =>
-                void handleOptionChange('permissionMode', next)
-              }
-            />
-            </div>
+              className="inline-flex items-center justify-center w-7 h-7 pointer-coarse:h-11 pointer-coarse:w-11 rounded-full border border-transparent text-muted-foreground hover:text-foreground hover:bg-surface/60 cursor-pointer transition-colors"
+            >
+              <RefreshCw
+                className={cn('w-3 h-3', aiCatalog.loadingProviders && 'animate-spin')}
+              />
+            </button>
           </div>
+
+          {configOpen && (
+            <div className="w-full rounded-[16px] border border-border/80 bg-card/80 backdrop-blur-sm p-4 space-y-3.5 shadow-sm">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div className="space-y-1">
+                  <span id={`${uid}-model`} className="block text-[11px] font-medium text-muted-foreground">
+                    Model
+                  </span>
+                  <div role="group" aria-labelledby={`${uid}-model`}>
+                    <AiProviderModelPicker
+                      variant="field"
+                      providerId={agentId}
+                      showProviderList={false}
+                      showModelPicker={true}
+                      model={model}
+                      onModelChange={(m) => void handleOptionChange('model', m)}
+                      allowHostDefaultModel={true}
+                      modelsOverride={availableModels.length > 0 ? availableModels : undefined}
+                      worktreeSelector={worktreeTarget}
+                      worktreeId={tab.worktreeId}
+                    />
+                  </div>
+                </div>
+                <div className="space-y-1">
+                  <span id={`${uid}-mode`} className="block text-[11px] font-medium text-muted-foreground">
+                    Workflow &amp; Approval
+                  </span>
+                  <div role="group" aria-labelledby={`${uid}-mode`}>
+                    <AiModeDropdown
+                      variant="field"
+                      providerId={agentId}
+                      surface="chat"
+                      supportsAutoMode={selectedModelObj?.supportsAutoMode}
+                      interactionMode={interactionMode}
+                      onInteractionModeChange={(next) =>
+                        void handleOptionChange('interactionMode', next)
+                      }
+                      permissionMode={permissionMode}
+                      onPermissionModeChange={(next) =>
+                        void handleOptionChange('permissionMode', next)
+                      }
+                    />
+                  </div>
+                </div>
+              </div>
+              <AiEffortSlider
+                variant="inline"
+                label="Reasoning Effort"
+                value={effort}
+                onChange={(nextEffort) => void handleOptionChange('effort', nextEffort)}
+                choices={effortChoices}
+              />
+            </div>
+          )}
         </div>
 
-        {/* 4. Reasoning Effort Slider */}
-        <div className="space-y-1">
-          <AiEffortSlider
-            variant="inline"
-            label="4. Reasoning Effort"
-            value={effort}
-            onChange={(nextEffort) => void handleOptionChange('effort', nextEffort)}
-            choices={effortChoices}
-          />
+        {/* Starter Prompt Suggestions */}
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+          {STARTER_PROMPTS.map((sp) => (
+            <button
+              key={sp.title}
+              type="button"
+              onClick={() => void handleSend(sp.prompt)}
+              className="group text-left p-3.5 pointer-coarse:min-h-11 rounded-[14px] border border-border/75 bg-card/70 hover:bg-card hover:border-border-strong cursor-pointer transition-all motion-reduce:transition-none active:scale-[0.99] flex flex-col justify-between gap-2"
+            >
+              <div className="flex items-center justify-between gap-1.5">
+                <span className="inline-flex items-center gap-1.5 text-[11.5px] font-semibold text-foreground/90">
+                  <Sparkles className="w-3 h-3 text-ai-action/80 shrink-0" />
+                  {sp.title}
+                </span>
+                <ArrowUpRight className="w-3.5 h-3.5 text-muted-foreground/50 group-hover:text-foreground group-hover:translate-x-0.5 group-hover:-translate-y-0.5 transition-all shrink-0" />
+              </div>
+              <span className="text-[12px] text-muted-foreground leading-relaxed line-clamp-2">
+                {sp.prompt}
+              </span>
+            </button>
+          ))}
         </div>
-      </div>
-
-      {/* Starter Prompt Chips */}
-      <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
-        {STARTER_PROMPTS.map((sp) => (
-          <button
-            key={sp}
-            type="button"
-            onClick={() => void handleSend(sp)}
-            className="text-left p-3 pointer-coarse:min-h-11 rounded-[12px] border border-border bg-card hover:bg-surface cursor-pointer transition-colors motion-reduce:transition-none active:bg-surface text-xs text-foreground/90 leading-snug"
-          >
-            {sp}
-          </button>
-        ))}
       </div>
     </div>
   )

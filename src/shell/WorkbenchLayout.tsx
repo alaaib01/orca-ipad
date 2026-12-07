@@ -575,7 +575,8 @@ function LeafPane({ paneId, canClosePane }: LeafPaneProps) {
 
   const handleNewAgentTerminal = (agentIdOverride?: string) => {
     nativeBridge.haptic('light');
-    const agent = agentIdOverride || useUiStore.getState().defaultAgent || 'claude';
+    const override = typeof agentIdOverride === 'string' && agentIdOverride.trim() ? agentIdOverride : undefined;
+    const agent = override || useUiStore.getState().defaultAgent || 'claude';
     const meta = getProviderMeta(agent);
     openTab(
       {
@@ -591,7 +592,8 @@ function LeafPane({ paneId, canClosePane }: LeafPaneProps) {
 
   const handleNewAgent = (agentIdOverride?: string) => {
     nativeBridge.haptic('light');
-    const agent = agentIdOverride || useUiStore.getState().defaultAgent || 'claude';
+    const override = typeof agentIdOverride === 'string' && agentIdOverride.trim() ? agentIdOverride : undefined;
+    const agent = override || useUiStore.getState().defaultAgent || 'claude';
     const meta = getProviderMeta(agent);
     openTab(
       {
@@ -824,9 +826,9 @@ function LeafPane({ paneId, canClosePane }: LeafPaneProps) {
         </div>
       ) : (
         <WorkbenchLauncher
-          onNewTerminal={handleNewTerminal}
-          onNewAgentTerminal={handleNewAgentTerminal}
-          onNewAgent={handleNewAgent}
+          onNewTerminal={() => handleNewTerminal()}
+          onNewAgentTerminal={() => handleNewAgentTerminal()}
+          onNewAgent={() => handleNewAgent()}
         />
       )}
     </div>
