@@ -443,12 +443,41 @@ export const workspacesApi = {
 
   listRepos: (opts?: RpcCallOptions) => orcaRpc.call<RepoSummary[]>('repo.list', {}, opts),
   showRepo: (repoId: string) => orcaRpc.call<RepoSummary>('repo.show', { repo: repoId }),
-  addRepo: (path: string, kind?: 'git' | 'folder') =>
-    orcaRpc.call<RepoSummary>('repo.add', { path, ...(kind ? { kind } : {}) }),
+  addRepo: (path: string, kind?: 'git' | 'folder', displayName?: string) =>
+    orcaRpc.call<RepoSummary>('repo.add', {
+      path,
+      ...(kind ? { kind } : {}),
+      ...(displayName?.trim() ? { displayName: displayName.trim() } : {})
+    }),
+  cloneRepo: (params: { url: string; destination: string; folderName?: string }) =>
+    orcaRpc.call<RepoSummary>('repo.clone', {
+      url: params.url.trim(),
+      destination: params.destination.trim(),
+      ...(params.folderName?.trim() ? { folderName: params.folderName.trim() } : {})
+    }),
+  updateRepo: (repo: string, updates: Record<string, unknown>) =>
+    orcaRpc.call<RepoSummary>('repo.update', { repo, updates }),
+  setRepoBaseRef: (repo: string, ref: string) =>
+    orcaRpc.call<unknown>('repo.setBaseRef', { repo, ref: ref.trim() }),
+  setRepoHidden: (repo: string, hidden: boolean) =>
+    orcaRpc.call<unknown>('repo.setHidden', { repo, hidden }),
   removeRepo: (repoId: string) => orcaRpc.call<void>('repo.rm', { repo: repoId }),
 
   listProjectGroups: (opts?: RpcCallOptions) =>
     orcaRpc.call<unknown>('projectGroup.list', undefined, opts),
+  createProjectGroup: (params: { name: string; parentPath?: string }) =>
+    orcaRpc.call<unknown>('projectGroup.create', {
+      name: params.name.trim(),
+      ...(params.parentPath?.trim() ? { parentPath: params.parentPath.trim() } : {})
+    }),
+  updateProjectGroup: (
+    groupId: string,
+    updates: { name?: string; color?: string | null; isCollapsed?: boolean }
+  ) => orcaRpc.call<unknown>('projectGroup.update', { groupId, updates }),
+  deleteProjectGroup: (groupId: string) =>
+    orcaRpc.call<void>('projectGroup.delete', { groupId }),
+  moveProjectToGroup: (repo: string, groupId: string | null) =>
+    orcaRpc.call<unknown>('projectGroup.moveProject', { repo, groupId }),
   listFolderWorkspaces: (opts?: RpcCallOptions) =>
     orcaRpc.call<unknown>('folderWorkspace.list', undefined, opts),
   createFolderWorkspace: (params: { path: string; name?: string; projectGroupId?: string }) =>
@@ -2291,14 +2320,111 @@ export const botsApi = {
   connectors: () => orcaRpc.call<unknown>('bots.connectors', {})
 }
 
+export type AgentPermissionChoice = 'own' | 'ask' | 'accept-edits' | 'auto' | 'full-access'
+
+export type AgentLaunchSettingsMutationPayload =
+  | { type: 'default'; agent: string | 'blank' | null; setupOnly?: boolean }
+  | { type: 'availability'; agent: string; enabled: boolean }
+  | {
+      type: 'permission'
+      choice: AgentPermissionChoice | 'default'
+      agent?: string
+      withoutAuto?: true
+    }
+  | { type: 'command'; agent: string; value: string }
+  | { type: 'arguments'; agent: string; value: string }
+  | { type: 'user-arguments'; agent: string; value: string }
+  | { type: 'environment-set'; agent: string; name: string; value: string }
+  | { type: 'environment-remove'; agent: string; name: string }
+
+export interface HostTerminalQuickCommand {
+  id: string
+  label: string
+  action?: 'terminal-command' | 'agent-prompt'
+  command?: string
+  appendEnter?: boolean
+  agent?: string
+  prompt?: string
+  scope?: { type: 'global' } | { type: 'repo'; repoId: string }
+}
+
+function unwrapSettingsPayload(raw: unknown): Record<string, unknown> {
+  if (raw && typeof raw === 'object') {
+    const obj = raw as Record<string, unknown>
+    if (obj.settings && typeof obj.settings === 'object') {
+      return obj.settings as Record<string, unknown>
+    }
+    return obj
+  }
+  return {}
+}
+
 export const settingsApi = {
-  get: () => orcaRpc.call<Record<string, unknown>>('settings.get', {}),
-  update: (patch: Record<string, unknown>) =>
-    orcaRpc.call<Record<string, unknown>>('settings.update', patch),
-  listAccounts: () => orcaRpc.call<unknown>('accounts.list', {}),
-  getTerminalQuickCommands: () => orcaRpc.call<unknown>('settings.getTerminalQuickCommands', {}),
-  updateTerminalQuickCommands: (commands: unknown) =>
-    orcaRpc.call<void>('settings.updateTerminalQuickCommands', { commands })
+  get: async (): Promise<Record<string, unknown>> =>
+    unwrapSettingsPayload(await orcaRpc.call<unknown>('settings.get', undefined)),
+  update: async (patch: Record<string, unknown>): Promise<Record<string, unknown>> =>
+    unwrapSettingsPayload(await orcaRpc.call<unknown>('settings.update', patch)),
+  getAgentLaunch: async (): Promise<Record<string, unknown>> =>
+    unwrapSettingsPayload(await orcaRpc.call<unknown>('settings.getAgentLaunch', undefined)),
+  mutateAgentLaunch: async (
+    mutation: AgentLaunchSettingsMutationPayload
+  ): Promise<Record<string, unknown>> =>
+    unwrapSettingsPayload(await orcaRpc.call<unknown>('settings.mutateAgentLaunch', mutation)),
+  listAccounts: (refreshUsage = true) =>
+    orcaRpc.call<unknown>('accounts.list', refreshUsage ? { refreshUsage: true } : {}),
+  selectClaude: (accountId: string | null) =>
+    orcaRpc.call<unknown>('accounts.selectClaude', { accountId }),
+  selectCodex: (accountId: string | null) =>
+    orcaRpc.call<unknown>('accounts.selectCodex', { accountId }),
+  listAntigravityAccounts: () => orcaRpc.call<unknown>('accounts.antigravityList', {}),
+  selectAntigravityAccount: (accountId: string) =>
+    orcaRpc.call<unknown>('accounts.antigravitySelect', { accountId }),
+  getTerminalQuickCommands: async (): Promise<HostTerminalQuickCommand[]> => {
+    const raw = await orcaRpc.call<unknown>('settings.getTerminalQuickCommands', undefined)
+    if (Array.isArray(raw)) return raw as HostTerminalQuickCommand[]
+    if (raw && typeof raw === 'object' && Array.isArray((raw as Record<string, unknown>).terminalQuickCommands)) {
+      return (raw as Record<string, unknown>).terminalQuickCommands as HostTerminalQuickCommand[]
+    }
+    return []
+  },
+  upsertTerminalQuickCommand: async (
+    command: HostTerminalQuickCommand
+  ): Promise<HostTerminalQuickCommand[]> => {
+    const payload =
+      command.action === 'agent-prompt'
+        ? {
+            id: command.id,
+            label: command.label,
+            action: 'agent-prompt' as const,
+            agent: command.agent || 'claude',
+            prompt: command.prompt ?? '',
+            ...(command.scope ? { scope: command.scope } : {})
+          }
+        : {
+            id: command.id,
+            label: command.label,
+            action: 'terminal-command' as const,
+            command: command.command ?? '',
+            appendEnter: command.appendEnter !== false,
+            ...(command.scope ? { scope: command.scope } : {})
+          }
+    const raw = await orcaRpc.call<unknown>('settings.updateTerminalQuickCommands', {
+      mutation: { type: 'upsert', command: payload }
+    })
+    if (raw && typeof raw === 'object' && Array.isArray((raw as Record<string, unknown>).terminalQuickCommands)) {
+      return (raw as Record<string, unknown>).terminalQuickCommands as HostTerminalQuickCommand[]
+    }
+    return []
+  },
+  deleteTerminalQuickCommand: async (id: string): Promise<HostTerminalQuickCommand[]> => {
+    const raw = await orcaRpc.call<unknown>('settings.updateTerminalQuickCommands', {
+      mutation: { type: 'delete', id }
+    })
+    if (raw && typeof raw === 'object' && Array.isArray((raw as Record<string, unknown>).terminalQuickCommands)) {
+      return (raw as Record<string, unknown>).terminalQuickCommands as HostTerminalQuickCommand[]
+    }
+    return []
+  }
 }
 
 // ---------------------------------------------------------------------------

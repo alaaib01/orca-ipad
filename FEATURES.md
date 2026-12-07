@@ -87,13 +87,15 @@ Complete inventory of features discovered in `/Volumes/dev/orca-new` (upstream c
 - [x] **Plugins** (plugin list, enable/disable, restart, log viewer)
 - [x] **Space** (workspace disk usage analyzer, per-item breakdown bars, cleanup actions)
 - [x] **Bots** (bot list, connector badges, bot rooms & message stream)
-- [x] **Settings** — Host & Connection (status, E2EE v2 info, latency, Reconnect / Disconnect / Unpair)
-- [x] **Settings** — Appearance & iPad Layout (Light / Dark / System theme, sidebar/inspector defaults)
-- [x] **Settings** — AI Providers & Accounts (connected provider accounts, profiles, rate-limit summary)
-- [x] **Settings** — Agents & Terminal defaults
-- [x] **Settings** — Private Fork Feature Flags (live toggles for all fork flags)
-- [x] **Settings** — Hardware Keyboard Shortcuts reference
-- [ ] Full desktop Settings sub-panels (SSH host manager, WSL Move, Ephemeral VMs, Computer-Use permissions, MCP server editor, OAuth connector wizard)
+- [x] **Settings — Remote Host & Device Hub** (instant settings search + clear `Remote Host` vs `This Device` scope badges + live `Saved to host` confirmation):
+  - **General & Host**: machine name (`settings.update`), connection/E2EE v2/latency/Reconnect/Disconnect/Unpair, branch prefix (`git-username`/`custom`/`none`), nest workspaces, refresh base ref, PR auto-refresh, host notifications, bots service toggle, workspace deletion cleanup
+  - **Projects & Groups**: Add existing Git/Folder path (`repo.add`), Clone Git URL (`repo.clone`), Project Groups CRUD (`projectGroup.*`), and inline per-project editor (display name, badge color swatches, group assignment, default base branch, worktree base path, agent trust, setup hook startup, fork sync mode, show/hide, confirmed remove)
+  - **Agents & Permissions**: Default AI agent (synced to host + device), default launch surface (`terminal`/`chat`), 5-mode Global Permission picker (`own`/`ask`/`accept-edits`/`auto`/`full-access`), native chat host toggles, and per-agent availability/permission/command/CLI args/env vars editor (`settings.mutateAgentLaunch`) + Re-detect CLIs
+  - **AI Providers**: Live multi-account Claude, Codex & Antigravity account switcher (`accounts.list` / `selectClaude` / `selectCodex` / `antigravitySelect`) + connected provider status + Codex shared history toggle
+  - **Terminals & Commands**: Host dark/light terminal themes, Rust terminal host toggle, and full Terminal Quick Commands CRUD (`settings.updateTerminalQuickCommands` `upsert`/`delete` for both Shell Commands and Agent Prompts, Global or per-Project)
+  - **Appearance & Layout**: Visual theme preview cards (Obsidian Dark / Paper Light / System), sidebar/inspector toggles, and host worktree card density
+  - **Push Notifications**, **Private Fork Studio** grouped toggles, and **Keyboard Shortcuts**
+- [ ] Advanced desktop-only Settings sub-panels (SSH host manager, WSL Move, Ephemeral VMs, Computer-Use permissions, OAuth connector wizard)
 
 ---
 
