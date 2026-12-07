@@ -164,7 +164,7 @@ function NewTabMenuButton({
             role="menu"
             aria-label="New tab options"
             style={{ top: pos.top, left: pos.left, width: 256 }}
-            className="fixed z-[160] max-h-[min(440px,calc(100vh-24px))] overflow-y-auto orca-scroll rounded-[12px] bg-popover text-popover-foreground border border-border [box-shadow:var(--shadow-popover),var(--highlight-rim)] p-1.5 select-none"
+            className="fixed z-[160] max-h-[min(440px,calc(100vh-24px))] overflow-y-auto orca-scroll rounded-[12px] orca-popover text-foreground p-1.5 select-none"
           >
             {/* Shell Terminal */}
             <button

@@ -32,7 +32,7 @@
   --sidebar: #f0f2f6;
   --worktree-sidebar: #eef0f4;
   --editor-surface: #ffffff;
-  --floating-surface: rgba(255, 255, 255, 0.98);
+  --floating-surface: #ffffff;
   --glass-bg: rgba(248, 249, 251, 0.84);
 
   --muted: #e5e8ee;
@@ -97,7 +97,7 @@
   --sidebar: #0e1015;
   --worktree-sidebar: #0c0e13;
   --editor-surface: #07080a;
-  --floating-surface: rgba(17, 19, 25, 0.97);
+  --floating-surface: #111319;
   --glass-bg: rgba(14, 16, 21, 0.78);
 
   --muted: #1e222c;
@@ -243,12 +243,13 @@
 }
 
 .orca-popover {
-  background-color: var(--floating-surface);
-  backdrop-filter: blur(24px) saturate(175%);
-  -webkit-backdrop-filter: blur(24px) saturate(175%);
+  /* Fully opaque, theme-aware (incl. Match Terminal palettes). Translucent glass
+     let underlying chat/terminal text bleed through menus in WKWebView. */
+  background-color: var(--card);
   border: 1px solid transparent;
   box-shadow: var(--shadow-popover), var(--highlight-rim);
   overscroll-behavior: contain;
+  isolation: isolate;
 }
 
 .orca-modal {

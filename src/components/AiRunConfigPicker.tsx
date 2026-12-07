@@ -759,6 +759,17 @@ export function AiEffortSlider({
     return deduped
   }, [choices, includeDefault])
 
+  // NOTE: every hook must run before any early return — switching to a model with
+  // no effort choices (and back) otherwise changes the hook count (React #310).
+  const currentIdx = useMemo(() => {
+    if (stops.length === 0) return 0
+    const idx = stops.findIndex((s) => s.id === value)
+    if (idx >= 0) return idx
+    // Fallback to medium or first stop
+    const medIdx = stops.findIndex((s) => s.id === 'medium')
+    return medIdx >= 0 ? medIdx : 0
+  }, [stops, value])
+
   if (stops.length === 0) {
     if (variant === 'toolbar' || variant === 'compact') {
       const compact = variant === 'compact'
@@ -791,14 +802,6 @@ export function AiEffortSlider({
       </div>
     )
   }
-
-  const currentIdx = useMemo(() => {
-    const idx = stops.findIndex((s) => s.id === value)
-    if (idx >= 0) return idx
-    // Fallback to medium or first stop
-    const medIdx = stops.findIndex((s) => s.id === 'medium')
-    return medIdx >= 0 ? medIdx : 0
-  }, [stops, value])
 
   const activeStop = stops[currentIdx] ?? stops[0]
   const maxIdx = Math.max(1, stops.length - 1)
