@@ -53,6 +53,7 @@ import {
   normalizeSelectionEndpoints,
   selectionCharLength
 } from '../src/workbench/terminalSelection'
+import { projectJournalItems } from '../src/workbench/agent-chat/journalProjection'
 
 describe('pairing protocol', () => {
   const sampleOffer: PairingOffer = {
@@ -535,5 +536,89 @@ describe('RPC helpers (unwrapForkEnvelope, createUnifiedDiff, createMutationEnve
     })
     expect(reversed).toEqual({ start: { col: 2, row: 3 }, end: { col: 10, row: 5 } })
     expect(selectionCharLength(reversed.start, reversed.end, 80)).toBe(2 * 80 + 9)
+  })
+
+  it('projects canonical orca-new AgentJournalRenderItem bodies ordered by (sequence, sequenceIndex)', () => {
+    const res = projectJournalItems([
+      {
+        itemId: 'i-approval',
+        revision: 2,
+        sequence: 4,
+        observedAt: 1004,
+        body: {
+          kind: 'approval',
+          title: 'Run shell command',
+          toolName: 'Bash',
+          detail: 'pnpm test',
+          options: [
+            { id: 'allow', label: 'Allow', intent: 'allow_once' },
+            { id: 'deny', label: 'Deny', intent: 'reject_once' }
+          ],
+          resolution: { state: 'pending', selectedOptionId: null, resolvedBy: null, resolvedAt: null }
+        }
+      },
+      {
+        itemId: 'i-tool',
+        revision: 1,
+        sequence: 3,
+        observedAt: 1003,
+        body: {
+          kind: 'tool-call',
+          name: 'Read',
+          state: 'completed',
+          input: { file_path: 'src/App.tsx' },
+          output: { head: 'export function App() {}', byteLength: 24, digest: 'abc', truncated: false },
+          durationMs: 42
+        }
+      },
+      {
+        itemId: 'i-user',
+        revision: 1,
+        sequence: 1,
+        observedAt: 1001,
+        body: {
+          kind: 'message',
+          role: 'user',
+          blocks: [{ type: 'text', text: 'Inspect App.tsx' }]
+        }
+      },
+      {
+        itemId: 'i-reason',
+        revision: 1,
+        sequence: 2,
+        sequenceIndex: 0,
+        observedAt: 1002,
+        body: {
+          kind: 'message',
+          role: 'reasoning',
+          state: 'completed',
+          blocks: [{ type: 'text', text: 'Checking imports...' }]
+        }
+      },
+      {
+        itemId: 'i-turn',
+        revision: 1,
+        sequence: 5,
+        observedAt: 1005,
+        body: {
+          kind: 'turn',
+          turnId: 'turn-1',
+          state: 'running',
+          startedAt: 1000
+        }
+      }
+    ])
+
+    expect(res.items.map((x) => x.itemId)).toEqual([
+      'i-user',
+      'i-reason',
+      'i-tool',
+      'i-approval',
+      'i-turn'
+    ])
+    expect(res.pendingApprovals).toHaveLength(1)
+    expect(res.pendingApprovals[0]!.toolName).toBe('Bash')
+    expect(res.streaming).toBe(true)
+    expect(res.activeTurn?.turnId).toBe('turn-1')
   })
 })
