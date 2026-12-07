@@ -388,8 +388,8 @@ export function CommandPalette() {
           </kbd>
         </div>
 
-        {/* Grouped Results */}
-        <div className="flex-1 overflow-y-auto orca-scroll overscroll-contain p-2 space-y-0.5">
+        {/* Grouped Results (p-1.5 = 6px + rounded-[10px] item = 16px outer rounded-2xl concentricity) */}
+        <div className="flex-1 overflow-y-auto orca-scroll overscroll-contain p-1.5 space-y-0.5">
           {filtered.length === 0 ? (
             <div className="py-12 text-center space-y-1">
               <p className="text-xs font-medium text-foreground">No matching commands</p>

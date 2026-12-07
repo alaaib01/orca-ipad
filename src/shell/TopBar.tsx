@@ -292,7 +292,7 @@ export function TopBar({ tier }: TopBarProps) {
                     </div>
                     <p className="text-[11.5px] text-muted-foreground leading-relaxed">
                       Pair with a <code className="font-mono text-foreground">runtime</code> offer
-                      to unlock all 10 Private Fork Studio pages and write operations on your host.
+                      to unlock all 9 Private Fork Studio pages and write operations on your host.
                     </p>
                   </div>
                 </div>
@@ -440,8 +440,8 @@ export function TopBar({ tier }: TopBarProps) {
           )}
         </div>
 
-        {/* Sleek Grouped Action Pill (+ Shell | Agent TUI | Agent Chat) */}
-        <div className="inline-flex items-center h-8 rounded-[9px] bg-card border border-border [box-shadow:var(--shadow-button),var(--highlight-rim)] overflow-hidden divide-x divide-border">
+        {/* Grouped Action Pill (+ Shell | Agent TUI | Agent Chat) */}
+        <div className="inline-flex items-center h-8 rounded-[9px] bg-card border border-transparent [box-shadow:var(--shadow-card),var(--highlight-rim)] overflow-hidden divide-x divide-border">
           <button
             type="button"
             onClick={handleNewTerminal}

@@ -1072,13 +1072,19 @@ export function RightInspector({ tier }: RightInspectorProps) {
     >
       {/* Inspector Tab Bar */}
       <div className="flex items-center justify-between gap-1 px-2 h-10 border-b border-border shrink-0">
-        <div className="flex items-center gap-0.5 overflow-x-auto orca-scroll flex-1 py-1">
+        <div
+          role="tablist"
+          aria-label="Inspector sections"
+          className="flex items-center gap-0.5 overflow-x-auto orca-scroll flex-1 py-1"
+        >
           {INSPECTOR_TABS.map((t) => {
             const active = t.id === tab;
             return (
               <button
                 key={t.id}
                 type="button"
+                role="tab"
+                aria-selected={active}
                 title={t.label}
                 onClick={() => {
                   nativeBridge.haptic('light');
@@ -1087,7 +1093,7 @@ export function RightInspector({ tier }: RightInspectorProps) {
                 className={cn(
                   'flex items-center gap-1 px-2.5 h-7 rounded-[8px] text-[11.5px] font-medium cursor-pointer transition-all shrink-0',
                   active
-                    ? 'bg-card text-foreground border border-border [box-shadow:var(--shadow-card),var(--highlight-rim)]'
+                    ? 'bg-card text-foreground border border-transparent [box-shadow:var(--shadow-card),var(--highlight-rim)]'
                     : 'text-muted-foreground border border-transparent hover-surface hover-text-fg'
                 )}
               >

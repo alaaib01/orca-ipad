@@ -55,10 +55,26 @@
   --ai-action: #7c3aed;
 
   --highlight-rim: inset 0 1px 0 rgba(255, 255, 255, 0.85);
-  --shadow-card: 0 1px 2px rgba(15, 23, 42, 0.05), 0 0 0 1px rgba(15, 23, 42, 0.06);
-  --shadow-popover: 0 12px 32px -8px rgba(15, 23, 42, 0.14), 0 2px 6px rgba(15, 23, 42, 0.06), 0 0 0 1px rgba(15, 23, 42, 0.07);
-  --shadow-modal: 0 24px 64px -16px rgba(15, 23, 42, 0.22), 0 4px 16px rgba(15, 23, 42, 0.08), 0 0 0 1px rgba(15, 23, 42, 0.08);
-  --shadow-button: 0 1px 1px rgba(15, 23, 42, 0.05);
+  --image-outline: oklch(0 0 0 / 0.1);
+  --shadow-card:
+    0px 0px 0px 1px oklch(0 0 0 / 0.06),
+    0px 1px 2px -1px oklch(0 0 0 / 0.06),
+    0px 2px 4px 0px oklch(0 0 0 / 0.04);
+  --shadow-card-hover:
+    0px 0px 0px 1px oklch(0 0 0 / 0.1),
+    0px 2px 4px -1px oklch(0 0 0 / 0.08),
+    0px 4px 8px 0px oklch(0 0 0 / 0.05);
+  --shadow-popover:
+    0px 0px 0px 1px oklch(0 0 0 / 0.075),
+    0px 4px 12px -2px oklch(0 0 0 / 0.08),
+    0px 16px 36px -8px oklch(0 0 0 / 0.14);
+  --shadow-modal:
+    0px 0px 0px 1px oklch(0 0 0 / 0.085),
+    0px 6px 18px -4px oklch(0 0 0 / 0.1),
+    0px 28px 64px -14px oklch(0 0 0 / 0.22);
+  --shadow-button:
+    0px 0px 0px 1px oklch(0 0 0 / 0.05),
+    0px 1px 2px 0px oklch(0 0 0 / 0.05);
 
   --git-lane-0: #2563eb;
   --git-lane-1: #16a34a;
@@ -104,10 +120,18 @@
   --ai-action: #a78bfa;
 
   --highlight-rim: inset 0 1px 0 rgba(255, 255, 255, 0.06);
-  --shadow-card: 0 1px 2px rgba(0, 0, 0, 0.45), 0 0 0 1px rgba(255, 255, 255, 0.055);
-  --shadow-popover: 0 16px 40px -10px rgba(0, 0, 0, 0.65), 0 4px 12px rgba(0, 0, 0, 0.42), 0 0 0 1px rgba(255, 255, 255, 0.085);
-  --shadow-modal: 0 28px 72px -12px rgba(0, 0, 0, 0.78), 0 6px 20px rgba(0, 0, 0, 0.48), 0 0 0 1px rgba(255, 255, 255, 0.1);
-  --shadow-button: 0 1px 2px rgba(0, 0, 0, 0.35);
+  --image-outline: oklch(1 0 0 / 0.1);
+  --shadow-card: 0px 0px 0px 1px oklch(1 0 0 / 0.08);
+  --shadow-card-hover: 0px 0px 0px 1px oklch(1 0 0 / 0.14);
+  --shadow-popover:
+    0px 0px 0px 1px oklch(1 0 0 / 0.095),
+    0px 6px 16px rgba(0, 0, 0, 0.45),
+    0px 20px 44px -10px rgba(0, 0, 0, 0.68);
+  --shadow-modal:
+    0px 0px 0px 1px oklch(1 0 0 / 0.11),
+    0px 8px 24px rgba(0, 0, 0, 0.52),
+    0px 32px 72px -12px rgba(0, 0, 0, 0.78);
+  --shadow-button: 0px 1px 2px rgba(0, 0, 0, 0.35);
 
   --git-lane-0: #60a5fa;
   --git-lane-1: #4ade80;
@@ -174,8 +198,23 @@
   }
 
   button,
-  [role="button"] {
+  [role="button"],
+  [role="tab"] {
     touch-action: manipulation;
+  }
+
+  /* Consistent keyboard focus ring across all interactive controls */
+  :where(button, a, [role="button"], [role="tab"], input, select, textarea):focus-visible {
+    outline: 2px solid color-mix(in srgb, var(--ring) 55%, transparent);
+    outline-offset: -1px;
+  }
+
+  /* Crisp non-scaling icon strokes (1.65px base; explicit strokeWidth props override via 0-specificity :where) */
+  :where(svg.lucide) {
+    stroke-width: 1.65;
+  }
+  :where(svg.lucide *) {
+    vector-effect: non-scaling-stroke;
   }
 
   input,
@@ -188,11 +227,12 @@
 
 /* ==========================================================================
    Architectural Surfaces & Elevation Utilities
+   Shadows for elevation + transparent 1px border for forced-colors safety
    ========================================================================== */
 
 .orca-card {
   background-color: var(--card);
-  border: 1px solid var(--border);
+  border: 1px solid transparent;
   box-shadow: var(--shadow-card), var(--highlight-rim);
 }
 
@@ -206,15 +246,16 @@
   background-color: var(--floating-surface);
   backdrop-filter: blur(24px) saturate(175%);
   -webkit-backdrop-filter: blur(24px) saturate(175%);
-  border: 1px solid var(--border-strong);
+  border: 1px solid transparent;
   box-shadow: var(--shadow-popover), var(--highlight-rim);
   overscroll-behavior: contain;
 }
 
 .orca-modal {
   background-color: var(--card);
-  border: 1px solid var(--border-strong);
+  border: 1px solid transparent;
   box-shadow: var(--shadow-modal), var(--highlight-rim);
+  overscroll-behavior: contain;
 }
 
 .orca-rim {
@@ -225,19 +266,22 @@
   font-variant-numeric: tabular-nums;
 }
 
-/* Subtle ambient mesh glow for PairingView & Empty/Launcher states */
+.orca-content-image {
+  outline: 1px solid var(--image-outline);
+  outline-offset: -1px;
+}
+
+/* Restrained studio lighting vignette (monochrome-first, matches Orca brand) */
 .orca-hero-glow {
   background-image:
-    radial-gradient(64% 52% at 24% 12%, rgba(99, 102, 241, 0.08) 0%, transparent 70%),
-    radial-gradient(56% 48% at 78% 18%, rgba(139, 92, 246, 0.065) 0%, transparent 72%),
-    radial-gradient(60% 45% at 50% 95%, rgba(15, 23, 42, 0.04) 0%, transparent 70%);
+    radial-gradient(60% 45% at 50% 0%, rgba(15, 23, 42, 0.045) 0%, transparent 72%),
+    radial-gradient(50% 40% at 85% 100%, rgba(15, 23, 42, 0.03) 0%, transparent 70%);
 }
 
 .dark .orca-hero-glow {
   background-image:
-    radial-gradient(62% 50% at 20% 10%, rgba(124, 58, 237, 0.14) 0%, transparent 68%),
-    radial-gradient(54% 46% at 82% 16%, rgba(59, 130, 246, 0.1) 0%, transparent 70%),
-    radial-gradient(70% 50% at 50% 100%, rgba(255, 255, 255, 0.03) 0%, transparent 65%);
+    radial-gradient(62% 48% at 50% 0%, rgba(255, 255, 255, 0.045) 0%, transparent 70%),
+    radial-gradient(48% 42% at 82% 14%, rgba(167, 139, 250, 0.065) 0%, transparent 72%);
 }
 
 /* iPadOS Safe-Area Utilities */
@@ -285,8 +329,18 @@
     color: var(--foreground);
   }
   .orca-interactive-card:hover {
-    border-color: var(--border-strong);
+    box-shadow: var(--shadow-card-hover), var(--highlight-rim);
     background-color: var(--surface);
+  }
+  .orca-scroll::-webkit-scrollbar-thumb:hover {
+    background-color: rgba(143, 150, 166, 0.42);
+  }
+  .orca-tab-close-idle {
+    opacity: 0.45;
+  }
+  .group:hover .orca-tab-close-idle,
+  .orca-tab-close-idle:focus-visible {
+    opacity: 1;
   }
 }
 
@@ -308,9 +362,6 @@
 .orca-scroll::-webkit-scrollbar-thumb {
   background-color: rgba(143, 150, 166, 0.22);
   border-radius: 9999px;
-}
-.orca-scroll::-webkit-scrollbar-thumb:hover {
-  background-color: rgba(143, 150, 166, 0.4);
 }
 
 /* Smooth panel transitions */
@@ -538,6 +589,12 @@
 .orca-markdown th {
   background-color: var(--surface);
   font-weight: 600;
+}
+.orca-markdown img {
+  max-width: 100%;
+  border-radius: 8px;
+  outline: 1px solid var(--image-outline);
+  outline-offset: -1px;
 }
 .orca-markdown hr {
   border: 0;

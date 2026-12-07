@@ -99,38 +99,41 @@ function WorkbenchLauncher({
   const activeWorktreeId = useWorkspaceStore((s) => s.activeWorktreeId);
   const activeWorktree = worktrees.find((w) => w.id === activeWorktreeId);
 
-  const cards: LauncherCard[] = [
+  const primaryCards: LauncherCard[] = [
     {
       id: 'agent-terminal',
       title: 'Agent Terminal',
-      subtitle: 'Claude Code / Codex / Gemini TUI in PTY',
+      subtitle: 'Claude Code, Codex, or Gemini CLI inside a persistent PTY',
       badge: 'TUI',
       icon: <Terminal className="w-4 h-4" />,
-      accentClass: 'bg-ai-action/12 text-ai-action border-ai-action/30',
+      accentClass: 'bg-ai-action/12 text-ai-action border-ai-action/25',
       onClick: onNewAgentTerminal,
     },
     {
       id: 'agent',
       title: 'Agent Chat',
-      subtitle: 'Structured AI chat with tools, diffs & approvals',
+      subtitle: 'Structured AI turns with live tool cards, diffs & approvals',
       badge: 'Chat',
       icon: <Bot className="w-4 h-4" />,
-      accentClass: 'bg-ai-action/12 text-ai-action border-ai-action/30',
+      accentClass: 'bg-ai-action/12 text-ai-action border-ai-action/25',
       onClick: onNewAgent,
     },
     {
       id: 'terminal',
       title: 'Shell Terminal',
-      subtitle: 'Persistent remote PTY shell',
+      subtitle: 'Remote PTY shell that survives disconnect & sleep',
       badge: '⌘T',
       icon: <Terminal className="w-4 h-4" />,
-      accentClass: 'bg-foreground/10 text-foreground border-border',
+      accentClass: 'bg-surface text-foreground border-border',
       onClick: onNewTerminal,
     },
+  ];
+
+  const workspaceCards: LauncherCard[] = [
     {
       id: 'git-control',
       title: 'Git Control',
-      subtitle: 'Multi-repo status, branches & policies',
+      subtitle: 'Branches, worktrees, diffs & reviews',
       badge: 'Fork',
       icon: <GitBranch className="w-4 h-4" />,
       accentClass: 'bg-success/12 text-success border-success/25',
@@ -142,7 +145,7 @@ function WorkbenchLauncher({
     {
       id: 'plans',
       title: 'Plans',
-      subtitle: 'Implementation plans & work items',
+      subtitle: 'Work items, board & DAG',
       badge: 'Fork',
       icon: <ListChecks className="w-4 h-4" />,
       accentClass: 'bg-unread/12 text-unread border-unread/25',
@@ -154,7 +157,7 @@ function WorkbenchLauncher({
     {
       id: 'orchestra',
       title: 'Orchestra',
-      subtitle: 'Multi-agent DAG orchestration runs',
+      subtitle: 'Multi-agent runs & workflows',
       badge: 'Fork',
       icon: <Workflow className="w-4 h-4" />,
       accentClass: 'bg-warning/12 text-warning border-warning/25',
@@ -166,7 +169,7 @@ function WorkbenchLauncher({
     {
       id: 'files',
       title: 'Browse Files',
-      subtitle: 'Open repository explorer in inspector',
+      subtitle: 'Remote repository explorer',
       badge: '⌘I',
       icon: <FolderTree className="w-4 h-4" />,
       accentClass: 'bg-surface text-foreground/85 border-border',
@@ -179,62 +182,105 @@ function WorkbenchLauncher({
 
   return (
     <div className="flex-1 min-h-0 overflow-y-auto orca-scroll bg-editor-surface orca-hero-glow flex items-center justify-center p-5 sm:p-8">
-      <div className="w-full max-w-2xl space-y-6">
+      <div className="w-full max-w-3xl space-y-6">
         <div className="flex flex-col items-center text-center space-y-2.5">
-          <div className="w-11 h-11 rounded-[13px] bg-card border border-border [box-shadow:var(--shadow-card),var(--highlight-rim)] flex items-center justify-center text-foreground">
+          <div className="w-11 h-11 rounded-[13px] orca-card flex items-center justify-center text-foreground">
             <OrcaLogo className="w-6 h-6" />
           </div>
           <div className="space-y-1">
             <h2 className="text-[15px] font-semibold tracking-tight text-foreground">
-              Workbench Launcher
+              Workbench
             </h2>
             <p className="text-xs text-muted-foreground max-w-md">
               {activeWorktree
-                ? `Active worktree: ${activeWorktree.branch || activeWorktree.name || activeWorktree.id}`
-                : 'Launch a persistent remote terminal, AI agent, or jump into Fork Studio.'}
+                ? `Active worktree · ${activeWorktree.branch || activeWorktree.name || activeWorktree.id}`
+                : 'Start a remote terminal or AI agent session, or jump into Fork Studio.'}
             </p>
           </div>
         </div>
 
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
-          {cards.map((card) => (
-            <button
-              key={card.id}
-              type="button"
-              onClick={card.onClick}
-              className="group orca-card orca-interactive-card rounded-[13px] p-3.5 text-left flex flex-col gap-3 cursor-pointer"
-            >
-              <div className="flex items-center justify-between gap-2">
+        {/* Primary Session Launchers (3-column balanced row) */}
+        <div className="space-y-2">
+          <div className="px-1 text-[10.5px] font-semibold uppercase tracking-[0.08em] text-muted-foreground">
+            Start Session
+          </div>
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+            {primaryCards.map((card) => (
+              <button
+                key={card.id}
+                type="button"
+                onClick={card.onClick}
+                className="group orca-card orca-interactive-card rounded-[14px] p-4 text-left flex flex-col gap-3 cursor-pointer"
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <span
+                    className={cn(
+                      'w-8 h-8 rounded-[8px] border flex items-center justify-center shrink-0',
+                      card.accentClass
+                    )}
+                  >
+                    {card.icon}
+                  </span>
+                  {card.badge && (
+                    <Badge
+                      variant={card.badge === 'TUI' || card.badge === 'Chat' ? 'ai' : 'outline'}
+                      className="font-mono text-[10px]"
+                    >
+                      {card.badge}
+                    </Badge>
+                  )}
+                </div>
+                <div className="space-y-1 min-w-0">
+                  <div className="flex items-center justify-between gap-1">
+                    <span className="text-[13px] font-semibold tracking-tight text-foreground truncate">
+                      {card.title}
+                    </span>
+                    <ArrowRight className="w-3.5 h-3.5 text-muted-foreground/60 group-hover:text-foreground group-hover:translate-x-0.5 transition-all shrink-0" />
+                  </div>
+                  <p className="text-[11.5px] text-muted-foreground leading-relaxed line-clamp-2">
+                    {card.subtitle}
+                  </p>
+                </div>
+              </button>
+            ))}
+          </div>
+        </div>
+
+        {/* Secondary Workspace & Fork Shortcuts (4-column balanced row, zero orphan) */}
+        <div className="space-y-2">
+          <div className="px-1 text-[10.5px] font-semibold uppercase tracking-[0.08em] text-muted-foreground">
+            Workspaces &amp; Fork Studio
+          </div>
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5">
+            {workspaceCards.map((card) => (
+              <button
+                key={card.id}
+                type="button"
+                onClick={card.onClick}
+                className="group orca-card orca-interactive-card rounded-[12px] p-3 text-left flex items-start gap-2.5 cursor-pointer"
+              >
                 <span
                   className={cn(
-                    'w-8 h-8 rounded-[9px] border flex items-center justify-center shrink-0',
+                    'w-7 h-7 rounded-[7px] border flex items-center justify-center shrink-0 mt-0.5',
                     card.accentClass
                   )}
                 >
                   {card.icon}
                 </span>
-                {card.badge && (
-                  <Badge
-                    variant={card.badge === 'Fork' || card.badge === 'AI' ? 'ai' : 'outline'}
-                    className="font-mono text-[10px]"
-                  >
-                    {card.badge}
-                  </Badge>
-                )}
-              </div>
-              <div className="space-y-0.5 min-w-0">
-                <div className="flex items-center justify-between gap-1">
-                  <span className="text-[13px] font-semibold tracking-tight text-foreground truncate">
-                    {card.title}
-                  </span>
-                  <ArrowRight className="w-3.5 h-3.5 text-muted-foreground/60 group-hover:text-foreground group-hover:translate-x-0.5 transition-all shrink-0" />
+                <div className="min-w-0 flex-1 space-y-0.5">
+                  <div className="flex items-center justify-between gap-1">
+                    <span className="text-[12.5px] font-semibold tracking-tight text-foreground truncate">
+                      {card.title}
+                    </span>
+                    <ArrowRight className="w-3 h-3 text-muted-foreground/55 group-hover:text-foreground group-hover:translate-x-0.5 transition-all shrink-0" />
+                  </div>
+                  <p className="text-[11px] text-muted-foreground leading-snug line-clamp-2">
+                    {card.subtitle}
+                  </p>
                 </div>
-                <p className="text-[11.5px] text-muted-foreground leading-snug line-clamp-2">
-                  {card.subtitle}
-                </p>
-              </div>
-            </button>
-          ))}
+              </button>
+            ))}
+          </div>
         </div>
       </div>
     </div>
@@ -330,33 +376,54 @@ function LeafPane({ paneId, canClosePane }: LeafPaneProps) {
 
       {/* Elevated Per-Pane Tab Strip */}
       <div className="flex items-center justify-between gap-1.5 h-10 px-2 bg-sidebar/90 border-b border-border shrink-0 select-none">
-        <div className="flex items-center gap-1 min-w-0 flex-1 overflow-x-auto orca-scroll py-1">
-          {tabs.map((tab) => {
+        <div
+          role="tablist"
+          aria-label="Open tabs"
+          className="flex items-center gap-1 min-w-0 flex-1 overflow-x-auto orca-scroll py-1"
+        >
+          {tabs.map((tab, idx) => {
             const isTabActive = activeTab?.id === tab.id;
+            const activateThisTab = () => {
+              setActivePane(paneId);
+              setActiveTab(paneId, tab.id);
+              if (tab.hostTabId) {
+                const selector = resolveWorktreeSelector({
+                  worktreeId: tab.worktreeId ?? activeWorktreeId,
+                  cwd: tab.cwd ?? activeWorktreePath,
+                });
+                if (selector) {
+                  void sessionTabsApi
+                    .activate(selector, tab.hostTabId, tab.hostLeafId)
+                    .catch(() => {});
+                }
+              }
+            };
             return (
               <div
                 key={tab.id}
                 role="tab"
+                tabIndex={isTabActive ? 0 : -1}
                 aria-selected={isTabActive}
-                onClick={() => {
-                  setActivePane(paneId);
-                  setActiveTab(paneId, tab.id);
-                  if (tab.hostTabId) {
-                    const selector = resolveWorktreeSelector({
-                      worktreeId: tab.worktreeId ?? activeWorktreeId,
-                      cwd: tab.cwd ?? activeWorktreePath,
-                    });
-                    if (selector) {
-                      void sessionTabsApi
-                        .activate(selector, tab.hostTabId, tab.hostLeafId)
-                        .catch(() => {});
-                    }
+                title={tab.title}
+                onClick={activateThisTab}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' || e.key === ' ') {
+                    e.preventDefault();
+                    activateThisTab();
+                  } else if (e.key === 'ArrowRight' && tabs.length > 1) {
+                    e.preventDefault();
+                    const next = tabs[(idx + 1) % tabs.length];
+                    setActiveTab(paneId, next.id);
+                  } else if (e.key === 'ArrowLeft' && tabs.length > 1) {
+                    e.preventDefault();
+                    const prev = tabs[(idx - 1 + tabs.length) % tabs.length];
+                    setActiveTab(paneId, prev.id);
                   }
                 }}
                 className={cn(
-                  'group flex items-center gap-1.5 h-7 pl-2.5 pr-1.5 rounded-[8px] text-xs cursor-pointer transition-all shrink-0 max-w-[196px]',
+                  'group flex items-center gap-1.5 h-7 ps-2 pe-1.5 rounded-[8px] text-xs cursor-pointer transition-all shrink-0 max-w-[204px]',
                   isTabActive
-                    ? 'bg-card text-foreground border border-border [box-shadow:var(--shadow-card),var(--highlight-rim)] font-medium'
+                    ? 'bg-card text-foreground border border-transparent [box-shadow:var(--shadow-card),var(--highlight-rim)] font-medium'
                     : 'text-muted-foreground border border-transparent hover-surface hover-text-fg'
                 )}
               >
@@ -386,7 +453,10 @@ function LeafPane({ paneId, canClosePane }: LeafPaneProps) {
                     nativeBridge.haptic('light');
                     closeTab(paneId, tab.id);
                   }}
-                  className="p-0.5 rounded-md hover:bg-muted text-muted-foreground hover-text-fg cursor-pointer shrink-0 transition-colors"
+                  className={cn(
+                    'p-0.5 rounded-md hover:bg-muted text-muted-foreground hover-text-fg cursor-pointer shrink-0 transition-opacity transition-colors',
+                    !isTabActive && 'orca-tab-close-idle'
+                  )}
                 >
                   <X className="w-3 h-3" />
                 </button>

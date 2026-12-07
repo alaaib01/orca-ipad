@@ -1,4 +1,4 @@
-import React, { useEffect } from 'react';
+import React, { useEffect, useId, useRef } from 'react';
 import { AlertCircle, Loader2, X } from 'lucide-react';
 
 export function cn(...classes: Array<string | false | null | undefined>): string {
@@ -37,28 +37,40 @@ const BUTTON_SIZES: Record<ButtonSize, string> = {
   touch: 'min-h-[44px] px-4 text-sm gap-2 rounded-[11px]',
 };
 
+/* Optical alignment: 2px tighter leading padding when an icon precedes text */
+const BUTTON_SIZES_WITH_ICON: Record<ButtonSize, string> = {
+  xs: 'h-7 ps-2 pe-2.5 text-[11.5px] gap-1.5 rounded-[7px]',
+  sm: 'h-8 ps-2.5 pe-3 text-xs gap-1.5 rounded-[8px]',
+  md: 'h-9 ps-3 pe-3.5 text-[13px] gap-1.5 rounded-[10px]',
+  touch: 'min-h-[44px] ps-3.5 pe-4 text-sm gap-2 rounded-[11px]',
+};
+
 export const Button = React.forwardRef<HTMLButtonElement, ButtonProps>(
-  ({ className, variant = 'secondary', size = 'sm', loading, icon, disabled, children, ...props }, ref) => (
-    <button
-      ref={ref}
-      type={props.type ?? 'button'}
-      disabled={disabled || loading}
-      className={cn(
-        'inline-flex items-center justify-center font-medium whitespace-nowrap select-none cursor-pointer transition-[background-color,color,border-color,opacity,transform] duration-150 active:scale-[0.985] disabled:opacity-45 disabled:pointer-events-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40',
-        BUTTON_VARIANTS[variant],
-        BUTTON_SIZES[size],
-        className
-      )}
-      {...props}
-    >
-      {loading ? (
-        <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
-      ) : icon ? (
-        <span className="shrink-0 flex items-center -ml-0.5">{icon}</span>
-      ) : null}
-      {children}
-    </button>
-  )
+  ({ className, variant = 'secondary', size = 'sm', loading, icon, disabled, children, ...props }, ref) => {
+    const hasLeadingIcon = Boolean(loading || icon);
+    const hasText = children !== undefined && children !== null && children !== false;
+    return (
+      <button
+        ref={ref}
+        type={props.type ?? 'button'}
+        disabled={disabled || loading}
+        className={cn(
+          'inline-flex items-center justify-center font-medium whitespace-nowrap select-none cursor-pointer transition-[background-color,color,border-color,opacity,transform] duration-150 active:scale-[0.985] disabled:opacity-45 disabled:pointer-events-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/45',
+          BUTTON_VARIANTS[variant],
+          hasLeadingIcon && hasText ? BUTTON_SIZES_WITH_ICON[size] : BUTTON_SIZES[size],
+          className
+        )}
+        {...props}
+      >
+        {loading ? (
+          <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
+        ) : icon ? (
+          <span className="shrink-0 flex items-center">{icon}</span>
+        ) : null}
+        {children}
+      </button>
+    );
+  }
 );
 Button.displayName = 'Button';
 
@@ -181,8 +193,8 @@ export function SegmentedControl<T extends string>({
               fullWidth && 'flex-1',
               size === 'sm' ? 'h-7 px-2.5 text-xs rounded-[7px]' : 'h-9 px-3.5 text-[13px] rounded-[9px]',
               active
-                ? 'bg-card text-foreground [box-shadow:var(--shadow-card),var(--highlight-rim)]'
-                : 'text-muted-foreground hover-text-fg'
+                ? 'bg-card text-foreground border border-transparent [box-shadow:var(--shadow-card),var(--highlight-rim)]'
+                : 'text-muted-foreground border border-transparent hover-text-fg'
             )}
           >
             {opt.icon}
@@ -250,19 +262,13 @@ export function EmptyState({ icon, title, description, action, compact, classNam
       )}
     >
       {icon && (
-        <div className="relative flex items-center justify-center">
-          <div
-            aria-hidden="true"
-            className="absolute -inset-4 rounded-full bg-ai-action/10 dark:bg-ai-action/14 blur-xl pointer-events-none"
-          />
-          <div
-            className={cn(
-              'relative flex items-center justify-center text-foreground/80 bg-card border border-border [box-shadow:var(--shadow-card),var(--highlight-rim)]',
-              compact ? 'w-10 h-10 rounded-[12px]' : 'w-12 h-12 rounded-[14px]'
-            )}
-          >
-            {icon}
-          </div>
+        <div
+          className={cn(
+            'flex items-center justify-center text-muted-foreground orca-card',
+            compact ? 'w-10 h-10 rounded-[11px]' : 'w-12 h-12 rounded-[13px]'
+          )}
+        >
+          {icon}
         </div>
       )}
       <div className="space-y-1 max-w-xs">
@@ -367,13 +373,30 @@ export function Modal({
   children,
   footer,
 }: ModalProps) {
+  const titleId = useId();
+  const dialogRef = useRef<HTMLDivElement>(null);
+  const previousFocusRef = useRef<HTMLElement | null>(null);
+
   useEffect(() => {
     if (!open) return;
+    previousFocusRef.current =
+      document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    const raf = requestAnimationFrame(() => {
+      const dialog = dialogRef.current;
+      if (!dialog) return;
+      if (!dialog.contains(document.activeElement)) {
+        dialog.focus();
+      }
+    });
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') onClose();
     };
     window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
+    return () => {
+      cancelAnimationFrame(raf);
+      window.removeEventListener('keydown', onKey);
+      previousFocusRef.current?.focus();
+    };
   }, [open, onClose]);
 
   if (!open) return null;
@@ -386,17 +409,24 @@ export function Modal({
       }}
     >
       <div
+        ref={dialogRef}
+        tabIndex={-1}
         role="dialog"
         aria-modal="true"
+        aria-labelledby={title ? titleId : undefined}
         className={cn(
-          'w-full rounded-2xl orca-modal overflow-hidden flex flex-col max-h-[85vh] animate-orca-in',
+          'w-full rounded-2xl orca-modal overflow-hidden flex flex-col max-h-[85vh] animate-orca-in focus:outline-none',
           maxWidthClass
         )}
       >
         {(title || subtitle) && (
           <div className="flex items-center justify-between gap-3 px-5 py-3.5 border-b border-border bg-sidebar/40">
             <div className="min-w-0">
-              {title && <h3 className="text-[14px] font-semibold tracking-tight text-foreground truncate">{title}</h3>}
+              {title && (
+                <h3 id={titleId} className="text-[14px] font-semibold tracking-tight text-foreground truncate">
+                  {title}
+                </h3>
+              )}
               {subtitle && <p className="text-xs text-muted-foreground truncate mt-0.5">{subtitle}</p>}
             </div>
             <IconButton label="Close modal" size="xs" onClick={onClose}>

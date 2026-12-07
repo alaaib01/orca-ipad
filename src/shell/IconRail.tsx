@@ -123,7 +123,7 @@ export function IconRail() {
           setActiveView('workbench');
           setForkMenuOpen(false);
         }}
-        className="w-10 h-10 mb-2.5 rounded-[11px] flex items-center justify-center bg-card border border-border [box-shadow:var(--shadow-card),var(--highlight-rim)] hover:bg-surface active:scale-[0.96] transition-all cursor-pointer shrink-0 text-foreground"
+        className="w-10 h-10 mb-2.5 rounded-[11px] flex items-center justify-center orca-card hover:bg-surface active:scale-[0.96] transition-all cursor-pointer shrink-0 text-foreground"
       >
         <OrcaLogo className="w-[22px] h-[22px]" />
       </button>
@@ -148,14 +148,14 @@ export function IconRail() {
               className={cn(
                 'relative w-10 h-8 rounded-[9px] flex items-center justify-center transition-all duration-150 cursor-pointer shrink-0 active:scale-[0.95]',
                 isActive
-                  ? 'bg-surface text-foreground border border-border [box-shadow:var(--shadow-card),var(--highlight-rim)]'
+                  ? 'bg-surface text-foreground border border-transparent [box-shadow:var(--shadow-card),var(--highlight-rim)]'
                   : 'text-muted-foreground border border-transparent hover-surface hover-text-fg'
               )}
             >
               {isActive && (
-                <span className="absolute -left-[7px] top-1.5 bottom-1.5 w-[3px] rounded-r-full bg-foreground shadow-[0_0_8px_rgba(255,255,255,0.45)]" />
+                <span className="absolute -left-[7px] top-1.5 bottom-1.5 w-[3px] rounded-r-full bg-foreground dark:shadow-[0_0_8px_rgba(255,255,255,0.35)]" />
               )}
-              <Icon className="w-[17px] h-[17px]" strokeWidth={isActive ? 2.1 : 1.75} />
+              <Icon className="w-[17px] h-[17px]" strokeWidth={isActive ? 2 : 1.65} />
             </button>
           );
         })}
@@ -261,7 +261,7 @@ export function IconRail() {
           className={cn(
             'relative w-10 h-9 rounded-[10px] flex items-center justify-center transition-all duration-150 cursor-pointer active:scale-[0.95]',
             activeView === 'settings'
-              ? 'bg-surface text-foreground border border-border [box-shadow:var(--shadow-card),var(--highlight-rim)]'
+              ? 'bg-surface text-foreground border border-transparent [box-shadow:var(--shadow-card),var(--highlight-rim)]'
               : 'text-muted-foreground border border-transparent hover-surface hover-text-fg'
           )}
         >
@@ -279,7 +279,7 @@ export function IconRail() {
         </div>
       </div>
 
-      {/* Floating Glass Fork Studio Popover (All 10 Private Fork Pages) */}
+      {/* Floating Glass Fork Studio Popover */}
       {forkMenuOpen && (
         <div
           ref={forkMenuRef}
@@ -316,7 +316,7 @@ export function IconRail() {
             </button>
           </div>
 
-          <div className="flex-1 overflow-y-auto orca-scroll overscroll-contain p-2.5 space-y-3">
+          <div className="flex-1 overflow-y-auto orca-scroll overscroll-contain p-1.5 space-y-2.5">
             {enabledForkGroups.map((group) => (
               <div key={group.key} className="space-y-1">
                 <div className="flex items-center justify-between px-2 pb-0.5">

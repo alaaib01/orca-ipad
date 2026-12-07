@@ -731,7 +731,7 @@ export function ContextSidebar({ tier, onNavigate }: ContextSidebarProps) {
           )}
         </section>
 
-        {/* Prominent Private Fork Studio Section (All 10 Pages) */}
+        {/* Private Fork Studio Section */}
         {visibleForkGroups.length > 0 && (
           <section className="space-y-2.5 pt-3 border-t border-border">
             <div className="flex items-center justify-between px-1.5">
@@ -788,7 +788,7 @@ export function ContextSidebar({ tier, onNavigate }: ContextSidebarProps) {
                               className={cn(
                                 'relative w-full flex items-center gap-2.5 px-2.5 min-h-[36px] py-1.5 rounded-[9px] text-xs transition-all cursor-pointer',
                                 isActive
-                                  ? 'bg-card text-foreground border border-ai-action/30 [box-shadow:var(--shadow-card),var(--highlight-rim)] font-medium'
+                                  ? 'bg-card text-foreground border border-ai-action/35 [box-shadow:var(--highlight-rim)] font-medium'
                                   : 'text-foreground/85 border border-transparent hover-surface'
                               )}
                             >
@@ -830,7 +830,7 @@ export function ContextSidebar({ tier, onNavigate }: ContextSidebarProps) {
             className={cn(
               'w-full flex items-center gap-2.5 px-2.5 min-h-[36px] rounded-[9px] text-xs font-medium cursor-pointer transition-all',
               activeView === 'bots'
-                ? 'bg-card text-foreground border border-border [box-shadow:var(--shadow-card)]'
+                ? 'bg-card text-foreground border border-transparent [box-shadow:var(--shadow-card),var(--highlight-rim)]'
                 : 'text-foreground/80 border border-transparent hover-surface'
             )}
           >

@@ -100,11 +100,13 @@ export function PairingView() {
 
   const handlePaste = async () => {
     try {
-      const text = await navigator.clipboard.readText();
+      const text = await nativeBridge.readText();
       if (text) {
         nativeBridge.haptic('light');
         setPairingInput(text.trim());
         setLocalError(null);
+      } else {
+        setLocalError('Clipboard is empty. Copy a pairing URL from your Orca host first.');
       }
     } catch {
       setLocalError(
@@ -159,12 +161,12 @@ export function PairingView() {
           <div className="lg:col-span-7 space-y-6">
             <div className="space-y-3.5">
               <div className="inline-flex items-center gap-2.5">
-                <div className="w-12 h-12 rounded-[14px] bg-card border border-border [box-shadow:var(--shadow-card),var(--highlight-rim)] flex items-center justify-center shrink-0 text-foreground">
+                <div className="w-12 h-12 rounded-[14px] orca-card flex items-center justify-center shrink-0 text-foreground">
                   <OrcaLogo className="w-7 h-7" />
                 </div>
                 <div className="flex flex-wrap items-center gap-2">
                   <Badge variant="outline" className="font-mono text-[10.5px]">
-                    iPadOS Workstation
+                    {nativeBridge.isNativeMac ? 'macOS Workstation' : 'iPadOS Workstation'}
                   </Badge>
                   <Badge variant="success" className="font-mono text-[10.5px]">
                     <Lock className="w-3 h-3" />
@@ -175,7 +177,7 @@ export function PairingView() {
 
               <div className="space-y-1.5">
                 <h1 className="text-2xl sm:text-3xl font-semibold tracking-tight text-foreground">
-                  Orca for iPad
+                  {nativeBridge.isNativeMac ? 'Orca Remote' : 'Orca for iPad'}
                 </h1>
                 <p className="text-sm text-muted-foreground leading-relaxed max-w-xl">
                   Connect to your Mac or Linux Orca host over LAN or Tailscale for
@@ -248,7 +250,7 @@ export function PairingView() {
                     <code className="font-mono text-[11px] px-1.5 py-0.5 rounded-md bg-surface border border-border text-foreground">
                       orca serve --pairing-address &lt;ip&gt;
                     </code>{' '}
-                    to unlock all 10 Fork Studio pages &amp; write operations.
+                    to unlock all 9 Fork Studio pages &amp; write operations.
                   </span>
                 </div>
               </div>
@@ -491,7 +493,7 @@ export function PairingView() {
             <div className="flex items-center justify-center gap-2 text-[11.5px] text-muted-foreground text-center px-2">
               <ShieldCheck className="w-4 h-4 text-success shrink-0" />
               <span>
-                Credentials stored in iPadOS Keychain · Remote terminals &amp;
+                Credentials stored in {nativeBridge.isNativeMac ? 'macOS' : 'iPadOS'} Keychain · Remote terminals &amp;
                 agents stay alive continuously.
               </span>
             </div>
