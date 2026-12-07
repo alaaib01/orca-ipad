@@ -161,37 +161,45 @@ final class NativeBridge: NSObject, WKScriptMessageHandler {
     }
 
     func dispatchLifecycle(_ event: String) {
-        guard let webView, let url = webView.url, AppSchemeHandler.isAppURL(url) else { return }
         guard let encoded = encodeJSONString(event) else { return }
         let js = """
         window.__orcaNativeEvent && window.__orcaNativeEvent('lifecycle', \(encoded));
         window.__orcaNative && window.__orcaNative.dispatchLifecycle && window.__orcaNative.dispatchLifecycle(\(encoded));
         """
-        webView.evaluateJavaScript(js, completionHandler: nil)
+        DispatchQueue.main.async { [weak self] in
+            guard let webView = self?.webView, let url = webView.url, AppSchemeHandler.isAppURL(url) else { return }
+            webView.evaluateJavaScript(js, completionHandler: nil)
+        }
     }
 
     func dispatchShortcut(key: String, meta: Bool = true, shift: Bool = false, command: String? = nil) {
-        guard let webView, let url = webView.url, AppSchemeHandler.isAppURL(url) else { return }
         var dict: [String: Any] = ["key": key, "meta": meta, "shift": shift]
         if let command {
             dict["command"] = command
         }
-        guard let data = try? JSONSerialization.data(withJSONObject: dict),
+        guard JSONSerialization.isValidJSONObject(dict),
+              let data = try? JSONSerialization.data(withJSONObject: dict),
               let json = String(data: data, encoding: .utf8) else { return }
         let js = """
         window.__orcaNativeEvent && window.__orcaNativeEvent('hardwareShortcut', \(json));
         window.__orcaNative && window.__orcaNative.dispatchShortcut && window.__orcaNative.dispatchShortcut(\(json));
         """
-        webView.evaluateJavaScript(js, completionHandler: nil)
+        DispatchQueue.main.async { [weak self] in
+            guard let webView = self?.webView, let url = webView.url, AppSchemeHandler.isAppURL(url) else { return }
+            webView.evaluateJavaScript(js, completionHandler: nil)
+        }
     }
 
     func dispatchPushTapped(_ userInfo: [AnyHashable: Any]) {
-        guard let webView, let url = webView.url, AppSchemeHandler.isAppURL(url) else { return }
         var dict: [String: Any] = [:]
         if let orca = userInfo["orca"] as? [String: Any] {
             for (k, v) in orca {
-                if v is String || v is Int || v is Double || v is Bool {
-                    dict[k] = v
+                if let s = v as? String {
+                    dict[k] = s
+                } else if let b = v as? Bool {
+                    dict[k] = b
+                } else if let n = v as? NSNumber, n.doubleValue.isFinite {
+                    dict[k] = n
                 }
             }
         }
@@ -200,16 +208,17 @@ final class NativeBridge: NSObject, WKScriptMessageHandler {
             if let title = alert["title"] as? String { dict["title"] = title }
             if let body = alert["body"] as? String { dict["body"] = body }
         }
-        guard let data = try? JSONSerialization.data(withJSONObject: dict),
+        guard JSONSerialization.isValidJSONObject(dict),
+              let data = try? JSONSerialization.data(withJSONObject: dict),
               let json = String(data: data, encoding: .utf8) else { return }
         let js = "window.__orcaNativeEvent && window.__orcaNativeEvent('pushTapped', \(json));"
-        DispatchQueue.main.async {
+        DispatchQueue.main.async { [weak self] in
+            guard let webView = self?.webView, let url = webView.url, AppSchemeHandler.isAppURL(url) else { return }
             webView.evaluateJavaScript(js, completionHandler: nil)
         }
     }
 
     private func resolveJS(requestId: String, result: Any?, error: String?) {
-        guard let webView else { return }
         guard let reqIdJS = encodeJSONString(requestId) else { return }
         let resultJS: String
         if let result {
@@ -217,7 +226,12 @@ final class NativeBridge: NSObject, WKScriptMessageHandler {
                 resultJS = encodeJSONString(str) ?? "null"
             } else if let bool = result as? Bool {
                 resultJS = bool ? "true" : "false"
-            } else if let data = try? JSONSerialization.data(withJSONObject: result),
+            } else if let num = result as? Int {
+                resultJS = String(num)
+            } else if let dbl = result as? Double, dbl.isFinite {
+                resultJS = String(dbl)
+            } else if JSONSerialization.isValidJSONObject(result),
+                      let data = try? JSONSerialization.data(withJSONObject: result),
                       let encoded = String(data: data, encoding: .utf8) {
                 resultJS = encoded
             } else {
@@ -228,8 +242,8 @@ final class NativeBridge: NSObject, WKScriptMessageHandler {
         }
         let errorJS = error.flatMap { encodeJSONString($0) } ?? "undefined"
         let js = "window.__orcaNativeResolve && window.__orcaNativeResolve(\(reqIdJS), \(resultJS), \(errorJS));"
-        DispatchQueue.main.async {
-            webView.evaluateJavaScript(js, completionHandler: nil)
+        DispatchQueue.main.async { [weak self] in
+            self?.webView?.evaluateJavaScript(js, completionHandler: nil)
         }
     }
 

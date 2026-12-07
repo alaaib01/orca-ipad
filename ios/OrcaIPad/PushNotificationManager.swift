@@ -101,29 +101,24 @@ final class PushNotificationManager: NSObject, UNUserNotificationCenterDelegate 
     func registerForPush(completion: @escaping (Result<PushRegistrationResult, Error>) -> Void) {
         let center = UNUserNotificationCenter.current()
         center.requestAuthorization(options: [.alert, .sound, .badge]) { [weak self] granted, error in
-            guard let self else { return }
-            if let error {
-                self.lastError = error.localizedDescription
-                DispatchQueue.main.async {
-                    completion(.failure(error))
-                }
-                return
-            }
-            guard granted else {
-                let err = NSError(
-                    domain: "OrcaPush",
-                    code: 1,
-                    userInfo: [NSLocalizedDescriptionKey: "push_denied: Notifications permission denied in System Settings."]
-                )
-                self.lastError = err.localizedDescription
-                DispatchQueue.main.async {
-                    completion(.failure(err))
-                }
-                return
-            }
-
-            DispatchQueue.main.async { [weak self] in
+            DispatchQueue.main.async {
                 guard let self else { return }
+                if let error {
+                    self.lastError = error.localizedDescription
+                    completion(.failure(error))
+                    return
+                }
+                guard granted else {
+                    let err = NSError(
+                        domain: "OrcaPush",
+                        code: 1,
+                        userInfo: [NSLocalizedDescriptionKey: "push_denied: Notifications permission denied in System Settings."]
+                    )
+                    self.lastError = err.localizedDescription
+                    completion(.failure(err))
+                    return
+                }
+
                 if let cached = self.cachedToken, !cached.isEmpty {
                     completion(.success(PushRegistrationResult(
                         token: cached,
@@ -177,32 +172,33 @@ final class PushNotificationManager: NSObject, UNUserNotificationCenterDelegate 
 
     func getStatus(completion: @escaping ([String: Any]) -> Void) {
         UNUserNotificationCenter.current().getNotificationSettings { [weak self] settings in
-            guard let self else { return }
-            let authStr: String
-            switch settings.authorizationStatus {
-            case .authorized: authStr = "authorized"
-            case .provisional: authStr = "provisional"
-            case .denied: authStr = "denied"
-            case .notDetermined: authStr = "notDetermined"
-            #if os(iOS)
-            case .ephemeral: authStr = "ephemeral"
-            #endif
-            @unknown default: authStr = "unknown"
-            }
-
-            var payload: [String: Any] = [
-                "authorizationStatus": authStr,
-                "apnsEnvironment": self.apnsEnvironment,
-                "bundleId": self.bundleId,
-                "hasToken": self.cachedToken != nil,
-            ]
-            if let tok = self.cachedToken, tok.count >= 12 {
-                payload["tokenPreview"] = "\(tok.prefix(6))…\(tok.suffix(6))"
-            }
-            if let err = self.lastError {
-                payload["lastError"] = err
-            }
+            let authStatus = settings.authorizationStatus
             DispatchQueue.main.async {
+                guard let self else { return }
+                let authStr: String
+                switch authStatus {
+                case .authorized: authStr = "authorized"
+                case .provisional: authStr = "provisional"
+                case .denied: authStr = "denied"
+                case .notDetermined: authStr = "notDetermined"
+                #if os(iOS)
+                case .ephemeral: authStr = "ephemeral"
+                #endif
+                @unknown default: authStr = "unknown"
+                }
+
+                var payload: [String: Any] = [
+                    "authorizationStatus": authStr,
+                    "apnsEnvironment": self.apnsEnvironment,
+                    "bundleId": self.bundleId,
+                    "hasToken": self.cachedToken != nil,
+                ]
+                if let tok = self.cachedToken, tok.count >= 12 {
+                    payload["tokenPreview"] = "\(tok.prefix(6))…\(tok.suffix(6))"
+                }
+                if let err = self.lastError {
+                    payload["lastError"] = err
+                }
                 completion(payload)
             }
         }
@@ -242,7 +238,9 @@ final class PushNotificationManager: NSObject, UNUserNotificationCenterDelegate 
         willPresent notification: UNNotification,
         withCompletionHandler completionHandler: @escaping (UNNotificationPresentationOptions) -> Void
     ) {
-        completionHandler([.banner, .list, .sound, .badge])
+        DispatchQueue.main.async {
+            completionHandler([.banner, .list, .sound, .badge])
+        }
     }
 
     func userNotificationCenter(
@@ -251,8 +249,10 @@ final class PushNotificationManager: NSObject, UNUserNotificationCenterDelegate 
         withCompletionHandler completionHandler: @escaping () -> Void
     ) {
         let userInfo = response.notification.request.content.userInfo
-        bridge?.dispatchPushTapped(userInfo)
-        clearBadge()
-        completionHandler()
+        DispatchQueue.main.async { [weak self] in
+            self?.bridge?.dispatchPushTapped(userInfo)
+            self?.clearBadge()
+            completionHandler()
+        }
     }
 }
