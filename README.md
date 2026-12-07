@@ -2,7 +2,7 @@
 
 A dedicated, iPad-first engineering workstation for connecting to a **single remote Orca host** (Orca Desktop or headless `orcad` / `orca serve`). All terminals, AI coding agents, provider subscriptions, git/worktree operations, file edits, and private fork workflows execute on the remote host and survive iPad disconnection or suspension.
 
-See [FEATURES.md](./FEATURES.md) for the complete Orca feature parity checklist and [IMPLEMENTATION.md](./IMPLEMENTATION.md) for architecture and wire-protocol details.
+See [FEATURES.md](./FEATURES.md) for the complete Orca feature parity checklist, [IMPLEMENTATION.md](./IMPLEMENTATION.md) for architecture and wire-protocol details, and [DEVELOPER_GUIDE.md](./DEVELOPER_GUIDE.md) for the AI agent developer guide.
 
 ---
 
