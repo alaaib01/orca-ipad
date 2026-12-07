@@ -572,18 +572,17 @@ function LeafPane({ paneId, canClosePane }: LeafPaneProps) {
     if (!pendingCloseTab) return;
     const tab = pendingCloseTab;
     setClosingTab(true);
+    setPendingCloseTab(null);
+    // Unmount and dismiss locally FIRST so TerminalPane/hostSessionSync cannot race or respawn on exit
+    closeTab(paneId, tab.id);
     try {
       if (tab.kind === 'terminal' && tab.terminalId) {
-        await terminalApi.closeTab(tab.terminalId).catch(() =>
-          terminalApi.close(tab.terminalId!).catch(() => {})
-        );
+        await terminalApi.close(tab.terminalId).catch(() => {});
       } else if (tab.kind === 'agent-session' && tab.sessionId) {
         await agentApi.close(tab.sessionId).catch(() => {});
       }
     } finally {
-      closeTab(paneId, tab.id);
       setClosingTab(false);
-      setPendingCloseTab(null);
     }
   };
 
