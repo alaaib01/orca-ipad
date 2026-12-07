@@ -1,9 +1,15 @@
-import React, { memo, useCallback, useEffect, useRef, useState } from 'react';
+import React, { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import MarkdownIt from 'markdown-it';
+import ReactMarkdown, { type Components } from 'react-markdown';
+import remarkGfm from 'remark-gfm';
+import remarkMath from 'remark-math';
+import rehypeKatex from 'rehype-katex';
+import 'katex/dist/katex.min.css';
 import { cn } from './ui';
 import { nativeBridge } from '@/native/bridge';
 import { safeHttpUrl } from './safeUrl';
 import { workspaceFileLocation } from '@/workbench/agent-chat/transcript/filePath';
+import { MermaidBlock } from './MermaidBlock';
 
 function escapeHtml(str: string): string {
   return str
@@ -264,83 +270,124 @@ function openTarget(el: HTMLElement | null | undefined): { path: string; line?: 
   return Number.isInteger(line) && line > 0 ? { path, line } : { path };
 }
 
+const REMARK_PLUGINS = [remarkGfm, remarkMath];
+const REHYPE_PLUGINS = [rehypeKatex];
+
 export function MarkdownView({ content, className, onOpenFile, worktreeRoot }: MarkdownViewProps) {
   const canOpenFile = Boolean(onOpenFile);
-  // A nested fence just copied. Feedback is a React-owned toast, so the streamed HTML is never mutated.
-  const [copiedNested, setCopiedNested] = useState(false);
-  const copiedTimer = useRef<number | undefined>(undefined);
-  const mounted = useRef(true);
-  useEffect(() => {
-    mounted.current = true;
-    return () => {
-      mounted.current = false;
-      window.clearTimeout(copiedTimer.current);
-    };
-  }, []);
-  const segments = React.useMemo(
-    () => segmentMarkdown(content, canOpenFile, worktreeRoot),
-    [content, canOpenFile, worktreeRoot]
-  );
 
-  const open = useCallback(
-    (el: HTMLElement | null | undefined): boolean => {
-      const target = openTarget(el);
-      if (!target || !onOpenFile) return false;
-      if (target.line) onOpenFile(target.path, target.line);
-      else onOpenFile(target.path);
-      return true;
-    },
-    [onOpenFile]
-  );
-
-  const handleKeyDown = useCallback(
-    (e: React.KeyboardEvent<HTMLDivElement>) => {
-      if (e.key !== 'Enter' && e.key !== ' ') return;
-      const el = (e.target as HTMLElement | null)?.closest<HTMLElement>('[data-open-file]');
-      if (open(el)) e.preventDefault();
-    },
-    [open]
-  );
-
-  const handleClick = useCallback(
-    (e: React.MouseEvent<HTMLDivElement>) => {
-      const target = e.target as HTMLElement | null;
-      const copyEl = target?.closest<HTMLElement>(`[${NESTED_COPY_ATTR}]`);
-      if (copyEl && e.currentTarget.contains(copyEl)) {
-        const text = copyEl.parentElement?.querySelector('pre')?.textContent;
-        if (text != null) {
-          void nativeBridge
-            .copyText(text)
-            .then((ok) => {
-              if (!ok) return;
-              nativeBridge.haptic('success');
-              if (!mounted.current) return;
-              setCopiedNested(true);
-              window.clearTimeout(copiedTimer.current);
-              copiedTimer.current = window.setTimeout(() => setCopiedNested(false), 1400);
-            })
-            .catch(() => {});
+  const components = useMemo<Components>(
+    () => ({
+      a({ href, children }) {
+        const rawHref = typeof href === 'string' ? href : '';
+        const loc = canOpenFile
+          ? rawHref && !isHttpUrl(rawHref)
+            ? workspaceFileLocation(safeDecode(rawHref) ?? rawHref, worktreeRoot)
+            : null
+          : null;
+        if (loc && onOpenFile) {
+          return (
+            <a
+              role="button"
+              tabIndex={0}
+              data-open-file={loc.path}
+              data-open-line={loc.line ? String(loc.line) : undefined}
+              className="orca-md-filelink cursor-pointer underline underline-offset-2"
+              onClick={(e) => {
+                e.preventDefault();
+                if (loc.line) onOpenFile(loc.path, loc.line);
+                else onOpenFile(loc.path);
+              }}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' || e.key === ' ') {
+                  e.preventDefault();
+                  if (loc.line) onOpenFile(loc.path, loc.line);
+                  else onOpenFile(loc.path);
+                }
+              }}
+            >
+              {children}
+            </a>
+          );
         }
-        return;
-      }
-      if (open(target?.closest<HTMLElement>('[data-open-file]'))) e.preventDefault();
-    },
-    [open]
+        if (isHttpUrl(rawHref)) {
+          return (
+            <a href={rawHref} target="_blank" rel="noopener noreferrer">
+              {children}
+            </a>
+          );
+        }
+        return <span>{children}</span>;
+      },
+      img({ alt, src }) {
+        const safeSrc = typeof src === 'string' && isHttpUrl(src) ? src : null;
+        if (!safeSrc) return <span>{alt || ''}</span>;
+        return (
+          <span>
+            {alt ? `${alt} ` : ''}
+            <a href={safeSrc} target="_blank" rel="noopener noreferrer">
+              [image link]
+            </a>
+          </span>
+        );
+      },
+      pre({ children }) {
+        return <>{children}</>;
+      },
+      code({ className: codeClassName, children }) {
+        const match = /language-([^\s]+)/.exec(codeClassName || '');
+        const text = String(children ?? '').replace(/\n$/, '');
+        const isBlock = Boolean(match) || text.includes('\n');
+
+        if (isBlock) {
+          const lang = (match?.[1] ?? '').toLowerCase();
+          if (lang === 'mermaid') {
+            return <MermaidBlock code={text} />;
+          }
+          return <CodeBlock lang={lang} code={text} />;
+        }
+
+        const loc = canOpenFile ? workspaceFileLocation(text, worktreeRoot) : null;
+        if (loc && onOpenFile) {
+          return (
+            <code
+              role="button"
+              tabIndex={0}
+              data-open-file={loc.path}
+              data-open-line={loc.line ? String(loc.line) : undefined}
+              className="orca-md-filelink cursor-pointer underline decoration-dotted underline-offset-2"
+              onClick={(e) => {
+                e.preventDefault();
+                if (loc.line) onOpenFile(loc.path, loc.line);
+                else onOpenFile(loc.path);
+              }}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' || e.key === ' ') {
+                  e.preventDefault();
+                  if (loc.line) onOpenFile(loc.path, loc.line);
+                  else onOpenFile(loc.path);
+                }
+              }}
+            >
+              {children}
+            </code>
+          );
+        }
+        return <code className={codeClassName}>{children}</code>;
+      },
+    }),
+    [canOpenFile, onOpenFile, worktreeRoot]
   );
 
   return (
-    <div onClick={handleClick} onKeyDown={handleKeyDown} className={cn('orca-markdown', className)}>
-      {segments.map((s) =>
-        s.kind === 'code' ? (
-          <CodeBlock key={s.key} lang={s.lang} code={s.code} />
-        ) : (
-          <HtmlSegment key={s.key} html={s.html} />
-        )
-      )}
-      {/* The live region stays mounted and only its text changes: VoiceOver often skips a node that mounts with its text. */}
-      <span role="status" className="orca-md-copied-toast">
-        {copiedNested ? 'Copied' : ''}
-      </span>
+    <div className={cn('orca-markdown', className)}>
+      <ReactMarkdown
+        remarkPlugins={REMARK_PLUGINS}
+        rehypePlugins={REHYPE_PLUGINS}
+        components={components}
+      >
+        {content || ''}
+      </ReactMarkdown>
     </div>
   );
 }

@@ -12,6 +12,7 @@ import {
 } from 'lucide-react';
 import type { RepoSummary } from '@/rpc';
 import { Badge, Button, Modal, SegmentedControl, cn } from '@/components/ui';
+import { MarkdownEditor } from '@/components/MarkdownEditor';
 import {
   AiEffortSlider,
   AiModeDropdown,
@@ -206,16 +207,13 @@ export function PlanFormModal({
         </div>
 
         <div>
-          <label className={LABEL_CLASS} htmlFor="plan-form-desc">
-            Description (Markdown)
-          </label>
-          <textarea
-            id="plan-form-desc"
-            rows={7}
+          <label className={LABEL_CLASS}>Description (Markdown)</label>
+          <MarkdownEditor
             value={description}
-            onChange={(e) => setDescription(e.target.value)}
-            placeholder="Detailed scope, architecture notes, acceptance criteria…"
-            className={cn(INPUT_CLASS, 'font-mono text-[11.5px] leading-relaxed')}
+            onChange={setDescription}
+            minHeightClass="min-h-[190px]"
+            placeholder="Detailed scope, architecture notes, acceptance criteria (supports Mermaid & Math)…"
+            ariaLabel="Plan description"
           />
         </div>
       </form>
@@ -497,17 +495,14 @@ export function TaskFormModal({
         </div>
 
         <div>
-          <label className={LABEL_CLASS} htmlFor="task-form-desc">
-            Description (Markdown)
-          </label>
-          <textarea
-            id="task-form-desc"
-            rows={4}
+          <label className={LABEL_CLASS}>Description (Markdown)</label>
+          <MarkdownEditor
             disabled={readOnly}
             value={description}
-            onChange={(e) => setDescription(e.target.value)}
-            placeholder="Implementation steps, constraints, references…"
-            className={cn(INPUT_CLASS, 'font-mono text-[11.5px] leading-relaxed')}
+            onChange={setDescription}
+            minHeightClass="min-h-[140px]"
+            placeholder="Implementation steps, constraints, references (supports Mermaid & Math)…"
+            ariaLabel="Task description"
           />
         </div>
 
@@ -591,17 +586,14 @@ export function TaskFormModal({
         {task && (
           <>
             <div>
-              <label className={LABEL_CLASS} htmlFor="task-form-result">
-                Result / Blocker Note
-              </label>
-              <textarea
-                id="task-form-result"
-                rows={2}
+              <label className={LABEL_CLASS}>Result / Blocker Note (Markdown)</label>
+              <MarkdownEditor
                 disabled={readOnly}
                 value={result}
-                onChange={(e) => setResult(e.target.value)}
+                onChange={setResult}
+                minHeightClass="min-h-[100px]"
                 placeholder="Outcome summary or blocker explanation…"
-                className={INPUT_CLASS}
+                ariaLabel="Task result"
               />
             </div>
 

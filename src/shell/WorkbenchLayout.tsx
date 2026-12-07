@@ -381,7 +381,6 @@ function WorkbenchLauncher({
       id: 'git-control',
       title: 'Git Control',
       subtitle: 'Branches, worktrees, diffs & reviews',
-      badge: 'Fork',
       icon: <GitBranch className="w-4 h-4" />,
       accentClass: 'bg-success/12 text-success border-success/25',
       onClick: () => {
@@ -393,7 +392,6 @@ function WorkbenchLauncher({
       id: 'plans',
       title: 'Plans',
       subtitle: 'Work items, board & DAG',
-      badge: 'Fork',
       icon: <ListChecks className="w-4 h-4" />,
       accentClass: 'bg-unread/12 text-unread border-unread/25',
       onClick: () => {
@@ -405,7 +403,6 @@ function WorkbenchLauncher({
       id: 'orchestra',
       title: 'Orchestra',
       subtitle: 'Multi-agent runs & workflows',
-      badge: 'Fork',
       icon: <Workflow className="w-4 h-4" />,
       accentClass: 'bg-warning/12 text-warning border-warning/25',
       onClick: () => {

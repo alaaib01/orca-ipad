@@ -24,6 +24,7 @@ import {
 import { nativeBridge } from '@/native/bridge';
 import { Badge, Button, cn } from '@/components/ui';
 import { MarkdownView } from '@/components/MarkdownView';
+import { MarkdownEditor } from '@/components/MarkdownEditor';
 import { formatUpdatedAt } from '../plans/utils';
 import {
   RECORD_KIND_BADGE,
@@ -444,14 +445,14 @@ export function RecordDocumentView({
                   {dirty ? 'Unsaved changes · ⌘S to save' : 'No changes'}
                 </span>
               </div>
-              <textarea
+              <MarkdownEditor
                 value={draft}
-                onChange={(e) => setDraft(e.target.value)}
+                onChange={setDraft}
                 disabled={saving}
-                rows={22}
-                className="w-full min-h-[380px] p-4 bg-card font-mono text-foreground focus:outline-none resize-y leading-relaxed"
-                style={{ fontSize: `${Math.round(13 * scale)}px` }}
-                placeholder="Write markdown content…"
+                defaultMode="split"
+                minHeightClass="min-h-[380px]"
+                className="border-0 rounded-none"
+                placeholder="Write markdown content (supports GFM, $$math$$, ```mermaid)…"
               />
             </div>
           ) : showSource ? (

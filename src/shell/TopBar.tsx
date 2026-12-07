@@ -264,13 +264,8 @@ export function TopBar({ tier }: TopBarProps) {
                 </>
               )}
               <span className="font-semibold tracking-tight text-foreground truncate">
-                {navItem?.label ?? 'Fork Studio'}
+                {navItem?.label ?? 'Workspace'}
               </span>
-              {tier === 'large' && (
-                <Badge variant="ai" className="text-[10px] py-0 px-1.5">
-                  Fork
-                </Badge>
-              )}
             </div>
           ) : (
             <span className="font-semibold tracking-tight text-foreground truncate">
