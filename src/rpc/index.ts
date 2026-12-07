@@ -918,13 +918,13 @@ export const terminalApi = {
     terminal: string,
     cols: number,
     rows: number,
-    clientId = 'ipad-client',
+    clientId = 'orca-client',
     claim = true
   ) => {
     try {
       await orcaRpc.call<void>('terminal.updateViewport', {
         terminal,
-        client: { id: clientId, type: 'mobile' },
+        client: { id: clientId, type: 'desktop' },
         viewport: { cols, rows },
         ...(claim ? { claim: true } : {})
       })
@@ -933,7 +933,7 @@ export const terminalApi = {
       await orcaRpc
         .call<void>('terminal.resizeForClient', {
           terminal,
-          mode: 'mobile-fit',
+          mode: 'restore',
           cols,
           rows,
           clientId

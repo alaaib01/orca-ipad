@@ -1388,7 +1388,7 @@ export function TerminalPane({ paneId, tab }: TerminalPaneProps) {
         subHandle = terminalApi.subscribe(
           {
             terminal: termId,
-            client: { id: clientIdRef.current, type: 'mobile' },
+            client: { id: clientIdRef.current, type: 'desktop' },
             viewport: { cols, rows },
             capabilities: {
               terminalBinaryStream: 1,

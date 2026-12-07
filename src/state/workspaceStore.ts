@@ -266,7 +266,7 @@ export interface WorkspaceStoreState {
   sleepWorktree: (worktreeId: string) => Promise<void>
   archiveWorktree: (worktreeId: string) => Promise<void>
   restoreWorktree: (worktreeId: string) => Promise<void>
-  removeWorktree: (id: string) => Promise<void>
+  removeWorktree: (id: string, force?: boolean) => Promise<void>
 }
 
 export const useWorkspaceStore = create<WorkspaceStoreState>((set, get) => ({
@@ -599,9 +599,9 @@ export const useWorkspaceStore = create<WorkspaceStoreState>((set, get) => ({
     await get().refresh()
   },
 
-  removeWorktree: async (id: string) => {
+  removeWorktree: async (id: string, force?: boolean) => {
     const selector = resolveWorktreeSelector({ worktreeId: id }) ?? id
-    await workspacesApi.removeWorktree(selector)
+    await workspacesApi.removeWorktree(selector, force)
     const remaining = get().worktrees.filter((w) => w.id !== id)
     const wasActive = get().activeWorktreeId === id
     const nextActive = wasActive ? (remaining[0] ?? null) : null
@@ -615,6 +615,7 @@ export const useWorkspaceStore = create<WorkspaceStoreState>((set, get) => ({
           }
         : {})
     })
+    await get().refresh().catch(() => {})
   }
 }))
 

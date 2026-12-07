@@ -28,9 +28,9 @@ import {
   useWorkspaceStore,
 } from '@/state';
 import type { PaneTab, SplitNode } from '@/state';
-import { sessionTabsApi } from '@/rpc';
+import { agentApi, sessionTabsApi, terminalApi } from '@/rpc';
 import { nativeBridge } from '@/native/bridge';
-import { Badge, IconButton, StatusDot, cn } from '@/components/ui';
+import { Badge, Button, IconButton, Modal, StatusDot, cn } from '@/components/ui';
 import { OrcaLogo } from '@/components/OrcaLogo';
 import { AgentChatPane } from '@/workbench/AgentChatPane';
 import { DiffPane } from '@/workbench/DiffPane';
@@ -559,6 +559,36 @@ function LeafPane({ paneId, canClosePane }: LeafPaneProps) {
 
   const isFocused = activePaneId === paneId;
   const activeTab = tabs.find((t) => t.id === activeTabId) ?? tabs[0];
+  const [pendingCloseTab, setPendingCloseTab] = useState<PaneTab | null>(null);
+  const [closingTab, setClosingTab] = useState(false);
+
+  const requestCloseTab = (tab: PaneTab) => {
+    nativeBridge.haptic('light');
+    if (tab.kind === 'terminal' || tab.kind === 'agent-session') {
+      setPendingCloseTab(tab);
+      return;
+    }
+    closeTab(paneId, tab.id);
+  };
+
+  const confirmCloseRemoteTab = async () => {
+    if (!pendingCloseTab) return;
+    const tab = pendingCloseTab;
+    setClosingTab(true);
+    try {
+      if (tab.kind === 'terminal' && tab.terminalId) {
+        await terminalApi.closeTab(tab.terminalId).catch(() =>
+          terminalApi.close(tab.terminalId!).catch(() => {})
+        );
+      } else if (tab.kind === 'agent-session' && tab.sessionId) {
+        await agentApi.close(tab.sessionId).catch(() => {});
+      }
+    } finally {
+      closeTab(paneId, tab.id);
+      setClosingTab(false);
+      setPendingCloseTab(null);
+    }
+  };
 
   const handleNewTerminal = () => {
     nativeBridge.haptic('light');
@@ -727,8 +757,7 @@ function LeafPane({ paneId, canClosePane }: LeafPaneProps) {
                   aria-label={`Close ${tab.title}`}
                   onClick={(e) => {
                     e.stopPropagation();
-                    nativeBridge.haptic('light');
-                    closeTab(paneId, tab.id);
+                    requestCloseTab(tab);
                   }}
                   className={cn(
                     'p-0.5 rounded-md hover:bg-muted text-muted-foreground hover-text-fg cursor-pointer shrink-0 transition-opacity transition-colors',
@@ -831,6 +860,43 @@ function LeafPane({ paneId, canClosePane }: LeafPaneProps) {
           onNewAgent={() => handleNewAgent()}
         />
       )}
+
+      <Modal
+        open={Boolean(pendingCloseTab)}
+        onClose={() => {
+          if (!closingTab) setPendingCloseTab(null);
+        }}
+        title={`Close "${pendingCloseTab?.title ?? 'Session'}"?`}
+        maxWidthClass="max-w-sm"
+        footer={
+          <>
+            <Button
+              size="sm"
+              variant="ghost"
+              disabled={closingTab}
+              onClick={() => setPendingCloseTab(null)}
+            >
+              Cancel
+            </Button>
+            <Button
+              size="sm"
+              variant="danger"
+              loading={closingTab}
+              onClick={() => void confirmCloseRemoteTab()}
+            >
+              Close Session
+            </Button>
+          </>
+        }
+      >
+        <p className="text-xs text-muted-foreground leading-relaxed">
+          {pendingCloseTab?.kind === 'agent-session'
+            ? 'This will close the agent chat tab and terminate its active session on the remote host.'
+            : pendingCloseTab?.agentId
+              ? 'This will close the agent terminal and terminate its running process on the remote host.'
+              : 'This will close the terminal tab and terminate its remote PTY shell.'}
+        </p>
+      </Modal>
     </div>
   );
 }

@@ -36,8 +36,8 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
-import { useUiStore, useWorkbenchStore, useWorkspaceStore } from '@/state';
-import { workspacesApi, type ProjectGroupSummary, type WorktreeSummary } from '@/rpc';
+import { resolveWorktreeSelector, useUiStore, useWorkbenchStore, useWorkspaceStore } from '@/state';
+import { gitApi, workspacesApi, type ProjectGroupSummary, type WorktreeSummary } from '@/rpc';
 import { nativeBridge } from '@/native/bridge';
 import {
   Badge,
@@ -557,12 +557,51 @@ export function ContextSidebar({ tier, onNavigate }: ContextSidebarProps) {
     }
   };
 
+  const [wtDeleteStatus, setWtDeleteStatus] = useState<{
+    loading: boolean;
+    status: Awaited<ReturnType<typeof gitApi.status>> | null;
+    error: string | null;
+  }>({ loading: false, status: null, error: null });
+
+  useEffect(() => {
+    if (!confirmDelete || confirmDelete.kind !== 'worktree') {
+      setWtDeleteStatus({ loading: false, status: null, error: null });
+      return;
+    }
+    let cancelled = false;
+    setWtDeleteStatus({ loading: true, status: null, error: null });
+    const selector = resolveWorktreeSelector({ worktreeId: confirmDelete.id }) ?? confirmDelete.id;
+    gitApi
+      .status(selector)
+      .then((status) => {
+        if (!cancelled) setWtDeleteStatus({ loading: false, status, error: null });
+      })
+      .catch((err) => {
+        if (!cancelled) {
+          setWtDeleteStatus({
+            loading: false,
+            status: null,
+            error: err instanceof Error ? err.message : 'Unable to check git status',
+          });
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [confirmDelete]);
+
+  const wtHasDirtyOrUnmerged = Boolean(
+    confirmDelete?.kind === 'worktree' &&
+      wtDeleteStatus.status &&
+      (wtDeleteStatus.status.entries.length > 0 || wtDeleteStatus.status.ahead > 0)
+  );
+
   const handleConfirmDelete = async () => {
     if (!confirmDelete) return;
     setDeleteBusy(true);
     try {
       if (confirmDelete.kind === 'worktree') {
-        await removeWorktree(confirmDelete.id);
+        await removeWorktree(confirmDelete.id, true);
         flashToast(`Deleted worktree "${confirmDelete.label}"`);
       } else if (confirmDelete.kind === 'repo') {
         await workspacesApi.removeRepo(confirmDelete.id);
@@ -2073,9 +2112,14 @@ export function ContextSidebar({ tier, onNavigate }: ContextSidebarProps) {
               size="sm"
               variant="danger"
               loading={deleteBusy}
+              disabled={confirmDelete?.kind === 'worktree' && wtDeleteStatus.loading}
               onClick={() => void handleConfirmDelete()}
             >
-              {confirmDelete?.kind === 'repo' ? 'Remove' : 'Delete'}
+              {confirmDelete?.kind === 'repo'
+                ? 'Remove'
+                : wtHasDirtyOrUnmerged
+                  ? 'Force Delete'
+                  : 'Delete'}
             </Button>
           </>
         }
@@ -2108,9 +2152,49 @@ export function ContextSidebar({ tier, onNavigate }: ContextSidebarProps) {
           </p>
         )}
         {confirmDelete?.kind === 'worktree' && (
-          <p className="text-xs text-muted-foreground">
-            Deletes this git worktree and stops any remote terminals running inside it.
-          </p>
+          <div className="space-y-3 text-xs text-muted-foreground">
+            <p>
+              Deletes this git worktree and stops any remote terminals running inside it.
+            </p>
+            {wtDeleteStatus.loading && (
+              <div className="rounded-[10px] border border-border bg-surface/60 px-3 py-2 text-[11.5px] text-muted-foreground">
+                Checking for uncommitted or unmerged changes…
+              </div>
+            )}
+            {wtHasDirtyOrUnmerged && wtDeleteStatus.status && (
+              <div className="rounded-[10px] border border-warning/40 bg-warning/10 px-3 py-2.5 space-y-1.5 text-warning-text">
+                <div className="font-semibold text-[12px]">
+                  Unmerged or uncommitted changes detected
+                </div>
+                <ul className="list-disc pl-4 space-y-0.5 text-[11.5px]">
+                  {wtDeleteStatus.status.entries.length > 0 && (
+                    <li>
+                      {wtDeleteStatus.status.entries.length} uncommitted file
+                      {wtDeleteStatus.status.entries.length === 1 ? '' : 's'}
+                    </li>
+                  )}
+                  {wtDeleteStatus.status.ahead > 0 && (
+                    <li>
+                      {wtDeleteStatus.status.ahead} unmerged/unpushed commit
+                      {wtDeleteStatus.status.ahead === 1 ? '' : 's'} ahead of baseline
+                    </li>
+                  )}
+                </ul>
+                {wtDeleteStatus.status.entries.length > 0 && (
+                  <div className="font-mono text-[10.5px] opacity-85 pt-1 space-y-0.5 truncate">
+                    {wtDeleteStatus.status.entries.slice(0, 5).map((e) => (
+                      <div key={e.path} className="truncate">
+                        {e.path}
+                      </div>
+                    ))}
+                    {wtDeleteStatus.status.entries.length > 5 && (
+                      <div>+{wtDeleteStatus.status.entries.length - 5} more…</div>
+                    )}
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
         )}
       </Modal>
     </aside>
