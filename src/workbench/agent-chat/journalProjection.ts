@@ -89,6 +89,18 @@ function normalizeSubagentEntry(raw: unknown): ProjectedSubagentEntry | null {
   }
 }
 
+export interface ProjectedTodoItem {
+  content: string
+  status: 'pending' | 'in_progress' | 'completed'
+}
+
+export interface ProjectedChangedFile {
+  path: string
+  added: number
+  removed: number
+  itemId: string
+}
+
 export interface JournalProjectionResult {
   items: ProjectedTimelineItem[]
   pendingApprovals: ProjectedApproval[]
@@ -96,6 +108,142 @@ export interface JournalProjectionResult {
   streaming: boolean
   activeTurn: ProjectedTurn | null
   latestContextUsage: AgentSessionContextUsage | null
+  todos: ProjectedTodoItem[]
+  changedFiles: ProjectedChangedFile[]
+}
+
+/**
+ * Safely merges an incoming journal render item into the client map:
+ * - Reconstructs `textAppend: { from, text }` deltas if the host ever sends append frames.
+ * - Never lets a lower `revision` from a stale history page overwrite a newer live `revision`
+ *   when `preserveNewer` is true.
+ */
+export function mergeJournalItem(
+  existing: AgentJournalRenderItem | Record<string, unknown> | undefined,
+  incoming: AgentJournalRenderItem | Record<string, unknown>,
+  preserveNewer = false
+): AgentJournalRenderItem | Record<string, unknown> {
+  const inc = incoming as Record<string, unknown>
+  const prev = existing as Record<string, unknown> | undefined
+
+  if (preserveNewer && prev) {
+    const prevRev = typeof prev.revision === 'number' ? prev.revision : 0
+    const incRev = typeof inc.revision === 'number' ? inc.revision : 0
+    if (prevRev > incRev) {
+      return prev
+    }
+  }
+
+  const textAppend = asRecord(inc.textAppend)
+  if (
+    prev &&
+    textAppend &&
+    typeof textAppend.from === 'number' &&
+    typeof textAppend.text === 'string'
+  ) {
+    const prevBody = asRecord(prev.body) ?? prev
+    const incBody = asRecord(inc.body) ?? inc
+    if (
+      incBody.kind === 'message' &&
+      Array.isArray(incBody.blocks) &&
+      incBody.blocks.length === 1 &&
+      asRecord(incBody.blocks[0])?.type === 'text' &&
+      prevBody.kind === 'message' &&
+      Array.isArray(prevBody.blocks) &&
+      prevBody.blocks.length === 1 &&
+      asRecord(prevBody.blocks[0])?.type === 'text'
+    ) {
+      const baseText = String(asRecord(prevBody.blocks[0])?.text ?? '')
+      if (baseText.length === textAppend.from) {
+        const nextBlock = { ...(asRecord(incBody.blocks[0]) ?? {}), text: baseText + textAppend.text }
+        const { textAppend: _drop, ...rest } = inc
+        return {
+          ...rest,
+          body: { ...incBody, blocks: [nextBlock] }
+        }
+      }
+    }
+    if (incBody.kind === 'tool-call' && prevBody.kind === 'tool-call') {
+      const prevOut = asRecord(prevBody.output)
+      const incOut = asRecord(incBody.output)
+      if (prevOut && incOut && typeof prevOut.head === 'string' && prevOut.head.length === textAppend.from) {
+        const { textAppend: _drop, ...rest } = inc
+        return {
+          ...rest,
+          body: {
+            ...incBody,
+            output: { ...incOut, head: prevOut.head + textAppend.text }
+          }
+        }
+      }
+    }
+  }
+
+  return incoming
+}
+
+function extractTodosFromTool(name: string, input: unknown): ProjectedTodoItem[] | null {
+  const lower = name.toLowerCase()
+  const obj = asRecord(input)
+  if (!obj) return null
+
+  if (lower.includes('todowrite') || lower.includes('todo_write')) {
+    const arr = Array.isArray(obj.todos) ? obj.todos : null
+    if (!arr) return null
+    return arr
+      .map((entry): ProjectedTodoItem | null => {
+        const o = asRecord(entry)
+        if (!o) return null
+        const content = String(o.content ?? o.activeForm ?? o.title ?? '').trim()
+        if (!content) return null
+        const st = String(o.status ?? 'pending').toLowerCase()
+        const status: ProjectedTodoItem['status'] =
+          st === 'completed' || st === 'done'
+            ? 'completed'
+            : st === 'in_progress' || st === 'in-progress' || st === 'running'
+              ? 'in_progress'
+              : 'pending'
+        return { content, status }
+      })
+      .filter((x): x is ProjectedTodoItem => x !== null)
+  }
+
+  if (lower === 'update_plan' || lower === 'update_steps' || lower.includes('plan')) {
+    const arr = Array.isArray(obj.plan)
+      ? obj.plan
+      : Array.isArray(obj.steps)
+        ? obj.steps
+        : null
+    if (!arr) return null
+    return arr
+      .map((entry): ProjectedTodoItem | null => {
+        const o = asRecord(entry)
+        if (!o) return null
+        const content = String(o.step ?? o.title ?? o.content ?? '').trim()
+        if (!content) return null
+        const st = String(o.status ?? 'pending').toLowerCase()
+        const status: ProjectedTodoItem['status'] =
+          st === 'completed' || st === 'done'
+            ? 'completed'
+            : st === 'in_progress' || st === 'in-progress' || st === 'running'
+              ? 'in_progress'
+              : 'pending'
+        return { content, status }
+      })
+      .filter((x): x is ProjectedTodoItem => x !== null)
+  }
+
+  return null
+}
+
+function countDiffLines(patch: string): { added: number; removed: number } {
+  let added = 0
+  let removed = 0
+  for (const line of patch.split('\n')) {
+    if (line.startsWith('+') && !line.startsWith('+++')) added += 1
+    else if (line.startsWith('-') && !line.startsWith('---')) removed += 1
+  }
+  return { added, removed }
 }
 
 /**
@@ -125,6 +273,8 @@ export function projectJournalItems(
   let activeTurn: ProjectedTurn | null = null
   let latestContextUsage: AgentSessionContextUsage | null = null
   let anyRunningItem = false
+  let latestTodos: ProjectedTodoItem[] = []
+  const changedFileMap = new Map<string, ProjectedChangedFile>()
 
   // Track tool results by callId so inline tool-call blocks can merge their outputs
   const inlineToolsByCallId = new Map<string, ProjectedToolCall>()
@@ -333,6 +483,10 @@ export function projectJournalItems(
             }
           : {})
       }
+      const parsedTodos = extractTodosFromTool(tool.name, tool.input)
+      if (parsedTodos && parsedTodos.length > 0) {
+        latestTodos = parsedTodos
+      }
       timeline.push(tool)
       continue
     }
@@ -356,6 +510,18 @@ export function projectJournalItems(
         patchHead,
         ...(patchObj?.truncated === true ? { truncated: true } : {}),
         ...(shortened ? { shortened: true } : {})
+      }
+      const counts = countDiffLines(patchHead)
+      const fileList = diffItem.paths && diffItem.paths.length > 0 ? diffItem.paths : [diffItem.path]
+      for (const fp of fileList) {
+        if (!fp || fp === 'diff') continue
+        const prev = changedFileMap.get(fp)
+        changedFileMap.set(fp, {
+          path: fp,
+          added: (prev?.added ?? 0) + counts.added,
+          removed: (prev?.removed ?? 0) + counts.removed,
+          itemId
+        })
       }
       timeline.push(diffItem)
       continue
@@ -431,9 +597,25 @@ export function projectJournalItems(
       continue
     }
 
-    // 7. Message item (user | assistant | reasoning | tool | system)
-    if (kind === 'message' || kind === 'user' || kind === 'assistant') {
-      const roleRaw = String(body.role ?? (kind === 'user' ? 'user' : 'assistant')).toLowerCase()
+    // 7. Message item (user | assistant | reasoning | tool | system | orca-card)
+    if (
+      kind === 'message' ||
+      kind === 'user' ||
+      kind === 'assistant' ||
+      kind === 'reasoning' ||
+      kind === 'thinking' ||
+      kind === 'orca-card'
+    ) {
+      const roleRaw = String(
+        body.role ??
+          (kind === 'user'
+            ? 'user'
+            : kind === 'reasoning' || kind === 'thinking'
+              ? 'reasoning'
+              : kind === 'orca-card'
+                ? 'system'
+                : 'assistant')
+      ).toLowerCase()
       const role: ProjectedMessage['role'] =
         roleRaw === 'user'
           ? 'user'
@@ -454,14 +636,22 @@ export function projectJournalItems(
       for (let bIdx = 0; bIdx < blocks.length; bIdx++) {
         const blk = blocks[bIdx]
         if (typeof blk === 'string') {
-          textParts.push(blk)
+          if (blk) textParts.push(blk)
           continue
         }
         const bo = asRecord(blk)
         if (!bo) continue
         const bType = String(bo.type ?? 'text')
-        if (bType === 'text') {
-          if (typeof bo.text === 'string' && bo.text) textParts.push(bo.text)
+        if (bType === 'text' || bType === 'markdown' || bType === 'thinking' || bType === 'reasoning') {
+          const val =
+            typeof bo.text === 'string'
+              ? bo.text
+              : typeof bo.markdown === 'string'
+                ? bo.markdown
+                : typeof bo.content === 'string'
+                  ? bo.content
+                  : ''
+          if (val) textParts.push(val)
         } else if (bType === 'image-ref') {
           images.push({
             ...(typeof bo.path === 'string' ? { path: bo.path } : {}),
@@ -491,6 +681,8 @@ export function projectJournalItems(
               ? { webSearchResults: bo.webSearchResults as Array<{ title: string; url: string }> }
               : {})
           }
+          const parsedTodos = extractTodosFromTool(tc.name, tc.input)
+          if (parsedTodos && parsedTodos.length > 0) latestTodos = parsedTodos
           if (tc.callId) inlineToolsByCallId.set(tc.callId, tc)
           inlineTools.push(tc)
         } else if (bType === 'tool-result') {
@@ -498,6 +690,17 @@ export function projectJournalItems(
           const target = callId ? inlineToolsByCallId.get(callId) : undefined
           const outText = typeof bo.output === 'string' ? bo.output : ''
           const editPatch = asRecord(bo.editPatch) as EditPatch | null
+          if (editPatch?.filePath && Array.isArray(editPatch.hunks)) {
+            const patchText = editPatch.hunks.flatMap((h) => h.lines ?? []).join('\n')
+            const counts = countDiffLines(patchText)
+            const prev = changedFileMap.get(editPatch.filePath)
+            changedFileMap.set(editPatch.filePath, {
+              path: editPatch.filePath,
+              added: (prev?.added ?? 0) + counts.added,
+              removed: (prev?.removed ?? 0) + counts.removed,
+              itemId
+            })
+          }
           if (target) {
             target.outputHead = outText
             target.state = bo.isError ? 'failed' : 'completed'
@@ -530,24 +733,36 @@ export function projectJournalItems(
         } else if (bType === 'subagent') {
           const norm = normalizeSubagentEntry(bo)
           if (norm) subagents.push(norm)
+        } else if (typeof bo.text === 'string' && bo.text) {
+          // Never silently drop unknown future text-bearing blocks
+          textParts.push(bo.text)
         }
       }
 
       if (textParts.length === 0) {
         if (typeof body.text === 'string' && body.text) textParts.push(body.text)
         else if (typeof body.content === 'string' && body.content) textParts.push(body.content)
+        else if (typeof body.summary === 'string' && body.summary) textParts.push(body.summary)
+        else if (typeof body.title === 'string' && body.title) textParts.push(body.title)
       }
 
       const text = textParts.join('\n')
-      if (!text && images.length === 0 && inlineTools.length === 0 && subagents.length === 0) {
-        continue
-      }
-
       const msgState =
         body.state === 'running' || body.state === 'completed'
           ? (body.state as 'running' | 'completed')
           : undefined
-      if (role === 'reasoning' && msgState === 'running') {
+
+      if (
+        !text &&
+        images.length === 0 &&
+        inlineTools.length === 0 &&
+        subagents.length === 0 &&
+        msgState !== 'running'
+      ) {
+        continue
+      }
+
+      if ((role === 'reasoning' || role === 'assistant') && msgState === 'running') {
         anyRunningItem = true
       }
 
@@ -601,6 +816,8 @@ export function projectJournalItems(
     pendingQuestions,
     streaming,
     activeTurn,
-    latestContextUsage
+    latestContextUsage,
+    todos: latestTodos,
+    changedFiles: Array.from(changedFileMap.values())
   }
 }

@@ -1725,7 +1725,12 @@ export const agentApi = {
   subscribe: (
     sessionId: string,
     handlers: RpcSubscriptionHandlers<unknown>,
-    opts?: { cursor?: AgentJournalCursor; promptSuggestions?: boolean }
+    opts?: {
+      cursor?: AgentJournalCursor
+      promptSuggestions?: boolean
+      liveTextViewerId?: string
+      liveTextShown?: boolean
+    }
   ): RpcSubscriptionHandle => {
     const capabilities: Record<string, unknown> = {}
     if (
@@ -1733,6 +1738,17 @@ export const agentApi = {
       orcaRpc.hasServerCapability('agent-session.prompt-suggestions.v1')
     ) {
       capabilities.promptSuggestions = 1
+    }
+    if (orcaRpc.hasServerCapability('agent-session.live-text-viewer.v1')) {
+      const viewerId =
+        opts?.liveTextViewerId && opts.liveTextViewerId.length >= 16
+          ? opts.liveTextViewerId
+          : `nexora-${generateUuid().replace(/-/g, '').slice(0, 24)}`
+      capabilities.liveTextViewer = {
+        id: viewerId,
+        shown: opts?.liveTextShown !== false,
+        seq: 0
+      }
     }
     return orcaRpc.subscribe(
       'agentSession.subscribe',
@@ -1745,6 +1761,14 @@ export const agentApi = {
     )
   },
 
+  liveTextShown: (sessionId: string, viewerId: string, shown: boolean, seq: number) =>
+    orcaRpc.call<{ ok: boolean }>('agentSession.liveTextShown', {
+      sessionId,
+      viewerId,
+      shown,
+      seq
+    }),
+
   subscribeStatus: (
     handlers: RpcSubscriptionHandlers<
       | { type: 'snapshot'; sessions: AgentSessionStatusSummary[] }
@@ -1752,7 +1776,7 @@ export const agentApi = {
       | { type: 'removed'; sessionIds: string[] }
       | { type: 'end' }
     >
-  ): RpcSubscriptionHandle => orcaRpc.subscribe('agentSession.subscribeStatus', {}, handlers),
+  ): RpcSubscriptionHandle => orcaRpc.subscribe('agentSession.subscribeStatus', null, handlers),
 
   unsubscribe: (sessionId: string, subscriptionId?: string) =>
     orcaRpc.call<void>('agentSession.unsubscribe', {

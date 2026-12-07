@@ -27,7 +27,9 @@ import {
   Zap,
 } from 'lucide-react';
 import {
+  getProviderMeta,
   resolveWorktreeSelector,
+  useAiCatalog,
   useConnectionStore,
   useUiStore,
   useWorkbenchStore,
@@ -1630,15 +1632,23 @@ export function TerminalPane({ paneId, tab }: TerminalPaneProps) {
   const keepFocus = (e: React.SyntheticEvent) => e.preventDefault();
   const hasSelection = selectedText.length > 0;
   const stemH = overlayLayout ? Math.max(12, Math.round(overlayLayout.cellH)) : 16;
+  const isAgentTui = Boolean(tab.agentId || liveAgentStatus?.isRunningAgent);
+  const activeTuiAgentId = tab.agentId || '';
+  const tuiProviderMeta = activeTuiAgentId ? getProviderMeta(activeTuiAgentId) : null;
+  const aiCatalog = useAiCatalog({
+    worktreeId: tab.worktreeId,
+    enabled: connStatus === 'connected',
+  });
 
   return (
     <div className="flex flex-col h-full w-full min-h-0 bg-editor-surface overflow-hidden relative">
-      {/* Compact Terminal Sub-bar */}
+      {/* Unified Shell / Agent TUI Header Bar */}
       <div
         onPointerDown={keepFocus}
         onMouseDown={keepFocus}
-        className="flex items-center justify-between gap-2 px-3 h-8 border-b border-border/80 bg-sidebar/80 shrink-0 select-none"
+        className="flex items-center justify-between gap-2 px-3 h-9 border-b border-border/80 bg-sidebar/90 shrink-0 select-none"
       >
+        {/* Left: Live Status + Identity Badge + Working Directory */}
         <div className="flex items-center gap-2 min-w-0">
           <StatusDot
             kind={
@@ -1657,11 +1667,26 @@ export function TerminalPane({ paneId, tab }: TerminalPaneProps) {
             pulse={termState === 'connecting' || liveAgentStatus?.status === 'working'}
             size="xs"
           />
-          <TerminalIcon className="w-3.5 h-3.5 text-muted-foreground shrink-0" />
-          <span className="font-mono text-[11px] text-muted-foreground truncate">
+          {isAgentTui && tuiProviderMeta ? (
+            <span
+              className="inline-flex items-center gap-1.5 h-6 px-2 rounded-[7px] border border-border bg-card text-[11px] font-semibold text-foreground shrink-0"
+              title={`Agent TUI: ${tuiProviderMeta.label}`}
+            >
+              <Bot className="w-3.5 h-3.5 shrink-0" style={{ color: tuiProviderMeta.color }} />
+              <span>{formatTuiAgentLabel(activeTuiAgentId)}</span>
+            </span>
+          ) : (
+            <span className="inline-flex items-center gap-1 h-6 px-2 rounded-[7px] border border-border/80 bg-card/80 text-[11px] font-medium text-foreground/90 shrink-0">
+              <TerminalIcon className="w-3 h-3 text-muted-foreground shrink-0" />
+              <span>Shell</span>
+            </span>
+          )}
+          <span
+            className="font-mono text-[11px] text-muted-foreground truncate px-1.5 py-0.5 rounded-md bg-surface/60 border border-border/50 max-w-[200px]"
+            title={tab.cwd || 'remote-pty'}
+          >
             {tab.cwd ? tab.cwd.split('/').slice(-2).join('/') : 'remote-pty'}
           </span>
-          {tab.agentId && <Badge variant="ai">{formatTuiAgentLabel(tab.agentId)}</Badge>}
           {liveAgentStatus?.isRunningAgent && liveAgentStatus.status && (
             <Badge
               variant={
@@ -1682,39 +1707,31 @@ export function TerminalPane({ paneId, tab }: TerminalPaneProps) {
           {termState === 'exited' && <Badge variant="neutral">Exited</Badge>}
         </div>
 
+        {/* Right: Context-Aware Controls */}
         <div className="flex items-center gap-1 shrink-0 relative">
-          {/* One-tap In-Place Selection Toggle */}
-          <button
-            type="button"
-            onPointerDown={keepFocus}
-            onMouseDown={keepFocus}
-            onClick={handleToggleSelectMode}
-            className={cn(
-              'h-6 px-2 rounded-[7px] border text-[11px] font-medium inline-flex items-center gap-1 cursor-pointer transition-colors',
-              showHandles || hasSelection
-                ? 'bg-ai-action/18 text-ai-action border-ai-action/45'
-                : 'border-border bg-card [box-shadow:var(--shadow-button),var(--highlight-rim)] text-foreground hover:bg-surface'
-            )}
-          >
-            <TextSelect className="w-3 h-3" />
-            <span>{showHandles || hasSelection ? 'Done' : 'Select'}</span>
-          </button>
-
-          {/* Prompt Refiner Popover (Refine & Auto-Copy to Clipboard) */}
+          {/* Prompt Refiner Popover (Refine & Auto-Copy / Bracketed Paste to CLI) */}
           <div className="relative">
-            <IconButton
-              label="Refine prompt & copy to clipboard"
-              size="xs"
-              active={refinerOpen}
+            <button
+              type="button"
+              onPointerDown={keepFocus}
+              onMouseDown={keepFocus}
               onClick={() => {
                 nativeBridge.haptic('light');
                 setAgentMenuOpen(false);
                 setMoreMenuOpen(false);
                 setRefinerOpen((o) => !o);
               }}
+              className={cn(
+                'h-6 px-2 rounded-[7px] border text-[11px] font-medium inline-flex items-center gap-1 cursor-pointer transition-colors',
+                refinerOpen
+                  ? 'bg-ai-action/18 text-ai-action border-ai-action/45'
+                  : 'border-border bg-card text-foreground hover:bg-surface'
+              )}
+              title="Refine prompt & copy to clipboard"
             >
-              <Wand2 className="w-3.5 h-3.5 text-ai-action" />
-            </IconButton>
+              <Wand2 className="w-3 h-3 text-ai-action" />
+              {isAgentTui && <span className="hidden sm:inline">Refine</span>}
+            </button>
             <PromptRefinerPopover
               open={refinerOpen}
               onClose={() => setRefinerOpen(false)}
@@ -1730,6 +1747,40 @@ export function TerminalPane({ paneId, tab }: TerminalPaneProps) {
             />
           </div>
 
+          {/* 1-click Switch to Structured Chat when running an Agent TUI */}
+          {isAgentTui && (
+            <button
+              type="button"
+              onPointerDown={keepFocus}
+              onMouseDown={keepFocus}
+              onClick={handleContinueInChat}
+              className="h-6 px-2 rounded-[7px] border border-border bg-card text-[11px] font-medium text-foreground hover:bg-surface inline-flex items-center gap-1 cursor-pointer transition-colors"
+              title="Open or continue in structured Agent Chat"
+            >
+              <MessageSquare className="w-3 h-3 text-ai-action" />
+              <span className="hidden sm:inline">Chat</span>
+            </button>
+          )}
+
+          {/* Touch-friendly In-Place Selection Toggle (prominent on iPad / when active) */}
+          {(!nativeBridge.isNativeMac || showHandles || hasSelection) && (
+            <button
+              type="button"
+              onPointerDown={keepFocus}
+              onMouseDown={keepFocus}
+              onClick={handleToggleSelectMode}
+              className={cn(
+                'h-6 px-2 rounded-[7px] border text-[11px] font-medium inline-flex items-center gap-1 cursor-pointer transition-colors',
+                showHandles || hasSelection
+                  ? 'bg-ai-action/18 text-ai-action border-ai-action/45'
+                  : 'border-border bg-card [box-shadow:var(--shadow-button),var(--highlight-rim)] text-foreground hover:bg-surface'
+              )}
+            >
+              <TextSelect className="w-3 h-3" />
+              <span>{showHandles || hasSelection ? 'Done' : 'Select'}</span>
+            </button>
+          )}
+
           {/* Attach Running Host Terminals */}
           <IconButton
             label="Running host terminals"
@@ -1742,7 +1793,7 @@ export function TerminalPane({ paneId, tab }: TerminalPaneProps) {
             <ListVideo className="w-3.5 h-3.5" />
           </IconButton>
 
-          {/* Quick-launch TUI AI Agent dropdown */}
+          {/* Quick-launch TUI AI Agent dropdown (shows live connected providers!) */}
           <div className="relative" ref={agentMenuRef}>
             <button
               type="button"
@@ -1756,24 +1807,62 @@ export function TerminalPane({ paneId, tab }: TerminalPaneProps) {
               className="h-6 px-2 rounded-[7px] border border-border bg-card [box-shadow:var(--shadow-button),var(--highlight-rim)] text-[11px] font-medium text-foreground inline-flex items-center gap-1 hover:bg-surface cursor-pointer transition-colors"
             >
               <Bot className="w-3 h-3 text-ai-action" />
-              <span>Agent TUI</span>
+              <span>{isAgentTui ? 'Switch' : 'Agent TUI'}</span>
               <ChevronDown className="w-3 h-3 text-muted-foreground" />
             </button>
 
             {agentMenuOpen && (
-              <div className="absolute right-0 top-7 w-56 rounded-[12px] orca-popover p-1.5 z-40 animate-orca-in space-y-0.5">
+              <div className="absolute right-0 top-7 w-60 rounded-[12px] orca-popover p-1.5 z-40 animate-orca-in space-y-0.5">
                 <div className="px-2.5 py-1 text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
-                  Quick Launch
+                  Connected Providers
                 </div>
-                {installedAgents.slice(0, 8).map((id) => (
+                {(aiCatalog.providers.length > 0
+                  ? aiCatalog.providers.filter((p) => !p.disabled).slice(0, 8)
+                  : installedAgents.slice(0, 8).map((id) => ({
+                      id,
+                      label: formatTuiAgentLabel(id),
+                      color: getProviderMeta(id).color,
+                      connected: false,
+                      installed: true,
+                      plan: undefined as string | undefined,
+                      accountLabel: undefined as string | undefined,
+                    }))
+                ).map((p) => (
                   <button
-                    key={id}
+                    key={p.id}
                     type="button"
-                    onClick={() => handleLaunchTuiAgent(id, formatTuiAgentLabel(id))}
-                    className="w-full text-left px-2.5 py-2 rounded-[8px] text-xs text-foreground hover-surface cursor-pointer flex items-center gap-2 transition-colors"
+                    onClick={() => handleLaunchTuiAgent(p.id, formatTuiAgentLabel(p.id))}
+                    className="w-full text-left px-2.5 py-1.5 rounded-[8px] text-xs text-foreground hover-surface cursor-pointer flex items-center gap-2 transition-colors"
                   >
-                    <Bot className="w-3.5 h-3.5 text-ai-action shrink-0" />
-                    <span className="font-medium truncate">{formatTuiAgentLabel(id)}</span>
+                    <span
+                      className="w-5 h-5 rounded-[6px] border border-border/70 bg-card flex items-center justify-center shrink-0 relative"
+                      style={{ color: p.color }}
+                    >
+                      <Bot className="w-3 h-3" />
+                      {(p.connected || p.installed) && (
+                        <span
+                          className={cn(
+                            'absolute -right-0.5 -bottom-0.5 w-1.5 h-1.5 rounded-full',
+                            p.connected ? 'bg-success' : 'bg-sky-500'
+                          )}
+                        />
+                      )}
+                    </span>
+                    <div className="min-w-0 flex-1">
+                      <div className="flex items-center gap-1">
+                        <span className="font-medium truncate">{p.label}</span>
+                        {p.plan && (
+                          <span className="text-[9px] font-semibold uppercase px-1 rounded bg-surface border border-border text-muted-foreground shrink-0">
+                            {p.plan}
+                          </span>
+                        )}
+                      </div>
+                      {p.accountLabel && (
+                        <div className="text-[10px] text-muted-foreground truncate">
+                          {p.accountLabel}
+                        </div>
+                      )}
+                    </div>
                   </button>
                 ))}
                 <div className="border-t border-border my-1" />
@@ -1786,7 +1875,7 @@ export function TerminalPane({ paneId, tab }: TerminalPaneProps) {
                   className="w-full text-left px-2.5 py-2 rounded-[8px] text-xs text-ai-action hover-surface cursor-pointer flex items-center gap-2 font-medium"
                 >
                   <Sliders className="w-3.5 h-3.5 shrink-0" />
-                  <span>Configure Launch Options...</span>
+                  <span>Configure Launch Options…</span>
                 </button>
                 <button
                   type="button"
@@ -1797,7 +1886,7 @@ export function TerminalPane({ paneId, tab }: TerminalPaneProps) {
                   className="w-full text-left px-2.5 py-2 rounded-[8px] text-xs text-foreground hover-surface cursor-pointer flex items-center gap-2"
                 >
                   <History className="w-3.5 h-3.5 text-muted-foreground shrink-0" />
-                  <span>Resume from AI Vault...</span>
+                  <span>Resume from AI Vault…</span>
                 </button>
               </div>
             )}

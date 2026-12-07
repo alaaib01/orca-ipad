@@ -21,7 +21,7 @@ import {
   type TopLevelViewId,
 } from '@/state';
 import { nativeBridge } from '@/native/bridge';
-import { projectJournalItems } from '@/workbench/agent-chat/journalProjection';
+import { mergeJournalItem, projectJournalItems } from '@/workbench/agent-chat/journalProjection';
 import type {
   FloatingPetSnapshot,
   PetActionHandlers,
@@ -587,59 +587,91 @@ export function usePetHostController(): PetHostControllerResult {
     chatSubRef.current = null;
     if (!chatSessionId || connectionStatus !== 'connected') return;
 
-    const handle = agentApi.subscribe(chatSessionId, {
-      onData: (rawEv) => {
-        if (!rawEv || typeof rawEv !== 'object') return;
-        const ev = rawEv as Record<string, unknown>;
-        if (typeof ev.runtimeFence === 'number') {
-          chatFenceRef.current = ev.runtimeFence;
-        }
-        const evType = String(ev.type ?? '');
-        if (evType === 'snapshot' || evType === 'reset') {
-          journalMapRef.current.clear();
-          const items = Array.isArray(ev.items) ? ev.items : [];
-          for (const it of items) {
-            if (it && typeof it === 'object') {
-              const id = String(
-                (it as Record<string, unknown>).itemId ??
-                  (it as Record<string, unknown>).id ??
-                  Math.random()
-              );
-              journalMapRef.current.set(id, it as Record<string, unknown>);
-            }
+    const viewerId = `nexora-pet-${chatSessionId.replace(/[^a-zA-Z0-9]/g, '').slice(0, 14)}-${Math.random().toString(36).slice(2, 8)}`;
+    const handle = agentApi.subscribe(
+      chatSessionId,
+      {
+        onData: (rawEv) => {
+          if (!rawEv || typeof rawEv !== 'object') return;
+          const ev = rawEv as Record<string, unknown>;
+          if (typeof ev.fence === 'number' && ev.fence >= 1) {
+            chatFenceRef.current = ev.fence;
+          } else if (typeof ev.runtimeFence === 'number' && ev.runtimeFence >= 1) {
+            chatFenceRef.current = ev.runtimeFence;
           }
-          if (typeof ev.working === 'boolean') setChatServerWorking(ev.working);
-          setJournalTick((t) => t + 1);
-        } else if (evType === 'batch' || evType === 'delta' || evType === 'item') {
-          const items = Array.isArray(ev.items)
-            ? ev.items
-            : ev.item && typeof ev.item === 'object'
-              ? [ev.item]
-              : [];
-          for (const it of items) {
-            if (it && typeof it === 'object') {
-              const id = String(
-                (it as Record<string, unknown>).itemId ??
-                  (it as Record<string, unknown>).id ??
-                  Math.random()
-              );
-              journalMapRef.current.set(id, it as Record<string, unknown>);
+          const evType = String(ev.type ?? '');
+          if (evType === 'snapshot' || evType === 'reset') {
+            journalMapRef.current.clear();
+            const page = (ev.page as Record<string, unknown> | undefined) ?? ev;
+            if (typeof page.fence === 'number' && page.fence >= 1) {
+              chatFenceRef.current = page.fence;
             }
+            const items = Array.isArray(page.items)
+              ? page.items
+              : Array.isArray(ev.items)
+                ? ev.items
+                : [];
+            for (const it of items) {
+              if (it && typeof it === 'object') {
+                const id = String(
+                  (it as Record<string, unknown>).itemId ??
+                    (it as Record<string, unknown>).id ??
+                    Math.random()
+                );
+                journalMapRef.current.set(id, it as Record<string, unknown>);
+              }
+            }
+            const latestTurn = page.latestTurn as { turn?: { state?: string } } | null | undefined;
+            if (typeof page.working === 'boolean') setChatServerWorking(page.working);
+            else if (typeof ev.working === 'boolean') setChatServerWorking(ev.working);
+            else if (latestTurn?.turn?.state) setChatServerWorking(latestTurn.turn.state === 'running');
+            setJournalTick((t) => t + 1);
+          } else if (evType === 'batch' || evType === 'delta' || evType === 'item') {
+            const batch = (ev.batch as Record<string, unknown> | undefined) ?? ev;
+            if (Array.isArray(batch.removedItemIds)) {
+              for (const rid of batch.removedItemIds) {
+                journalMapRef.current.delete(String(rid));
+              }
+            }
+            const items = Array.isArray(batch.items)
+              ? batch.items
+              : Array.isArray(ev.items)
+                ? ev.items
+                : ev.item && typeof ev.item === 'object'
+                  ? [ev.item]
+                  : [];
+            for (const it of items) {
+              if (it && typeof it === 'object') {
+                const id = String(
+                  (it as Record<string, unknown>).itemId ??
+                    (it as Record<string, unknown>).id ??
+                    Math.random()
+                );
+                const prev = journalMapRef.current.get(id);
+                journalMapRef.current.set(
+                  id,
+                  mergeJournalItem(prev, it as Record<string, unknown>, false)
+                );
+              }
+            }
+            const latestTurn = ev.latestTurn as { turn?: { state?: string } } | null | undefined;
+            if (typeof ev.working === 'boolean') setChatServerWorking(ev.working);
+            else if (latestTurn?.turn?.state) setChatServerWorking(latestTurn.turn.state === 'running');
+            setJournalTick((t) => t + 1);
+          } else if (evType === 'status') {
+            if (typeof ev.working === 'boolean') setChatServerWorking(ev.working);
+            setJournalTick((t) => t + 1);
+          } else if (evType === 'end') {
+            setChatServerWorking(false);
+            setJournalTick((t) => t + 1);
           }
-          if (typeof ev.working === 'boolean') setChatServerWorking(ev.working);
-          setJournalTick((t) => t + 1);
-        } else if (evType === 'status') {
-          if (typeof ev.working === 'boolean') setChatServerWorking(ev.working);
-          setJournalTick((t) => t + 1);
-        } else if (evType === 'end') {
-          setChatServerWorking(false);
-          setJournalTick((t) => t + 1);
-        }
+        },
+        onError: (err) => {
+          setChatError(err instanceof Error ? err.message : 'Pet chat stream error');
+        },
       },
-      onError: (err) => {
-        setChatError(err instanceof Error ? err.message : 'Pet chat stream error');
-      },
-    });
+      { liveTextViewerId: viewerId, liveTextShown: true }
+    );
     chatSubRef.current = handle;
 
     return () => {

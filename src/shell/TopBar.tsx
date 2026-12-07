@@ -6,6 +6,7 @@ import {
   ChevronRight,
   GitBranch,
   Lock,
+  MessageSquare,
   PanelLeft,
   PanelRight,
   PlugZap,
@@ -14,10 +15,13 @@ import {
   Search,
   Server,
   ShieldCheck,
+  Sparkles,
   Terminal,
   Unlink,
 } from 'lucide-react';
 import {
+  getProviderMeta,
+  useAiCatalog,
   useConnectionStore,
   useUiStore,
   useWorkbenchStore,
@@ -87,11 +91,18 @@ export function TopBar({ tier }: TopBarProps) {
 
   const [hostMenuOpen, setHostMenuOpen] = useState(false);
   const [scopeInfoOpen, setScopeInfoOpen] = useState(false);
+  const [launchMenu, setLaunchMenu] = useState<'tui' | 'chat' | null>(null);
   const popoverRef = useRef<HTMLDivElement>(null);
   const scopeRef = useRef<HTMLDivElement>(null);
+  const launchMenuRef = useRef<HTMLDivElement>(null);
+
+  const aiCatalog = useAiCatalog({
+    worktreeId: activeWorktreeId ?? undefined,
+    enabled: status === 'connected',
+  });
 
   useEffect(() => {
-    if (!hostMenuOpen && !scopeInfoOpen) return;
+    if (!hostMenuOpen && !scopeInfoOpen && !launchMenu) return;
     const onPointerDown = (e: PointerEvent) => {
       const target = e.target as Node;
       if (hostMenuOpen && !popoverRef.current?.contains(target)) {
@@ -100,11 +111,15 @@ export function TopBar({ tier }: TopBarProps) {
       if (scopeInfoOpen && !scopeRef.current?.contains(target)) {
         setScopeInfoOpen(false);
       }
+      if (launchMenu && !launchMenuRef.current?.contains(target)) {
+        setLaunchMenu(null);
+      }
     };
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         setHostMenuOpen(false);
         setScopeInfoOpen(false);
+        setLaunchMenu(null);
       }
     };
     window.addEventListener('pointerdown', onPointerDown);
@@ -113,7 +128,7 @@ export function TopBar({ tier }: TopBarProps) {
       window.removeEventListener('pointerdown', onPointerDown);
       window.removeEventListener('keydown', onKeyDown);
     };
-  }, [hostMenuOpen, scopeInfoOpen]);
+  }, [hostMenuOpen, scopeInfoOpen, launchMenu]);
 
   const navItem = getNavItem(activeView);
   const forkGroup = activeView.startsWith('fork:')
@@ -142,27 +157,31 @@ export function TopBar({ tier }: TopBarProps) {
     });
   };
 
-  const handleNewAgentTerminal = () => {
+  const handleNewAgentTerminal = (overrideAgent?: string) => {
     nativeBridge.haptic('light');
+    setLaunchMenu(null);
     setActiveView('workbench');
-    const defaultAgent = useUiStore.getState().defaultAgent || 'claude';
+    const agent = overrideAgent || useUiStore.getState().defaultAgent || 'claude';
+    const meta = getProviderMeta(agent);
     openTab({
       kind: 'terminal',
-      title: activeWorktree?.branch ? `${defaultAgent} · ${activeWorktree.branch}` : 'Claude Code',
-      agentId: defaultAgent,
+      title: activeWorktree?.branch ? `${meta.shortLabel} · ${activeWorktree.branch}` : `${meta.label} TUI`,
+      agentId: agent,
       worktreeId: activeWorktreeId ?? undefined,
       cwd: activeWorktreePath ?? undefined,
     });
   };
 
-  const handleNewAgent = () => {
+  const handleNewAgent = (overrideAgent?: string) => {
     nativeBridge.haptic('light');
+    setLaunchMenu(null);
     setActiveView('workbench');
-    const defaultAgent = useUiStore.getState().defaultAgent || 'claude';
+    const agent = overrideAgent || useUiStore.getState().defaultAgent || 'claude';
+    const meta = getProviderMeta(agent);
     openTab({
       kind: 'agent-session',
-      title: activeWorktree?.branch ? `${defaultAgent} chat · ${activeWorktree.branch}` : 'Claude Chat',
-      agentId: defaultAgent,
+      title: activeWorktree?.branch ? `${meta.shortLabel} chat · ${activeWorktree.branch}` : `${meta.label} Chat`,
+      agentId: agent,
       worktreeId: activeWorktreeId ?? undefined,
       cwd: activeWorktreePath ?? undefined,
     });
@@ -440,35 +459,149 @@ export function TopBar({ tier }: TopBarProps) {
           )}
         </div>
 
-        {/* Grouped Action Pill (+ Shell | Agent TUI | Agent Chat) */}
-        <div className="inline-flex items-center h-8 rounded-[9px] bg-card border border-transparent [box-shadow:var(--shadow-card),var(--highlight-rim)] overflow-hidden divide-x divide-border">
-          <button
-            type="button"
-            onClick={handleNewTerminal}
-            title="New Shell Terminal (⌘T)"
-            className="h-full px-2.5 inline-flex items-center gap-1.5 text-xs font-medium text-foreground hover-surface active:scale-[0.98] transition-colors cursor-pointer"
-          >
-            <Terminal className="w-3.5 h-3.5 text-muted-foreground" />
-            {tier === 'large' && <span>Shell</span>}
-          </button>
-          <button
-            type="button"
-            onClick={handleNewAgentTerminal}
-            title="New Agent Terminal (Claude TUI)"
-            className="h-full px-2.5 inline-flex items-center gap-1.5 text-xs font-medium text-foreground hover-surface active:scale-[0.98] transition-colors cursor-pointer"
-          >
-            <Terminal className="w-3.5 h-3.5 text-ai-action" />
-            {tier !== 'compact' && <span>Agent TUI</span>}
-          </button>
-          <button
-            type="button"
-            onClick={handleNewAgent}
-            title="New Structured AI Agent Chat"
-            className="h-full px-2.5 inline-flex items-center gap-1.5 text-xs font-medium text-foreground hover-surface active:scale-[0.98] transition-colors cursor-pointer"
-          >
-            <Bot className="w-3.5 h-3.5 text-ai-action" />
-            {tier !== 'compact' && <span>Agent Chat</span>}
-          </button>
+        {/* Upgraded Workbench Launch Pill (Shell | Agent TUI ▾ | Agent Chat ▾) */}
+        <div className="relative" ref={launchMenuRef}>
+          <div className="inline-flex items-center h-8 rounded-[10px] bg-card border border-border [box-shadow:var(--shadow-button),var(--highlight-rim)] overflow-hidden divide-x divide-border/80">
+            {/* Shell */}
+            <button
+              type="button"
+              onClick={handleNewTerminal}
+              title="New Shell Terminal (⌘T)"
+              className="h-full px-2.5 inline-flex items-center gap-1.5 text-xs font-medium text-foreground hover-surface active:scale-[0.98] transition-colors cursor-pointer"
+            >
+              <Terminal className="w-3.5 h-3.5 text-muted-foreground" />
+              {tier !== 'compact' && <span>Shell</span>}
+            </button>
+
+            {/* Agent TUI + provider picker chevron */}
+            <div className="inline-flex items-center h-full">
+              <button
+                type="button"
+                onClick={() => handleNewAgentTerminal()}
+                title="Launch default Agent TUI in terminal"
+                className="h-full pl-2.5 pr-1.5 inline-flex items-center gap-1.5 text-xs font-medium text-foreground hover-surface active:scale-[0.98] transition-colors cursor-pointer"
+              >
+                <Sparkles className="w-3.5 h-3.5 text-ai-action" />
+                {tier !== 'compact' && <span>Agent TUI</span>}
+              </button>
+              <button
+                type="button"
+                aria-label="Pick provider for Agent TUI"
+                onClick={() => {
+                  nativeBridge.haptic('light');
+                  setHostMenuOpen(false);
+                  setScopeInfoOpen(false);
+                  setLaunchMenu((m) => (m === 'tui' ? null : 'tui'));
+                }}
+                className={cn(
+                  'h-full px-1 inline-flex items-center text-muted-foreground hover:text-foreground hover-surface cursor-pointer transition-colors',
+                  launchMenu === 'tui' && 'bg-surface text-foreground'
+                )}
+              >
+                <ChevronDown className="w-3 h-3" />
+              </button>
+            </div>
+
+            {/* Agent Chat + provider picker chevron */}
+            <div className="inline-flex items-center h-full">
+              <button
+                type="button"
+                onClick={() => handleNewAgent()}
+                title="New Structured AI Agent Chat"
+                className="h-full pl-2.5 pr-1.5 inline-flex items-center gap-1.5 text-xs font-medium text-foreground bg-ai-action/10 hover:bg-ai-action/18 active:scale-[0.98] transition-colors cursor-pointer"
+              >
+                <MessageSquare className="w-3.5 h-3.5 text-ai-action" />
+                {tier !== 'compact' && <span>Agent Chat</span>}
+              </button>
+              <button
+                type="button"
+                aria-label="Pick provider for Agent Chat"
+                onClick={() => {
+                  nativeBridge.haptic('light');
+                  setHostMenuOpen(false);
+                  setScopeInfoOpen(false);
+                  setLaunchMenu((m) => (m === 'chat' ? null : 'chat'));
+                }}
+                className={cn(
+                  'h-full px-1 inline-flex items-center bg-ai-action/10 text-ai-action/80 hover:text-ai-action hover:bg-ai-action/20 cursor-pointer transition-colors',
+                  launchMenu === 'chat' && 'bg-ai-action/20 text-ai-action'
+                )}
+              >
+                <ChevronDown className="w-3 h-3" />
+              </button>
+            </div>
+          </div>
+
+          {/* Connected Provider Quick-Launch Popover */}
+          {launchMenu && (
+            <div className="absolute right-0 mt-2 w-64 rounded-[13px] orca-popover p-1.5 z-50 animate-orca-in space-y-0.5">
+              <div className="flex items-center justify-between px-2.5 py-1">
+                <span className="text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
+                  {launchMenu === 'tui' ? 'Launch Agent TUI' : 'New Agent Chat'}
+                </span>
+                <button
+                  type="button"
+                  onClick={() =>
+                    void aiCatalog.refreshProviders({
+                      forceRefresh: true,
+                      worktreeId: activeWorktreeId ?? undefined,
+                    })
+                  }
+                  className="text-muted-foreground hover:text-foreground cursor-pointer p-0.5"
+                  title="Refresh connected providers"
+                >
+                  <RefreshCw
+                    className={cn('w-3 h-3', aiCatalog.loadingProviders && 'animate-spin')}
+                  />
+                </button>
+              </div>
+              {aiCatalog.providers
+                .filter((p) => !p.disabled)
+                .map((p) => (
+                  <button
+                    key={p.id}
+                    type="button"
+                    onClick={() =>
+                      launchMenu === 'tui'
+                        ? handleNewAgentTerminal(p.id)
+                        : handleNewAgent(p.id)
+                    }
+                    className="w-full flex items-center gap-2 px-2.5 py-2 rounded-[9px] text-left hover-surface cursor-pointer transition-colors"
+                  >
+                    <span
+                      className="w-6 h-6 rounded-[7px] border border-border/70 bg-card flex items-center justify-center shrink-0 relative"
+                      style={{ color: p.color }}
+                    >
+                      <Bot className="w-3.5 h-3.5" />
+                      {(p.connected || p.installed) && (
+                        <span
+                          className={cn(
+                            'absolute -right-0.5 -bottom-0.5 w-2 h-2 rounded-full border border-card',
+                            p.connected ? 'bg-success' : 'bg-sky-500'
+                          )}
+                        />
+                      )}
+                    </span>
+                    <div className="min-w-0 flex-1">
+                      <div className="flex items-center gap-1">
+                        <span className="text-xs font-medium text-foreground truncate">
+                          {p.label}
+                        </span>
+                        {p.plan && (
+                          <span className="text-[9px] font-semibold uppercase px-1 rounded bg-surface border border-border text-muted-foreground shrink-0">
+                            {p.plan}
+                          </span>
+                        )}
+                      </div>
+                      <div className="text-[10px] text-muted-foreground truncate">
+                        {p.accountLabel ||
+                          (p.connected ? 'Connected' : p.installed ? 'CLI Ready' : 'Available')}
+                      </div>
+                    </div>
+                  </button>
+                ))}
+            </div>
+          )}
         </div>
 
         {/* Command Palette Trigger */}

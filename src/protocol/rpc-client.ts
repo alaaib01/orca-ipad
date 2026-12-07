@@ -240,6 +240,11 @@ export const IPAD_CLIENT_CAPABILITIES = [
   'agent-session.model-catalog.model-efforts.v1',
   'agent-session.snapshot-catch-up.v1',
   'agent-session.turn-item.v1',
+  'agent-session.live-text-viewer.v1',
+  'agent-session.send-options.v1',
+  'agent-session.switch-provider.v1',
+  'agent-session.continue-interrupted.phone.v1',
+  'agent-session.delete.phone.v1',
   // Queued messages, prompt answers, rewind, MCP, naming, goals, usage, attachments, resume
   'agent-session.queued-messages.v2',
   'agent-session.queue-batch.v1',

@@ -7,15 +7,20 @@ import {
   CheckCircle2,
   ChevronDown,
   ChevronRight,
+  Circle,
   Clock,
   Copy,
+  CornerUpLeft,
   ExternalLink,
   FileDiff,
   GitFork,
   History,
   Image as ImageIcon,
   Layers,
+  ListChecks,
   Loader2,
+  Pencil,
+  RotateCcw,
   Square,
   Wrench,
   XCircle
@@ -24,6 +29,7 @@ import type { AgentSessionBackgroundTask } from '@/rpc'
 import { nativeBridge } from '@/native/bridge'
 import { MarkdownView } from '@/components/MarkdownView'
 import { Badge, Button, StatusDot, cn } from '@/components/ui'
+import type { ProjectedChangedFile, ProjectedTodoItem } from './journalProjection'
 import type {
   EditPatch,
   ProjectedDiff,
@@ -390,9 +396,10 @@ function SubagentRosterCard({ agents }: { agents: ProjectedSubagentEntry[] }) {
 
 function ReasoningItemRow({ msg }: { msg: ProjectedMessage }) {
   const isRunning = msg.state === 'running'
-  const [open, setOpen] = useState(false)
+  const [open, setOpen] = useState(isRunning)
   const duration =
     msg.completedAt && msg.observedAt ? formatDurationMs(msg.completedAt - msg.observedAt) : ''
+  const preview = msg.text.replace(/\s+/g, ' ').trim().slice(0, 90)
 
   return (
     <div className="rounded-[10px] border border-border/80 bg-surface/50 overflow-hidden text-xs">
@@ -409,14 +416,17 @@ function ReasoningItemRow({ msg }: { msg: ProjectedMessage }) {
         <Brain
           className={cn('w-3.5 h-3.5 shrink-0', isRunning ? 'text-ai-action animate-pulse' : '')}
         />
-        <span className="font-medium">
-          {isRunning ? 'Thinking...' : 'Thought process'}
+        <span className="font-medium shrink-0">
+          {isRunning ? 'Thinking…' : 'Thought process'}
         </span>
-        {duration && <span className="font-mono text-[10.5px] opacity-75">{duration}</span>}
+        {duration && <span className="font-mono text-[10.5px] opacity-75 shrink-0">{duration}</span>}
+        {!open && preview && (
+          <span className="text-[11px] text-muted-foreground/70 truncate flex-1">{preview}</span>
+        )}
       </button>
       {open && (
         <div className="px-3.5 py-2.5 border-t border-border/70 text-xs text-muted-foreground whitespace-pre-wrap break-words leading-relaxed max-h-64 overflow-y-auto orca-scroll">
-          {msg.text}
+          {msg.text || (isRunning ? 'Reasoning…' : '')}
         </div>
       )}
     </div>
@@ -450,19 +460,29 @@ export function StatusDividerItem({ status }: { status: ProjectedStatus }) {
 
 export function MessageBubbleItem({
   msg,
+  agentLabel = 'Assistant',
+  agentColor,
   canRewind,
   canFork,
   searchHighlight,
   onRewind,
   onFork,
+  onRegenerate,
+  onEditResend,
+  onQuote,
   onLoadFullOutput
 }: {
   msg: ProjectedMessage
+  agentLabel?: string
+  agentColor?: string
   canRewind?: boolean
   canFork?: boolean
   searchHighlight?: boolean
   onRewind?: (itemId: string) => void
   onFork?: (itemId: string) => void
+  onRegenerate?: () => void
+  onEditResend?: (text: string, itemId: string) => void
+  onQuote?: (text: string) => void
   onLoadFullOutput?: (itemId: string) => Promise<string | null>
 }) {
   const [copied, setCopied] = useState(false)
@@ -502,13 +522,23 @@ export function MessageBubbleItem({
         )}
       >
         {!isUser && msg.role === 'assistant' && (
-          <div className="flex items-center gap-1.5 mb-1.5 text-[11px] text-muted-foreground">
-            <Bot className="w-3.5 h-3.5 text-ai-action" />
-            <span className="font-medium text-foreground/80">Assistant</span>
-            {msg.state === 'running' && (
-              <Badge variant="ai" className="text-[10px]">
-                streaming
-              </Badge>
+          <div className="flex items-center justify-between gap-2 mb-1.5 text-[11px] text-muted-foreground">
+            <div className="flex items-center gap-1.5">
+              <Bot className="w-3.5 h-3.5" style={agentColor ? { color: agentColor } : undefined} />
+              <span className="font-semibold text-foreground/85">{agentLabel}</span>
+              {msg.state === 'running' && (
+                <Badge variant="ai" className="text-[10px]">
+                  streaming
+                </Badge>
+              )}
+            </div>
+            {msg.observedAt > 0 && (
+              <span className="text-[10px] font-mono opacity-65 orca-tabular">
+                {new Date(msg.observedAt).toLocaleTimeString([], {
+                  hour: '2-digit',
+                  minute: '2-digit'
+                })}
+              </span>
             )}
           </div>
         )}
@@ -539,13 +569,23 @@ export function MessageBubbleItem({
           </div>
         )}
 
-        {msg.text && (
+        {msg.text ? (
           isUser ? (
             <div className="whitespace-pre-wrap break-words leading-relaxed">{msg.text}</div>
           ) : (
-            <MarkdownView content={msg.text} />
+            <div className="min-w-0">
+              <MarkdownView content={msg.text} />
+              {msg.state === 'running' && (
+                <span className="inline-block w-1.5 h-3.5 bg-ai-action/80 rounded-xs animate-pulse align-middle ml-1" />
+              )}
+            </div>
           )
-        )}
+        ) : msg.state === 'running' ? (
+          <div className="flex items-center gap-2 text-xs text-muted-foreground py-0.5">
+            <Loader2 className="w-3.5 h-3.5 animate-spin text-ai-action" />
+            <span>Generating response…</span>
+          </div>
+        ) : null}
 
         {msg.inlineTools && msg.inlineTools.length > 0 && (
           <div className="mt-2.5 space-y-1.5">
@@ -566,9 +606,9 @@ export function MessageBubbleItem({
         )}
       </div>
 
-      {/* Per-message subtle action row */}
+      {/* Per-message modern action bar */}
       {!msg.optimistic && (
-        <div className="flex items-center gap-1 px-1 opacity-70 hover:opacity-100 transition-opacity">
+        <div className="flex items-center flex-wrap gap-0.5 px-1 opacity-70 group-hover:opacity-100 transition-opacity">
           {msg.text && (
             <button
               type="button"
@@ -577,6 +617,36 @@ export function MessageBubbleItem({
             >
               {copied ? <Check className="w-3 h-3 text-success" /> : <Copy className="w-3 h-3" />}
               <span>{copied ? 'Copied' : 'Copy'}</span>
+            </button>
+          )}
+          {msg.text && onQuote && (
+            <button
+              type="button"
+              onClick={() => onQuote(msg.text)}
+              className="h-6 px-2 rounded-[6px] text-[10.5px] text-muted-foreground hover:text-foreground hover-surface inline-flex items-center gap-1 cursor-pointer"
+            >
+              <CornerUpLeft className="w-3 h-3" />
+              <span>Quote</span>
+            </button>
+          )}
+          {isUser && msg.text && onEditResend && (
+            <button
+              type="button"
+              onClick={() => onEditResend(msg.text, msg.itemId)}
+              className="h-6 px-2 rounded-[6px] text-[10.5px] text-muted-foreground hover:text-foreground hover-surface inline-flex items-center gap-1 cursor-pointer"
+            >
+              <Pencil className="w-3 h-3" />
+              <span>Edit</span>
+            </button>
+          )}
+          {!isUser && msg.role === 'assistant' && onRegenerate && (
+            <button
+              type="button"
+              onClick={onRegenerate}
+              className="h-6 px-2 rounded-[6px] text-[10.5px] text-muted-foreground hover:text-foreground hover-surface inline-flex items-center gap-1 cursor-pointer"
+            >
+              <RotateCcw className="w-3 h-3" />
+              <span>Retry</span>
             </button>
           )}
           {canRewind && isUser && onRewind && (
@@ -601,6 +671,136 @@ export function MessageBubbleItem({
           )}
         </div>
       )}
+    </div>
+  )
+}
+
+/* --------------------------- Live Plan / Todo Dock ------------------------ */
+
+export function TodoPlanChecklistDock({ todos }: { todos: ProjectedTodoItem[] }) {
+  const [expanded, setExpanded] = useState(false)
+  if (todos.length === 0) return null
+  const completed = todos.filter((t) => t.status === 'completed').length
+  const active = todos.find((t) => t.status === 'in_progress')
+
+  return (
+    <div className="px-3 sm:px-4 py-1.5 border-t border-border bg-surface/65 shrink-0">
+      <div className="orca-chat-stream mx-auto">
+        <button
+          type="button"
+          onClick={() => setExpanded((e) => !e)}
+          className="w-full flex items-center justify-between gap-2 text-xs text-foreground cursor-pointer py-0.5"
+        >
+          <span className="inline-flex items-center gap-2 min-w-0">
+            <ListChecks className="w-3.5 h-3.5 text-ai-action shrink-0" />
+            <span className="font-medium shrink-0">
+              Plan · {completed}/{todos.length}
+            </span>
+            {active && (
+              <span className="text-[11px] text-muted-foreground truncate">
+                — {active.content}
+              </span>
+            )}
+          </span>
+          {expanded ? (
+            <ChevronDown className="w-3.5 h-3.5 text-muted-foreground shrink-0" />
+          ) : (
+            <ChevronRight className="w-3.5 h-3.5 text-muted-foreground shrink-0" />
+          )}
+        </button>
+
+        {expanded && (
+          <div className="mt-1.5 pb-1 space-y-1 max-h-40 overflow-y-auto orca-scroll">
+            {todos.map((t, idx) => (
+              <div
+                key={`${idx}-${t.content.slice(0, 20)}`}
+                className="flex items-start gap-2 text-[11.5px] px-1"
+              >
+                {t.status === 'completed' ? (
+                  <CheckCircle2 className="w-3.5 h-3.5 text-success shrink-0 mt-0.5" />
+                ) : t.status === 'in_progress' ? (
+                  <Loader2 className="w-3.5 h-3.5 text-ai-action animate-spin shrink-0 mt-0.5" />
+                ) : (
+                  <Circle className="w-3.5 h-3.5 text-muted-foreground/60 shrink-0 mt-0.5" />
+                )}
+                <span
+                  className={cn(
+                    'leading-snug',
+                    t.status === 'completed'
+                      ? 'line-through text-muted-foreground'
+                      : t.status === 'in_progress'
+                        ? 'text-foreground font-medium'
+                        : 'text-foreground/85'
+                  )}
+                >
+                  {t.content}
+                </span>
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
+    </div>
+  )
+}
+
+/* --------------------------- Changed Files Bar ---------------------------- */
+
+export function ChangedFilesDock({
+  files,
+  onOpenFile
+}: {
+  files: ProjectedChangedFile[]
+  onOpenFile?: (path: string) => void
+}) {
+  const [expanded, setExpanded] = useState(false)
+  if (files.length === 0) return null
+  const totalAdded = files.reduce((sum, f) => sum + f.added, 0)
+  const totalRemoved = files.reduce((sum, f) => sum + f.removed, 0)
+
+  return (
+    <div className="px-3 sm:px-4 py-1.5 border-t border-border bg-surface/45 shrink-0">
+      <div className="orca-chat-stream mx-auto">
+        <button
+          type="button"
+          onClick={() => setExpanded((e) => !e)}
+          className="w-full flex items-center justify-between gap-2 text-xs text-foreground cursor-pointer py-0.5"
+        >
+          <span className="inline-flex items-center gap-2 min-w-0">
+            <FileDiff className="w-3.5 h-3.5 text-ai-action shrink-0" />
+            <span className="font-medium">
+              {files.length} changed {files.length === 1 ? 'file' : 'files'}
+            </span>
+            <span className="font-mono text-[11px] inline-flex items-center gap-1.5">
+              {totalAdded > 0 && <span className="text-success">+{totalAdded}</span>}
+              {totalRemoved > 0 && <span className="text-destructive">-{totalRemoved}</span>}
+            </span>
+          </span>
+          {expanded ? (
+            <ChevronDown className="w-3.5 h-3.5 text-muted-foreground shrink-0" />
+          ) : (
+            <ChevronRight className="w-3.5 h-3.5 text-muted-foreground shrink-0" />
+          )}
+        </button>
+
+        {expanded && (
+          <div className="mt-1.5 pb-1 flex flex-wrap gap-1.5 max-h-28 overflow-y-auto orca-scroll">
+            {files.map((f) => (
+              <button
+                key={f.path}
+                type="button"
+                onClick={() => onOpenFile?.(f.path)}
+                className="inline-flex items-center gap-1.5 px-2 py-1 rounded-[7px] border border-border bg-card hover:bg-surface text-[11px] font-mono text-foreground cursor-pointer max-w-[260px]"
+                title={f.path}
+              >
+                <span className="truncate">{f.path.split('/').slice(-2).join('/')}</span>
+                {f.added > 0 && <span className="text-success shrink-0">+{f.added}</span>}
+                {f.removed > 0 && <span className="text-destructive shrink-0">-{f.removed}</span>}
+              </button>
+            ))}
+          </div>
+        )}
+      </div>
     </div>
   )
 }

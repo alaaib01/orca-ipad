@@ -5,12 +5,16 @@ import {
   Bot,
   Check,
   Clock,
+  Copy,
   Gauge,
   History,
   ImagePlus,
   Loader2,
+  MoreHorizontal,
   Pencil,
   Plug,
+  Plus,
+  RefreshCw,
   Search,
   Send,
   Slash,
@@ -23,7 +27,9 @@ import {
   Zap
 } from 'lucide-react'
 import {
+  getProviderMeta,
   resolveWorktreeSelector,
+  useAiCatalog,
   useConnectionStore,
   useUiStore,
   useWorkbenchStore,
@@ -31,6 +37,7 @@ import {
 } from '@/state'
 import {
   agentApi,
+  agentLaunchApi,
   filesApi,
   orcaRpc,
   type AgentJournalCursor,
@@ -46,8 +53,7 @@ import {
   type AgentSessionQueuedMessage,
   type AgentSessionQueuePause,
   type AgentSessionQuestionAnswer,
-  type AgentSessionSlashCommand,
-  type RegisteredStructuredAgent
+  type AgentSessionSlashCommand
 } from '@/rpc'
 import { nativeBridge } from '@/native/bridge'
 import {
@@ -71,20 +77,21 @@ import {
   AccountUsageModal,
   ApprovalCard,
   BackgroundTasksDock,
+  ChangedFilesDock,
   ChatVaultModal,
   ContextUsageModal,
   DiffItemCard,
-  FALLBACK_CHAT_AGENTS,
   formatAgentName,
   McpServersModal,
+  mergeJournalItem,
   MessageBubbleItem,
-  PERMISSION_MODES,
   projectJournalItems,
   QuestionCard,
   QueuedMessagesRail,
   RewindConfirmModal,
   StatusDividerItem,
   ThreadGoalModal,
+  TodoPlanChecklistDock,
   ToolCallItemCard,
   type ProjectedMessage
 } from './agent-chat'
@@ -147,8 +154,7 @@ export function AgentChatPane({ paneId, tab }: AgentChatPaneProps) {
     cwd: tab.cwd
   })
 
-  // Registered agents & options
-  const [registeredAgents, setRegisteredAgents] = useState<RegisteredStructuredAgent[]>([])
+  // Provider catalog & session options (default-populated from host & device settings)
   const [agentId, setAgentId] = useState(tab.agentId || defaultAgent || 'claude')
   const [sessionId, setSessionId] = useState<string | null>(tab.sessionId ?? null)
   const [sessionOpts, setSessionOpts] = useState<AgentSessionOptionsResult | null>(null)
@@ -167,6 +173,22 @@ export function AgentChatPane({ paneId, tab }: AgentChatPaneProps) {
     return pm && pm !== 'plan' && pm !== 'default' ? pm : 'own'
   })
   const [fastMode, setFastMode] = useState<boolean>(false)
+  const [hostPermDefaults, setHostPermDefaults] = useState<{
+    globalDefault?: string
+    overrides?: Record<string, string>
+  }>({})
+  const [sessionMenuOpen, setSessionMenuOpen] = useState(false)
+  const [dragOverComposer, setDragOverComposer] = useState(false)
+  const [transcriptCopied, setTranscriptCopied] = useState(false)
+  const sessionMenuRef = useRef<HTMLDivElement>(null)
+  const defaultsAppliedRef = useRef<boolean>(Boolean(tab.sessionId || tab.metadata?.permissionMode))
+
+  const aiCatalog = useAiCatalog({
+    activeProvider: agentId,
+    worktreeSelector: worktreeTarget,
+    worktreeId: tab.worktreeId,
+    enabled: connStatus === 'connected'
+  })
 
   // Live journal & session state
   const [journalVersion, setJournalVersion] = useState(0)
@@ -254,7 +276,10 @@ export function AgentChatPane({ paneId, tab }: AgentChatPaneProps) {
   }, [])
 
   const applyPageState = useCallback(
-    (page: AgentSessionHistoryPage | undefined, mode: 'replace' | 'prepend') => {
+    (
+      page: AgentSessionHistoryPage | undefined,
+      mode: 'replace' | 'prepend' | 'merge'
+    ) => {
       if (!page) return
       if (typeof page.fence === 'number' && page.fence >= 1) {
         fenceRef.current = page.fence
@@ -268,7 +293,9 @@ export function AgentChatPane({ paneId, tab }: AgentChatPaneProps) {
       if (Array.isArray(page.items)) {
         for (const item of page.items) {
           const key = String(item.itemId ?? (item as { id?: unknown }).id ?? '')
-          if (key) journalMapRef.current.set(key, item)
+          if (!key) continue
+          const prev = journalMapRef.current.get(key)
+          journalMapRef.current.set(key, mergeJournalItem(prev, item, mode === 'merge'))
         }
       }
       if (Array.isArray(page.removedItemIds)) {
@@ -280,7 +307,7 @@ export function AgentChatPane({ paneId, tab }: AgentChatPaneProps) {
         setHasOlder(Boolean(page.hasOlder))
         setOldestCursor(page.window?.oldest ?? null)
       }
-      if (mode === 'replace') {
+      if (mode === 'replace' || mode === 'merge') {
         if (page.queuedMessages !== undefined) {
           setQueuedMessages(Array.isArray(page.queuedMessages) ? page.queuedMessages : [])
         }
@@ -292,13 +319,21 @@ export function AgentChatPane({ paneId, tab }: AgentChatPaneProps) {
             Array.isArray(page.backgroundTasks?.tasks) ? page.backgroundTasks!.tasks! : []
           )
         }
+        const latestTurnState = (page as Record<string, unknown>).latestTurn as
+          | { turn?: { state?: string } }
+          | null
+          | undefined
         if (typeof page.working === 'boolean') {
           setServerWorking(page.working)
+        } else if (latestTurnState?.turn?.state) {
+          setServerWorking(latestTurnState.turn.state === 'running')
         }
-        setOptimisticMessages([])
+        if (Array.isArray(page.items) && page.items.length > 0) {
+          setOptimisticMessages([])
+        }
       }
       setJournalVersion((v) => v + 1)
-      if (mode === 'replace') scrollToBottom()
+      if (mode === 'replace' || mode === 'merge') scrollToBottom()
     },
     [scrollToBottom]
   )
@@ -359,24 +394,52 @@ export function AgentChatPane({ paneId, tab }: AgentChatPaneProps) {
     return () => clearInterval(t)
   }, [streaming, projection.activeTurn?.startedAt])
 
-  // Load registered structured agents on connect
+  // Sync sessionId if tab.sessionId is updated externally (e.g. hostSessionSync)
   useEffect(() => {
-    if (connStatus !== 'connected') return
+    if (tab.sessionId && tab.sessionId !== sessionId) {
+      journalMapRef.current.clear()
+      setSessionId(tab.sessionId)
+    }
+  }, [tab.sessionId, sessionId])
+
+  // Load host launch defaults (default agent & permission modes) to pre-populate fresh chats
+  useEffect(() => {
+    if (connStatus !== 'connected' || sessionId) return
     let cancelled = false
-    void agentApi
-      .listRegisteredAgents()
-      .then((list) => {
-        if (!cancelled && list.length > 0) {
-          setRegisteredAgents(list)
+    void agentLaunchApi
+      .getAgentLaunchSettings()
+      .then((res) => {
+        if (cancelled || !res?.settings) return
+        const s = res.settings as Record<string, unknown>
+        const globalDefault =
+          typeof s.agentPermissionDefault === 'string' ? s.agentPermissionDefault : undefined
+        const overrides =
+          s.agentPermissionOverrides && typeof s.agentPermissionOverrides === 'object'
+            ? (s.agentPermissionOverrides as Record<string, string>)
+            : undefined
+        setHostPermDefaults({ globalDefault, overrides })
+
+        if (!defaultsAppliedRef.current) {
+          defaultsAppliedRef.current = true
+          const preferredAgent =
+            tab.agentId ||
+            (typeof s.defaultTuiAgent === 'string' && s.defaultTuiAgent
+              ? s.defaultTuiAgent
+              : defaultAgent || 'claude')
+          setAgentId(preferredAgent)
+          const perAgentPerm = overrides?.[preferredAgent] ?? globalDefault
+          if (perAgentPerm && perAgentPerm !== 'default') {
+            setPermissionMode(perAgentPerm)
+          }
         }
       })
       .catch(() => {})
     return () => {
       cancelled = true
     }
-  }, [connStatus])
+  }, [connStatus, sessionId, tab.agentId, defaultAgent])
 
-  // Load model catalog for drafting / pre-session picker
+  // Load model catalog for drafting / pre-session picker & auto-select default model + effort
   useEffect(() => {
     if (connStatus !== 'connected') return
     let cancelled = false
@@ -392,6 +455,9 @@ export function AgentChatPane({ paneId, tab }: AgentChatPaneProps) {
         if (!sessionId && valid.length > 0) {
           const def = valid.find((m) => m.isDefault) ?? valid[0]!
           setModel((prev) => (prev && valid.some((m) => m.id === prev) ? prev : def.id))
+          if (def.defaultEffort || def.declaredDefaultEffort) {
+            setEffort((prev) => prev || def.defaultEffort || def.declaredDefaultEffort || 'medium')
+          }
         }
       })
       .catch(() => {})
@@ -399,6 +465,16 @@ export function AgentChatPane({ paneId, tab }: AgentChatPaneProps) {
       cancelled = true
     }
   }, [agentId, sessionId, worktreeTarget, connStatus])
+
+  // Keep stable refs to callbacks so subscription useEffect NEVER restarts on re-renders
+  const applyPageRef = useRef(applyPageState)
+  applyPageRef.current = applyPageState
+  const refreshOptionsRef = useRef(refreshOptions)
+  refreshOptionsRef.current = refreshOptions
+  const refreshCommandsRef = useRef(refreshCommands)
+  refreshCommandsRef.current = refreshCommands
+  const scrollToBottomRef = useRef(scrollToBottom)
+  scrollToBottomRef.current = scrollToBottom
 
   // Focus composer if tab opened with an initialPrompt handoff
   useEffect(() => {
@@ -408,155 +484,193 @@ export function AgentChatPane({ paneId, tab }: AgentChatPaneProps) {
     }
   }, [tab.metadata?.initialPrompt])
 
-  // Subscribe & hydrate journal when sessionId is active
+  // Subscribe & hydrate journal when sessionId is active (single live source of truth)
   useEffect(() => {
     if (connStatus !== 'connected' || !sessionId) return
     let cancelled = false
+    let receivedSnapshot = false
+    const viewerId = `nexora-${sessionId.replace(/[^a-zA-Z0-9]/g, '').slice(0, 16)}-${Math.random().toString(36).slice(2, 10)}`
 
     setLoading(journalMapRef.current.size === 0)
     setError(null)
 
-    void refreshOptions(sessionId)
-    void refreshCommands(sessionId)
+    void refreshOptionsRef.current(sessionId)
+    void refreshCommandsRef.current(sessionId)
 
-    void agentApi
-      .history(sessionId, 'tail', undefined, 75)
-      .then((res) => {
-        if (cancelled) return
-        if (typeof res?.fence === 'number' && res.fence >= 1) {
-          fenceRef.current = res.fence
-        }
-        if (res?.page) {
-          applyPageState(res.page, 'replace')
-        }
-      })
-      .catch((err) => {
-        if (!cancelled) {
-          setError(err instanceof Error ? err.message : 'Failed to load conversation history')
-        }
-      })
-      .finally(() => {
-        if (!cancelled) setLoading(false)
-      })
+    const sub = agentApi.subscribe(
+      sessionId,
+      {
+        onData: (evt) => {
+          if (cancelled || !evt || typeof evt !== 'object') return
+          const e = evt as Record<string, unknown>
+          const type = String(e.type ?? '')
 
-    const sub = agentApi.subscribe(sessionId, {
-      onData: (evt) => {
-        if (cancelled || !evt || typeof evt !== 'object') return
-        const e = evt as Record<string, unknown>
-        const type = String(e.type ?? '')
-
-        if (typeof e.fence === 'number' && e.fence >= 1) {
-          fenceRef.current = e.fence
-        }
-
-        if (type === 'snapshot' || type === 'reset') {
-          const page = e.page as AgentSessionHistoryPage | undefined
-          applyPageState(page, 'replace')
-          if (e.queuedMessages !== undefined) {
-            setQueuedMessages(
-              Array.isArray(e.queuedMessages)
-                ? (e.queuedMessages as AgentSessionQueuedMessage[])
-                : []
-            )
+          if (typeof e.fence === 'number' && e.fence >= 1) {
+            fenceRef.current = e.fence
           }
-          if (e.queuePause !== undefined) {
-            setQueuePause((e.queuePause as AgentSessionQueuePause | null) ?? null)
-          }
-          if (e.backgroundTasks !== undefined) {
-            const bt = e.backgroundTasks as { tasks?: AgentSessionBackgroundTask[] } | null
-            setBackgroundTasks(Array.isArray(bt?.tasks) ? bt!.tasks! : [])
-          }
-          if (e.commandsChanged) void refreshCommands(sessionId)
-          setLoading(false)
-          return
-        }
 
-        if (type === 'batch') {
-          const batch = (e.batch ?? {}) as {
-            items?: AgentJournalRenderItem[]
-            removedItemIds?: string[]
-          }
-          if (Array.isArray(batch.removedItemIds)) {
-            for (const rid of batch.removedItemIds) {
-              journalMapRef.current.delete(rid)
+          if (Array.isArray(e.commands)) {
+            const merged = new Map<string, AgentSessionSlashCommand>()
+            for (const b of BUILTIN_SLASH_COMMANDS) merged.set(b.name, b)
+            for (const c of e.commands as AgentSessionSlashCommand[]) {
+              if (c?.name) merged.set(c.name.replace(/^\//, ''), c)
             }
+            setSlashCommands(Array.from(merged.values()))
           }
-          if (Array.isArray(batch.items)) {
-            for (const item of batch.items) {
-              const key = String(item.itemId ?? (item as { id?: unknown }).id ?? '')
-              if (key) journalMapRef.current.set(key, item)
+
+          if (type === 'snapshot' || type === 'reset') {
+            receivedSnapshot = true
+            const page = e.page as AgentSessionHistoryPage | undefined
+            applyPageRef.current(page, 'replace')
+            if (e.queuedMessages !== undefined) {
+              setQueuedMessages(
+                Array.isArray(e.queuedMessages)
+                  ? (e.queuedMessages as AgentSessionQueuedMessage[])
+                  : []
+              )
             }
+            if (e.queuePause !== undefined) {
+              setQueuePause((e.queuePause as AgentSessionQueuePause | null) ?? null)
+            }
+            if (e.backgroundTasks !== undefined) {
+              const bt = e.backgroundTasks as { tasks?: AgentSessionBackgroundTask[] } | null
+              setBackgroundTasks(Array.isArray(bt?.tasks) ? bt!.tasks! : [])
+            }
+            if (e.commandsChanged) void refreshCommandsRef.current(sessionId)
+            setLoading(false)
+            return
           }
-          if (typeof e.working === 'boolean') {
-            setServerWorking(e.working)
-          }
-          if (e.queuedMessages !== undefined) {
-            setQueuedMessages(
-              Array.isArray(e.queuedMessages)
-                ? (e.queuedMessages as AgentSessionQueuedMessage[])
-                : []
-            )
-          }
-          if (e.queuePause !== undefined) {
-            setQueuePause((e.queuePause as AgentSessionQueuePause | null) ?? null)
-          }
-          if (e.backgroundTasks !== undefined) {
-            const bt = e.backgroundTasks as { tasks?: AgentSessionBackgroundTask[] } | null
-            setBackgroundTasks(Array.isArray(bt?.tasks) ? bt!.tasks! : [])
-          }
-          if (e.promptSuggestion !== undefined) {
-            setPromptSuggestion(
-              (e.promptSuggestion as { id: string; text: string } | null) ?? null
-            )
-          }
-          if (e.contextUsage !== undefined) {
-            setLiveContextUsage((e.contextUsage as AgentSessionContextUsage | null) ?? null)
-          }
-          if (e.activity !== undefined) {
-            const act = e.activity as Record<string, unknown> | null
-            if (!act) setActivityLabel(null)
-            else if (typeof act.label === 'string') setActivityLabel(act.label)
-            else if (typeof act.kind === 'string') setActivityLabel(act.kind)
-          }
-          if (e.commandsChanged) void refreshCommands(sessionId)
 
-          setOptimisticMessages([])
-          setJournalVersion((v) => v + 1)
-          scrollToBottom()
-          return
-        }
+          if (type === 'batch') {
+            receivedSnapshot = true
+            const batch = (e.batch ?? {}) as {
+              items?: AgentJournalRenderItem[]
+              removedItemIds?: string[]
+            }
+            if (Array.isArray(batch.removedItemIds)) {
+              for (const rid of batch.removedItemIds) {
+                journalMapRef.current.delete(rid)
+              }
+            }
+            let sawMessageItem = false
+            if (Array.isArray(batch.items)) {
+              for (const item of batch.items) {
+                const key = String(item.itemId ?? (item as { id?: unknown }).id ?? '')
+                if (!key) continue
+                const prev = journalMapRef.current.get(key)
+                const merged = mergeJournalItem(prev, item, false)
+                journalMapRef.current.set(key, merged)
+                const b = (merged as { body?: { kind?: unknown } }).body
+                if (b?.kind === 'message') sawMessageItem = true
+              }
+            }
+            const latestTurn = e.latestTurn as { turn?: { state?: string } } | null | undefined
+            if (typeof e.working === 'boolean') {
+              setServerWorking(e.working)
+            } else if (latestTurn?.turn?.state) {
+              setServerWorking(latestTurn.turn.state === 'running')
+            }
+            if (e.queuedMessages !== undefined) {
+              setQueuedMessages(
+                Array.isArray(e.queuedMessages)
+                  ? (e.queuedMessages as AgentSessionQueuedMessage[])
+                  : []
+              )
+            }
+            if (e.queuePause !== undefined) {
+              setQueuePause((e.queuePause as AgentSessionQueuePause | null) ?? null)
+            }
+            if (e.backgroundTasks !== undefined) {
+              const bt = e.backgroundTasks as { tasks?: AgentSessionBackgroundTask[] } | null
+              setBackgroundTasks(Array.isArray(bt?.tasks) ? bt!.tasks! : [])
+            }
+            if (e.promptSuggestion !== undefined) {
+              setPromptSuggestion(
+                (e.promptSuggestion as { id: string; text: string } | null) ?? null
+              )
+            }
+            if (e.contextUsage !== undefined) {
+              setLiveContextUsage((e.contextUsage as AgentSessionContextUsage | null) ?? null)
+            }
+            if (e.activity !== undefined) {
+              const act = e.activity as Record<string, unknown> | null
+              if (!act) setActivityLabel(null)
+              else if (typeof act.label === 'string') setActivityLabel(act.label)
+              else if (typeof act.kind === 'string') setActivityLabel(act.kind)
+            }
+            if (e.commandsChanged) void refreshCommandsRef.current(sessionId)
 
-        if (type === 'end') {
-          setServerWorking(false)
-          setActivityLabel(null)
+            if (sawMessageItem) {
+              setOptimisticMessages([])
+            }
+            setLoading(false)
+            setJournalVersion((v) => v + 1)
+            scrollToBottomRef.current()
+            return
+          }
+
+          if (type === 'end') {
+            setServerWorking(false)
+            setActivityLabel(null)
+            setLoading(false)
+          }
+        },
+        onError: (err) => {
+          if (!cancelled) {
+            setServerWorking(false)
+            setLoading(false)
+            setError(err.message)
+          }
         }
       },
-      onError: (err) => {
-        if (!cancelled) {
-          setServerWorking(false)
-          setError(err.message)
-        }
+      {
+        liveTextViewerId: viewerId,
+        liveTextShown: true
       }
-    })
+    )
+
+    // Safe fallback hydration ONLY if the host doesn't emit an opening snapshot within 1.4s
+    const fallbackTimer = window.setTimeout(() => {
+      if (cancelled || receivedSnapshot) return
+      void agentApi
+        .history(sessionId, 'tail', undefined, 75)
+        .then((res) => {
+          if (cancelled) return
+          if (typeof res?.fence === 'number' && res.fence >= 1) {
+            fenceRef.current = res.fence
+          }
+          if (res?.page) {
+            applyPageRef.current(res.page, receivedSnapshot ? 'merge' : 'replace')
+          }
+        })
+        .catch(() => {})
+        .finally(() => {
+          if (!cancelled) setLoading(false)
+        })
+    }, 1400)
 
     return () => {
       cancelled = true
+      window.clearTimeout(fallbackTimer)
       sub.unsubscribe()
-      void agentApi.unsubscribe(sessionId).catch(() => {})
+      if (sub.id) {
+        void agentApi.unsubscribe(sessionId, sub.id).catch(() => {})
+      }
     }
-  }, [connStatus, sessionId, applyPageState, refreshCommands, refreshOptions, scrollToBottom])
+  }, [connStatus, sessionId])
 
-  // Dismiss autocomplete popovers on outside click
+  // Dismiss autocomplete & session menus on outside click
   useEffect(() => {
-    if (!slashOpen && !mentionOpen) return
+    if (!slashOpen && !mentionOpen && !sessionMenuOpen) return
     const onDown = (e: PointerEvent) => {
       const target = e.target as Node
       if (slashOpen && !slashMenuRef.current?.contains(target)) setSlashOpen(false)
       if (mentionOpen && !mentionMenuRef.current?.contains(target)) setMentionOpen(false)
+      if (sessionMenuOpen && !sessionMenuRef.current?.contains(target)) setSessionMenuOpen(false)
     }
     window.addEventListener('pointerdown', onDown)
     return () => window.removeEventListener('pointerdown', onDown)
-  }, [slashOpen, mentionOpen])
+  }, [slashOpen, mentionOpen, sessionMenuOpen])
 
   // File search for `@` mention popover
   useEffect(() => {
@@ -603,12 +717,14 @@ export function AgentChatPane({ paneId, tab }: AgentChatPaneProps) {
     ]
   }, [selectedModelObj])
 
-  const agentOptions = useMemo(() => {
-    if (registeredAgents.length > 0) {
-      return registeredAgents.map((a) => ({ id: a.agent, label: formatAgentName(a.agent) }))
-    }
-    return [...FALLBACK_CHAT_AGENTS]
-  }, [registeredAgents])
+  const activeProviderMeta = useMemo(() => getProviderMeta(agentId), [agentId])
+  const canSwitchProviderLive = Boolean(
+    sessionId && orcaRpc.hasServerCapability('agent-session.switch-provider.v1')
+  )
+  const visibleTimelineItems = useMemo(
+    () => projection.items.filter((it) => it.kind !== 'turn'),
+    [projection.items]
+  )
 
   // Transcript search matches
   const searchMatches = useMemo(() => {
@@ -666,6 +782,121 @@ export function AgentChatPane({ paneId, tab }: AgentChatPaneProps) {
       void refreshOptions(sessionId)
     } catch (err) {
       setError(err instanceof Error ? err.message : `Failed to set ${key}`)
+    }
+  }
+
+  const handleProviderChange = async (nextAgent: string) => {
+    if (nextAgent === agentId) return
+    if (!sessionId) {
+      setAgentId(nextAgent)
+      setModel('')
+      const perAgentPerm = hostPermDefaults.overrides?.[nextAgent] ?? hostPermDefaults.globalDefault
+      if (perAgentPerm && perAgentPerm !== 'default') {
+        setPermissionMode(perAgentPerm)
+      }
+      return
+    }
+    if (!canSwitchProviderLive) return
+    try {
+      setError(null)
+      const res = await agentApi.switchProvider({
+        sessionId,
+        agent: nextAgent,
+        ...(permissionMode && permissionMode !== 'own' ? { permissionMode } : {}),
+        expectedRuntimeFence: fenceRef.current
+      })
+      fenceRef.current = res.fence
+      setAgentId(nextAgent)
+      setModel('')
+      updateTab(paneId, tab.id, { agentId: nextAgent })
+      void refreshOptions(sessionId)
+    } catch (err) {
+      setError(err instanceof Error ? err.message : `Failed to switch provider to ${nextAgent}`)
+    }
+  }
+
+  const handleStartNewChat = () => {
+    nativeBridge.haptic('light')
+    openTab({
+      kind: 'agent-session',
+      title: `${formatAgentName(defaultAgent)} · chat`,
+      agentId: defaultAgent || 'claude',
+      worktreeId: tab.worktreeId,
+      cwd: tab.cwd
+    })
+  }
+
+  const handleCopyTranscript = async () => {
+    const mdLines: string[] = []
+    for (const it of visibleTimelineItems) {
+      if (it.kind === 'message') {
+        if (it.role === 'reasoning') continue
+        const who = it.role === 'user' ? 'User' : activeProviderMeta.label
+        mdLines.push(`### ${who}\n\n${it.text}\n`)
+      }
+    }
+    if (mdLines.length === 0) return
+    const ok = await nativeBridge.copyText(mdLines.join('\n---\n\n'))
+    if (ok) {
+      nativeBridge.haptic('success')
+      setTranscriptCopied(true)
+      window.setTimeout(() => setTranscriptCopied(false), 1600)
+    }
+  }
+
+  const handleQuoteMessage = (text: string) => {
+    const quoted = text
+      .split('\n')
+      .slice(0, 6)
+      .map((l) => `> ${l}`)
+      .join('\n')
+    setInput((prev) => (prev.trim() ? `${prev}\n\n${quoted}\n\n` : `${quoted}\n\n`))
+    composerRef.current?.focus()
+  }
+
+  const handleEditResend = (text: string, itemId: string) => {
+    setInput(text)
+    composerRef.current?.focus()
+    if (canRewind) {
+      void handleOpenRewind(itemId)
+    }
+  }
+
+  const handleRegenerateForIndex = (assistantIndex: number) => {
+    for (let i = assistantIndex - 1; i >= 0; i--) {
+      const candidate = visibleTimelineItems[i]
+      if (candidate?.kind === 'message' && candidate.role === 'user' && candidate.text.trim()) {
+        void handleSend(candidate.text)
+        return
+      }
+    }
+  }
+
+  const handleOpenChangedFile = (filePath: string) => {
+    nativeBridge.haptic('light')
+    openTab({
+      kind: 'editor',
+      title: filePath.split('/').pop() || filePath,
+      filePath,
+      worktreeId: tab.worktreeId,
+      cwd: tab.cwd
+    })
+  }
+
+  const handleComposerPaste = (e: React.ClipboardEvent<HTMLTextAreaElement>) => {
+    const items = Array.from(e.clipboardData?.items ?? [])
+    const imgFiles: File[] = []
+    for (const item of items) {
+      if (item.kind === 'file' && item.type.startsWith('image/')) {
+        const f = item.getAsFile()
+        if (f) imgFiles.push(f)
+      }
+    }
+    if (imgFiles.length > 0) {
+      e.preventDefault()
+      const dt = new DataTransfer()
+      for (const f of imgFiles) dt.items.add(f)
+      void handleUploadFiles(dt.files)
     }
   }
 
@@ -1110,22 +1341,15 @@ export function AgentChatPane({ paneId, tab }: AgentChatPaneProps) {
 
   return (
     <div className="flex flex-col h-full w-full min-h-0 bg-editor-surface overflow-hidden relative">
-      {/* Top Controls Bar */}
-      <div className="flex items-center justify-between gap-2 px-3 h-10 border-b border-border bg-sidebar/85 shrink-0 overflow-x-auto orca-scroll select-none">
-        <div className="flex items-center gap-1.5 shrink-0">
-          <div className="w-6 h-6 rounded-[7px] bg-ai-action/15 border border-ai-action/30 flex items-center justify-center text-ai-action shrink-0">
-            <Bot className="w-3.5 h-3.5" />
-          </div>
-
+      {/* Top Controls Bar — Clean, Non-Cramped Agent Chat Header */}
+      <div className="flex items-center justify-between gap-2 px-3 h-10 border-b border-border bg-sidebar/90 shrink-0 select-none">
+        <div className="flex items-center gap-1.5 min-w-0 overflow-x-auto orca-scroll">
           {/* Unified Connected Provider + Live Model Popover */}
           <AiProviderModelPicker
             variant="toolbar"
             providerId={agentId}
-            providerLocked={Boolean(sessionId)}
-            onProviderChange={(nextAgent) => {
-              setAgentId(nextAgent)
-              setModel('')
-            }}
+            providerLocked={Boolean(sessionId && !canSwitchProviderLive)}
+            onProviderChange={(nextAgent) => void handleProviderChange(nextAgent)}
             model={model}
             onModelChange={(nextModel) => void handleOptionChange('model', nextModel)}
             allowHostDefaultModel={false}
@@ -1157,7 +1381,7 @@ export function AgentChatPane({ paneId, tab }: AgentChatPaneProps) {
               type="button"
               onClick={() => void handleOptionChange('fastMode', fastMode ? 'false' : 'true')}
               className={cn(
-                'h-7 px-2 rounded-[8px] border text-[11px] font-medium inline-flex items-center gap-1 cursor-pointer transition-colors',
+                'h-7 px-2 rounded-[8px] border text-[11px] font-medium inline-flex items-center gap-1 cursor-pointer transition-colors shrink-0',
                 fastMode
                   ? 'bg-warning/16 border-warning/45 text-warning'
                   : 'bg-card border-border text-muted-foreground hover:text-foreground'
@@ -1170,8 +1394,8 @@ export function AgentChatPane({ paneId, tab }: AgentChatPaneProps) {
           )}
         </div>
 
-        {/* Right Session Actions */}
-        <div className="flex items-center gap-1 shrink-0">
+        {/* Right Session Actions — Focused Primary Controls + Overflow Session Menu */}
+        <div className="flex items-center gap-1 shrink-0 pl-1.5 border-l border-border/60">
           {contextPct !== null && (
             <button
               type="button"
@@ -1182,42 +1406,16 @@ export function AgentChatPane({ paneId, tab }: AgentChatPaneProps) {
                   ? 'border-destructive/40 bg-destructive/10 text-destructive'
                   : 'border-border bg-card text-muted-foreground hover:text-foreground'
               )}
-              title="Context window usage"
+              title="Context window usage & /compact"
             >
               <Gauge className="w-3 h-3" />
               <span>{contextPct}%</span>
             </button>
           )}
 
-          {sessionId && (
-            <>
-              <IconButton
-                label="Thread Goal"
-                size="xs"
-                active={Boolean(threadGoal)}
-                onClick={() => setGoalModalOpen(true)}
-              >
-                <Target className="w-3.5 h-3.5" />
-              </IconButton>
-              <IconButton
-                label="MCP Servers"
-                size="xs"
-                onClick={() => setMcpModalOpen(true)}
-              >
-                <Plug className="w-3.5 h-3.5" />
-              </IconButton>
-              <IconButton
-                label="Rename chat"
-                size="xs"
-                onClick={() => {
-                  setRenameDraft(tab.title)
-                  setRenameModalOpen(true)
-                }}
-              >
-                <Pencil className="w-3.5 h-3.5" />
-              </IconButton>
-            </>
-          )}
+          <IconButton label="New Agent Chat" size="xs" onClick={handleStartNewChat}>
+            <Plus className="w-3.5 h-3.5" />
+          </IconButton>
 
           <IconButton
             label="Search transcript"
@@ -1228,22 +1426,112 @@ export function AgentChatPane({ paneId, tab }: AgentChatPaneProps) {
             <Search className="w-3.5 h-3.5" />
           </IconButton>
 
-          <IconButton
-            label="Resume from AI Vault"
-            size="xs"
-            onClick={() => setVaultModalOpen(true)}
-          >
-            <History className="w-3.5 h-3.5" />
-          </IconButton>
-
           <Button
             size="xs"
             variant="ghost"
             icon={<Terminal className="w-3 h-3" />}
             onClick={() => void handleContinueInTerminal()}
+            title="Continue this conversation in Agent TUI Terminal"
           >
             CLI
           </Button>
+
+          <div className="relative" ref={sessionMenuRef}>
+            <IconButton
+              label="Session tools"
+              size="xs"
+              active={sessionMenuOpen}
+              onClick={() => {
+                nativeBridge.haptic('light')
+                setSessionMenuOpen((o) => !o)
+              }}
+            >
+              <MoreHorizontal className="w-3.5 h-3.5" />
+            </IconButton>
+
+            {sessionMenuOpen && (
+              <div className="absolute right-0 top-8 w-56 rounded-[12px] orca-popover p-1.5 z-40 animate-orca-in space-y-0.5">
+                {sessionId && (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setSessionMenuOpen(false)
+                        setGoalModalOpen(true)
+                      }}
+                      className="w-full text-left px-2.5 py-2 rounded-[8px] text-xs text-foreground hover-surface cursor-pointer flex items-center gap-2"
+                    >
+                      <Target className="w-3.5 h-3.5 text-ai-action shrink-0" />
+                      <span>Thread Goal</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setSessionMenuOpen(false)
+                        setMcpModalOpen(true)
+                      }}
+                      className="w-full text-left px-2.5 py-2 rounded-[8px] text-xs text-foreground hover-surface cursor-pointer flex items-center gap-2"
+                    >
+                      <Plug className="w-3.5 h-3.5 text-muted-foreground shrink-0" />
+                      <span>MCP Servers</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setSessionMenuOpen(false)
+                        setUsageModalOpen(true)
+                      }}
+                      className="w-full text-left px-2.5 py-2 rounded-[8px] text-xs text-foreground hover-surface cursor-pointer flex items-center gap-2"
+                    >
+                      <Gauge className="w-3.5 h-3.5 text-muted-foreground shrink-0" />
+                      <span>Account Usage</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setSessionMenuOpen(false)
+                        setRenameDraft(tab.title)
+                        setRenameModalOpen(true)
+                      }}
+                      className="w-full text-left px-2.5 py-2 rounded-[8px] text-xs text-foreground hover-surface cursor-pointer flex items-center gap-2"
+                    >
+                      <Pencil className="w-3.5 h-3.5 text-muted-foreground shrink-0" />
+                      <span>Rename Chat</span>
+                    </button>
+                    <div className="border-t border-border/70 my-1" />
+                  </>
+                )}
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSessionMenuOpen(false)
+                    setVaultModalOpen(true)
+                  }}
+                  className="w-full text-left px-2.5 py-2 rounded-[8px] text-xs text-foreground hover-surface cursor-pointer flex items-center gap-2"
+                >
+                  <History className="w-3.5 h-3.5 text-muted-foreground shrink-0" />
+                  <span>Resume from AI Vault…</span>
+                </button>
+                {visibleTimelineItems.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSessionMenuOpen(false)
+                      void handleCopyTranscript()
+                    }}
+                    className="w-full text-left px-2.5 py-2 rounded-[8px] text-xs text-foreground hover-surface cursor-pointer flex items-center gap-2"
+                  >
+                    {transcriptCopied ? (
+                      <Check className="w-3.5 h-3.5 text-success shrink-0" />
+                    ) : (
+                      <Copy className="w-3.5 h-3.5 text-muted-foreground shrink-0" />
+                    )}
+                    <span>{transcriptCopied ? 'Copied Transcript' : 'Copy Transcript (Markdown)'}</span>
+                  </button>
+                )}
+              </div>
+            )}
+          </div>
         </div>
       </div>
 
@@ -1349,20 +1637,161 @@ export function AgentChatPane({ paneId, tab }: AgentChatPaneProps) {
             </div>
           )}
 
-          {loading && projection.items.length === 0 ? (
+          {loading && visibleTimelineItems.length === 0 ? (
             <LoadingState label="Loading agent session..." />
-          ) : projection.items.length === 0 ? (
-            <div className="py-10 space-y-6">
-              <EmptyState
-                icon={<Bot className="w-6 h-6 text-ai-action" />}
-                title={`Start a ${formatAgentName(agentId)} session`}
-                description={
-                  worktreeTarget
-                    ? `Structured AI chat in ${tab.cwd || worktreeTarget} with streaming tools, diffs, approvals, and checkpoints.`
-                    : 'Select a project or worktree in the sidebar, then type a prompt below.'
-                }
-              />
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 max-w-2xl mx-auto">
+          ) : visibleTimelineItems.length === 0 && !streaming ? (
+            /* Default-populated New Chat Setup Experience */
+            <div className="py-5 sm:py-8 space-y-5 max-w-2xl mx-auto">
+              <div className="text-center space-y-1.5">
+                <div
+                  className="w-11 h-11 rounded-[14px] mx-auto border border-border bg-card flex items-center justify-center shadow-sm"
+                  style={{ color: activeProviderMeta.color }}
+                >
+                  <Bot className="w-5 h-5" />
+                </div>
+                <h2 className="text-sm font-semibold tracking-tight text-foreground">
+                  New {activeProviderMeta.label} Chat
+                </h2>
+                <p className="text-xs text-muted-foreground">
+                  {worktreeTarget
+                    ? `Pre-configured from your settings for ${tab.cwd ? tab.cwd.split('/').slice(-2).join('/') : worktreeTarget}`
+                    : 'Select a project or worktree in the sidebar, then start chatting.'}
+                </p>
+              </div>
+
+              {/* Pre-populated Provider / Model / Effort / Mode Setup Card */}
+              <div className="rounded-[16px] orca-card p-4 space-y-4">
+                {/* 1. Connected AI Providers */}
+                <div className="space-y-2">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
+                      1. Connected AI Provider
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        void aiCatalog.refreshProviders({
+                          forceRefresh: true,
+                          worktreeId: tab.worktreeId
+                        })
+                      }
+                      className="inline-flex items-center gap-1 text-[10.5px] text-muted-foreground hover:text-foreground cursor-pointer"
+                    >
+                      <RefreshCw
+                        className={cn('w-3 h-3', aiCatalog.loadingProviders && 'animate-spin')}
+                      />
+                      <span>Refresh</span>
+                    </button>
+                  </div>
+                  <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
+                    {aiCatalog.providers.map((p) => {
+                      const active = p.id === agentId
+                      return (
+                        <button
+                          key={p.id}
+                          type="button"
+                          disabled={p.disabled}
+                          onClick={() => {
+                            nativeBridge.haptic('light')
+                            void handleProviderChange(p.id)
+                          }}
+                          className={cn(
+                            'flex items-center gap-2 px-2.5 py-2 rounded-[10px] border text-left transition-all cursor-pointer',
+                            active
+                              ? 'border-ai-action bg-ai-action/12 ring-1 ring-ai-action/35 text-foreground'
+                              : 'border-border bg-surface/50 hover:bg-surface text-foreground',
+                            p.disabled && 'opacity-40 cursor-not-allowed'
+                          )}
+                        >
+                          <span
+                            className="w-6 h-6 rounded-[7px] border border-border/70 bg-card flex items-center justify-center shrink-0 relative"
+                            style={{ color: p.color }}
+                          >
+                            <Bot className="w-3.5 h-3.5" />
+                            {(p.connected || p.installed) && !p.disabled && (
+                              <span
+                                className={cn(
+                                  'absolute -right-0.5 -bottom-0.5 w-2 h-2 rounded-full border border-card',
+                                  p.connected ? 'bg-success' : 'bg-sky-500'
+                                )}
+                              />
+                            )}
+                          </span>
+                          <div className="min-w-0 flex-1">
+                            <div className="flex items-center gap-1">
+                              <span className="text-xs font-medium truncate">{p.label}</span>
+                              {p.plan && (
+                                <span className="text-[9px] font-semibold uppercase px-1 rounded bg-card border border-border text-muted-foreground shrink-0">
+                                  {p.plan}
+                                </span>
+                              )}
+                            </div>
+                            <div className="text-[10px] text-muted-foreground truncate">
+                              {p.accountLabel ||
+                                (p.connected
+                                  ? 'Connected'
+                                  : p.installed
+                                    ? 'CLI Ready'
+                                    : 'Available')}
+                            </div>
+                          </div>
+                        </button>
+                      )
+                    })}
+                  </div>
+                </div>
+
+                {/* 2. Model & Mode */}
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div className="space-y-1">
+                    <label className="text-[11px] font-medium text-muted-foreground">
+                      2. Model
+                    </label>
+                    <AiProviderModelPicker
+                      variant="field"
+                      providerId={agentId}
+                      showProviderList={false}
+                      showModelPicker={true}
+                      model={model}
+                      onModelChange={(m) => void handleOptionChange('model', m)}
+                      allowHostDefaultModel={true}
+                      modelsOverride={availableModels.length > 0 ? availableModels : undefined}
+                      worktreeSelector={worktreeTarget}
+                      worktreeId={tab.worktreeId}
+                    />
+                  </div>
+                  <div className="space-y-1">
+                    <label className="text-[11px] font-medium text-muted-foreground">
+                      3. Workflow &amp; Approval Mode
+                    </label>
+                    <AiModeDropdown
+                      variant="field"
+                      interactionMode={interactionMode}
+                      onInteractionModeChange={(next) =>
+                        void handleOptionChange('interactionMode', next)
+                      }
+                      permissionMode={permissionMode}
+                      onPermissionModeChange={(next) =>
+                        void handleOptionChange('permissionMode', next)
+                      }
+                    />
+                  </div>
+                </div>
+
+                {/* 4. Reasoning Effort Slider */}
+                <div className="space-y-1">
+                  <AiEffortSlider
+                    variant="inline"
+                    label="4. Reasoning Effort"
+                    value={effort}
+                    onChange={(nextEffort) => void handleOptionChange('effort', nextEffort)}
+                    choices={effortChoices}
+                  />
+                </div>
+              </div>
+
+              {/* Starter Prompt Chips */}
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
                 {STARTER_PROMPTS.map((sp) => (
                   <button
                     key={sp}
@@ -1376,10 +1805,7 @@ export function AgentChatPane({ paneId, tab }: AgentChatPaneProps) {
               </div>
             </div>
           ) : (
-            projection.items.map((item) => {
-              if (item.kind === 'turn') {
-                return null
-              }
+            visibleTimelineItems.map((item, idx) => {
               if (item.kind === 'status') {
                 return <StatusDividerItem key={item.itemId} status={item} />
               }
@@ -1451,11 +1877,16 @@ export function AgentChatPane({ paneId, tab }: AgentChatPaneProps) {
                 <MessageBubbleItem
                   key={item.itemId}
                   msg={item}
+                  agentLabel={activeProviderMeta.label}
+                  agentColor={activeProviderMeta.color}
                   canRewind={canRewind}
                   canFork={canFork}
                   searchHighlight={activeSearchMatchId === item.itemId}
                   onRewind={(id) => void handleOpenRewind(id)}
                   onFork={(id) => void handleForkFromItem(id)}
+                  onRegenerate={() => handleRegenerateForIndex(idx)}
+                  onEditResend={handleEditResend}
+                  onQuote={handleQuoteMessage}
                   onLoadFullOutput={handleLoadFullOutput}
                 />
               )
@@ -1493,6 +1924,12 @@ export function AgentChatPane({ paneId, tab }: AgentChatPaneProps) {
           <span>Latest</span>
         </button>
       )}
+
+      {/* Live Plan / Todo Checklist Dock */}
+      <TodoPlanChecklistDock todos={projection.todos} />
+
+      {/* Changed Files Summary Dock */}
+      <ChangedFilesDock files={projection.changedFiles} onOpenFile={handleOpenChangedFile} />
 
       {/* Background Tasks Dock */}
       <BackgroundTasksDock
@@ -1744,12 +2181,32 @@ export function AgentChatPane({ paneId, tab }: AgentChatPaneProps) {
             </div>
           )}
 
-          {/* Input Box + Actions */}
-          <div className="rounded-[12px] border border-border bg-card focus-within:ring-2 focus-within:ring-ring/35 transition-shadow flex flex-col">
+          {/* Input Box + Actions (supports clipboard image paste & drag-and-drop) */}
+          <div
+            onDragOver={(e) => {
+              if (e.dataTransfer?.types?.includes('Files')) {
+                e.preventDefault()
+                setDragOverComposer(true)
+              }
+            }}
+            onDragLeave={() => setDragOverComposer(false)}
+            onDrop={(e) => {
+              setDragOverComposer(false)
+              if (e.dataTransfer?.files && e.dataTransfer.files.length > 0) {
+                e.preventDefault()
+                void handleUploadFiles(e.dataTransfer.files)
+              }
+            }}
+            className={cn(
+              'rounded-[12px] border bg-card focus-within:ring-2 focus-within:ring-ring/35 transition-all flex flex-col',
+              dragOverComposer ? 'border-ai-action ring-2 ring-ai-action/40' : 'border-border'
+            )}
+          >
             <textarea
               ref={composerRef}
               value={input}
               onChange={(e) => handleInputChange(e.target.value)}
+              onPaste={handleComposerPaste}
               onKeyDown={(e) => {
                 if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
                   e.preventDefault()
@@ -1759,8 +2216,8 @@ export function AgentChatPane({ paneId, tab }: AgentChatPaneProps) {
               rows={2}
               placeholder={
                 streaming
-                  ? 'Type a follow-up to queue while the agent is working...'
-                  : `Message ${formatAgentName(agentId)}... (/ commands, @ files)`
+                  ? 'Type a follow-up to queue while the agent is working…'
+                  : `Message ${activeProviderMeta.label}… (/ commands, @ files, paste or drop images)`
               }
               className="w-full bg-transparent px-3 pt-2.5 pb-1.5 text-sm text-foreground placeholder:text-muted-foreground focus:outline-none resize-none max-h-40 orca-scroll"
             />
