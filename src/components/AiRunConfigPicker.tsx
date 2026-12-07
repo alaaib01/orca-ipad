@@ -1,0 +1,1166 @@
+import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { createPortal } from 'react-dom'
+import {
+  Bot,
+  Check,
+  ChevronDown,
+  Cpu,
+  FileCheck2,
+  Gauge,
+  Hammer,
+  Loader2,
+  Lock,
+  Map as MapIcon,
+  RefreshCw,
+  Search,
+  Shield,
+  ShieldAlert,
+  SlidersHorizontal,
+  Sparkles,
+  X,
+  Zap
+} from 'lucide-react'
+import type { AgentSessionModelOption } from '@/rpc'
+import {
+  getProviderMeta,
+  useAiCatalog,
+  type AiProviderInfo
+} from '@/state'
+import { nativeBridge } from '@/native/bridge'
+import { cn } from './ui'
+
+/* ============================================================================
+ * Portaled Anchored Popover Helper (prevents overflow-x-auto clipping!)
+ * ========================================================================== */
+
+function useAnchoredRect(
+  open: boolean,
+  anchorRef: React.RefObject<HTMLElement | null>,
+  panelWidth: number,
+  estimatedHeight: number
+) {
+  const [pos, setPos] = useState<{ top: number; left: number; width: number } | null>(null)
+
+  useLayoutEffect(() => {
+    if (!open || !anchorRef.current) {
+      setPos(null)
+      return
+    }
+    const update = () => {
+      const el = anchorRef.current
+      if (!el) return
+      const rect = el.getBoundingClientRect()
+      const vw = window.innerWidth
+      const vh = window.innerHeight
+      const margin = 10
+      const w = Math.min(panelWidth, vw - margin * 2)
+
+      let left = rect.left
+      if (left + w > vw - margin) {
+        left = Math.max(margin, rect.right - w)
+      }
+      if (left < margin) left = margin
+
+      const spaceBelow = vh - rect.bottom - margin
+      const spaceAbove = rect.top - margin
+      let top = rect.bottom + 6
+      if (spaceBelow < estimatedHeight && spaceAbove > spaceBelow) {
+        top = Math.max(margin, rect.top - Math.min(estimatedHeight, spaceAbove) - 6)
+      }
+      setPos({ top, left, width: w })
+    }
+    update()
+    window.addEventListener('resize', update)
+    window.addEventListener('scroll', update, true)
+    return () => {
+      window.removeEventListener('resize', update)
+      window.removeEventListener('scroll', update, true)
+    }
+  }, [open, anchorRef, panelWidth, estimatedHeight])
+
+  return pos
+}
+
+function useDismissPopover(
+  open: boolean,
+  onClose: () => void,
+  anchorRef: React.RefObject<HTMLElement | null>,
+  panelRef: React.RefObject<HTMLElement | null>
+) {
+  useEffect(() => {
+    if (!open) return
+    const onPointerDown = (e: PointerEvent) => {
+      const target = e.target as Node
+      if (anchorRef.current?.contains(target)) return
+      if (panelRef.current?.contains(target)) return
+      onClose()
+    }
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.stopPropagation()
+        onClose()
+      }
+    }
+    document.addEventListener('pointerdown', onPointerDown, true)
+    document.addEventListener('keydown', onKeyDown, true)
+    return () => {
+      document.removeEventListener('pointerdown', onPointerDown, true)
+      document.removeEventListener('keydown', onKeyDown, true)
+    }
+  }, [open, onClose, anchorRef, panelRef])
+}
+
+/* ============================================================================
+ * 1. AiProviderModelPicker — Connected Providers + Live Available Models
+ * ========================================================================== */
+
+export interface AiProviderModelPickerProps {
+  providerId: string
+  onProviderChange?: (providerId: string) => void
+  providerLocked?: boolean
+  providerLockedReason?: string
+  model?: string
+  onModelChange?: (modelId: string) => void
+  showProviderList?: boolean
+  showModelPicker?: boolean
+  allowHostDefaultModel?: boolean
+  hostDefaultModelLabel?: string
+  modelsOverride?: AgentSessionModelOption[]
+  providersOverride?: AiProviderInfo[]
+  filterProviders?: (provider: AiProviderInfo) => boolean
+  modelFilter?: (model: AgentSessionModelOption) => boolean
+  worktreeSelector?: string
+  worktreeId?: string
+  variant?: 'toolbar' | 'field' | 'compact'
+  disabled?: boolean
+  className?: string
+  placeholder?: string
+}
+
+export function AiProviderModelPicker({
+  providerId,
+  onProviderChange,
+  providerLocked = false,
+  providerLockedReason = 'Provider is locked for an active thread — switch models anytime.',
+  model = '',
+  onModelChange,
+  showProviderList = true,
+  showModelPicker = true,
+  allowHostDefaultModel = true,
+  hostDefaultModelLabel = 'Host default',
+  modelsOverride,
+  providersOverride,
+  filterProviders,
+  modelFilter,
+  worktreeSelector,
+  worktreeId,
+  variant = 'toolbar',
+  disabled = false,
+  className,
+  placeholder
+}: AiProviderModelPickerProps) {
+  const [open, setOpen] = useState(false)
+  const [modelSearch, setModelSearch] = useState('')
+  const anchorRef = useRef<HTMLButtonElement | null>(null)
+  const panelRef = useRef<HTMLDivElement | null>(null)
+  const searchInputRef = useRef<HTMLInputElement | null>(null)
+
+  const catalog = useAiCatalog({
+    activeProvider: providerId,
+    worktreeSelector,
+    worktreeId,
+    enabled: !providersOverride
+  })
+
+  const rawProviders = providersOverride ?? catalog.providers
+  const providers = useMemo(() => {
+    const filtered = filterProviders ? rawProviders.filter(filterProviders) : rawProviders
+    if (providerId && !filtered.some((p) => p.id === providerId)) {
+      const meta = getProviderMeta(providerId)
+      return [
+        {
+          id: providerId,
+          label: meta.label,
+          shortLabel: meta.shortLabel,
+          color: meta.color,
+          connected: false,
+          installed: true,
+          chatSupported: true,
+          disabled: false
+        },
+        ...filtered
+      ]
+    }
+    return filtered
+  }, [rawProviders, filterProviders, providerId])
+
+  const activeProvider = useMemo(
+    () => providers.find((p) => p.id === providerId),
+    [providers, providerId]
+  )
+  const activeMeta = useMemo(() => getProviderMeta(providerId || 'claude'), [providerId])
+
+  const rawModels = useMemo(() => {
+    if (modelsOverride && modelsOverride.length > 0) return modelsOverride
+    const cached = catalog.modelsByProvider[providerId]
+    if (cached && cached.length > 0) return cached
+    return catalog.getFallbackModels(providerId)
+  }, [modelsOverride, catalog.modelsByProvider, catalog, providerId])
+
+  const availableModels = useMemo(() => {
+    const base = modelFilter ? rawModels.filter(modelFilter) : rawModels
+    const q = modelSearch.trim().toLowerCase()
+    if (!q) return base
+    return base.filter(
+      (m) =>
+        m.id.toLowerCase().includes(q) ||
+        (m.label?.toLowerCase().includes(q) ?? false) ||
+        (m.description?.toLowerCase().includes(q) ?? false)
+    )
+  }, [rawModels, modelFilter, modelSearch])
+
+  const selectedModelObj = useMemo(
+    () => rawModels.find((m) => m.id === model),
+    [rawModels, model]
+  )
+
+  const connectedCount = useMemo(
+    () => providers.filter((p) => (p.connected || p.installed) && !p.disabled).length,
+    [providers]
+  )
+
+  const isLoadingCurrentModels = Boolean(catalog.loadingModels[providerId])
+  const dualPane = showProviderList && showModelPicker
+  const pos = useAnchoredRect(open, anchorRef, dualPane ? 530 : 320, 360)
+  useDismissPopover(open, () => setOpen(false), anchorRef, panelRef)
+
+  useEffect(() => {
+    if (!open) {
+      setModelSearch('')
+      return
+    }
+    if (!providersOverride) {
+      void catalog.ensureModels(providerId, { worktreeSelector })
+    }
+    const timer = window.setTimeout(() => {
+      searchInputRef.current?.focus()
+    }, 35)
+    return () => window.clearTimeout(timer)
+  }, [open, providerId, worktreeSelector, providersOverride])
+
+  const triggerHeight =
+    variant === 'compact' ? 'h-6 px-2 text-[10.5px]' : variant === 'field' ? 'h-9 px-3 text-xs w-full' : 'h-7 px-2.5 text-xs'
+
+  const modelDisplayLabel = selectedModelObj?.label || model || (showModelPicker ? hostDefaultModelLabel : '')
+
+  return (
+    <>
+      <button
+        ref={anchorRef}
+        type="button"
+        disabled={disabled}
+        onClick={() => {
+          nativeBridge.haptic('light')
+          setOpen((v) => !v)
+        }}
+        className={cn(
+          'inline-flex items-center justify-between gap-1.5 rounded-[8px] border transition-all cursor-pointer select-none',
+          open
+            ? 'bg-card border-foreground/45 ring-2 ring-ring/25 text-foreground'
+            : 'bg-card border-border text-foreground hover:border-foreground/30 hover:bg-surface/80',
+          'disabled:opacity-55 disabled:cursor-not-allowed',
+          triggerHeight,
+          className
+        )}
+        title={
+          showModelPicker
+            ? `${activeProvider?.label ?? activeMeta.label}${modelDisplayLabel ? ` · ${modelDisplayLabel}` : ''}`
+            : activeProvider?.label ?? activeMeta.label
+        }
+      >
+        <span className="flex items-center gap-1.5 min-w-0 truncate">
+          <span
+            className="w-2 h-2 rounded-full shrink-0 ring-2 ring-background"
+            style={{
+              backgroundColor: activeProvider?.connected
+                ? '#22c55e'
+                : activeProvider?.color ?? activeMeta.color
+            }}
+          />
+          {showProviderList && (
+            <span className="font-semibold shrink-0">
+              {variant === 'compact'
+                ? activeProvider?.shortLabel ?? activeMeta.shortLabel
+                : activeProvider?.label ?? activeMeta.label}
+            </span>
+          )}
+          {showProviderList && showModelPicker && (
+            <span className="text-muted-foreground/60 shrink-0">/</span>
+          )}
+          {showModelPicker && (
+            <span className="font-mono text-[11px] text-muted-foreground truncate max-w-[165px]">
+              {modelDisplayLabel || placeholder || hostDefaultModelLabel}
+            </span>
+          )}
+        </span>
+        <ChevronDown
+          className={cn(
+            'w-3 h-3 text-muted-foreground shrink-0 transition-transform',
+            open && 'rotate-180 text-foreground'
+          )}
+        />
+      </button>
+
+      {open &&
+        pos &&
+        createPortal(
+          <div
+            ref={panelRef}
+            onPointerDown={(e) => e.stopPropagation()}
+            onMouseDown={(e) => e.stopPropagation()}
+            style={{
+              position: 'fixed',
+              top: pos.top,
+              left: pos.left,
+              width: pos.width,
+              zIndex: 9999
+            }}
+            className="rounded-[14px] orca-popover border border-border shadow-2xl overflow-hidden animate-orca-in"
+          >
+            {/* Header */}
+            <div className="flex items-center justify-between gap-2 px-3 py-2 border-b border-border/80 bg-sidebar/80">
+              <div className="flex items-center gap-2 min-w-0">
+                <Cpu className="w-3.5 h-3.5 text-ai-action shrink-0" />
+                <span className="text-xs font-semibold text-foreground truncate">
+                  {dualPane
+                    ? 'AI Provider & Model'
+                    : showProviderList
+                      ? 'Connected AI Providers'
+                      : `${activeProvider?.label ?? activeMeta.label} Models`}
+                </span>
+                {showProviderList && (
+                  <span className="text-[10px] font-medium px-1.5 py-0.5 rounded-full bg-success/15 text-success border border-success/25 shrink-0">
+                    {connectedCount} ready
+                  </span>
+                )}
+              </div>
+              <div className="flex items-center gap-1 shrink-0">
+                {!providersOverride && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      void catalog.refreshProviders({ forceRefresh: true, worktreeId })
+                      void catalog.ensureModels(providerId, { worktreeSelector, force: true })
+                    }}
+                    title="Refresh connected providers & models from host"
+                    className="w-6 h-6 rounded-[7px] flex items-center justify-center text-muted-foreground hover:text-foreground hover-surface cursor-pointer"
+                  >
+                    <RefreshCw
+                      className={cn(
+                        'w-3 h-3',
+                        (catalog.loadingProviders || isLoadingCurrentModels) && 'animate-spin'
+                      )}
+                    />
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => setOpen(false)}
+                  aria-label="Close picker"
+                  className="w-6 h-6 rounded-[7px] flex items-center justify-center text-muted-foreground hover:text-foreground hover-surface cursor-pointer"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            </div>
+
+            {/* Body */}
+            <div
+              className={cn(
+                'grid max-h-[340px]',
+                dualPane ? 'grid-cols-1 sm:grid-cols-[205px_1fr]' : 'grid-cols-1'
+              )}
+            >
+              {/* Left Pane: Connected Providers */}
+              {showProviderList && (
+                <div
+                  className={cn(
+                    'overflow-y-auto orca-scroll p-2 space-y-1 max-h-[330px]',
+                    dualPane && 'border-b sm:border-b-0 sm:border-r border-border/70 bg-surface/35'
+                  )}
+                >
+                  <div className="px-1.5 pb-1 flex items-center justify-between">
+                    <span className="text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
+                      Providers
+                    </span>
+                    {providerLocked && (
+                      <span
+                        className="inline-flex items-center gap-0.5 text-[10px] text-muted-foreground"
+                        title={providerLockedReason}
+                      >
+                        <Lock className="w-2.5 h-2.5" />
+                        Locked
+                      </span>
+                    )}
+                  </div>
+
+                  {providers.map((p) => {
+                    const isSelected = p.id === providerId
+                    const isLockedOut = providerLocked && !isSelected
+                    const isDisabled = p.disabled || isLockedOut
+                    return (
+                      <button
+                        key={p.id}
+                        type="button"
+                        disabled={isDisabled}
+                        onClick={() => {
+                          if (isDisabled) return
+                          nativeBridge.haptic('light')
+                          onProviderChange?.(p.id)
+                          if (!providersOverride) {
+                            void catalog.ensureModels(p.id, { worktreeSelector })
+                          }
+                          if (!showModelPicker) setOpen(false)
+                        }}
+                        className={cn(
+                          'w-full flex items-center gap-2 px-2 py-1.5 rounded-[9px] text-left transition-all border',
+                          isSelected
+                            ? 'bg-card border-foreground/35 text-foreground shadow-xs'
+                            : 'border-transparent text-foreground/90 hover:bg-surface/90 cursor-pointer',
+                          isDisabled && 'opacity-45 cursor-not-allowed hover:bg-transparent'
+                        )}
+                      >
+                        <span
+                          className="w-6 h-6 rounded-[7px] flex items-center justify-center shrink-0 relative border border-border/70 bg-card"
+                          style={{ color: p.color }}
+                        >
+                          <Bot className="w-3.5 h-3.5" />
+                          {(p.connected || p.installed) && !p.disabled && (
+                            <span
+                              className={cn(
+                                'absolute -right-0.5 -bottom-0.5 w-2 h-2 rounded-full border border-card',
+                                p.connected ? 'bg-success' : 'bg-sky-500'
+                              )}
+                              title={p.connected ? 'Account connected' : 'CLI installed'}
+                            />
+                          )}
+                        </span>
+                        <div className="min-w-0 flex-1">
+                          <div className="flex items-center gap-1 min-w-0">
+                            <span className="text-xs font-medium truncate">{p.label}</span>
+                            {p.plan && (
+                              <span className="text-[9px] font-semibold uppercase px-1 py-px rounded bg-surface border border-border text-muted-foreground shrink-0">
+                                {p.plan}
+                              </span>
+                            )}
+                          </div>
+                          <div className="text-[10px] text-muted-foreground truncate">
+                            {p.disabled
+                              ? 'Disabled on host'
+                              : p.accountLabel
+                                ? p.accountLabel
+                                : p.connected
+                                  ? 'Connected'
+                                  : p.installed
+                                    ? 'Installed CLI'
+                                    : 'Available'}
+                          </div>
+                        </div>
+                        {isSelected && <Check className="w-3.5 h-3.5 text-ai-action shrink-0" />}
+                      </button>
+                    )
+                  })}
+                </div>
+              )}
+
+              {/* Right Pane: Available Models */}
+              {showModelPicker && (
+                <div className="flex flex-col min-h-0 max-h-[330px]">
+                  <div className="p-2 border-b border-border/60 shrink-0">
+                    <div className="relative flex items-center">
+                      <Search className="w-3.5 h-3.5 text-muted-foreground absolute left-2.5 pointer-events-none" />
+                      <input
+                        ref={searchInputRef}
+                        type="text"
+                        value={modelSearch}
+                        onChange={(e) => setModelSearch(e.target.value)}
+                        placeholder={`Search ${activeProvider?.label ?? activeMeta.label} models…`}
+                        className="w-full h-7 pl-7 pr-7 rounded-[8px] bg-surface border border-border text-xs text-foreground placeholder:text-muted-foreground focus:outline-none focus:ring-2 focus:ring-ring/35"
+                      />
+                      {modelSearch && (
+                        <button
+                          type="button"
+                          onClick={() => setModelSearch('')}
+                          className="absolute right-2 text-muted-foreground hover:text-foreground cursor-pointer"
+                        >
+                          <X className="w-3 h-3" />
+                        </button>
+                      )}
+                    </div>
+                  </div>
+
+                  <div className="flex-1 overflow-y-auto orca-scroll p-2 space-y-1">
+                    {allowHostDefaultModel && !modelSearch.trim() && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          nativeBridge.haptic('light')
+                          onModelChange?.('')
+                          setOpen(false)
+                        }}
+                        className={cn(
+                          'w-full flex items-center justify-between gap-2 px-2.5 py-2 rounded-[9px] text-left transition-colors cursor-pointer border',
+                          !model
+                            ? 'bg-ai-action/12 border-ai-action/35 text-foreground'
+                            : 'border-transparent hover:bg-surface/90 text-foreground'
+                        )}
+                      >
+                        <div className="min-w-0">
+                          <div className="text-xs font-medium">{hostDefaultModelLabel}</div>
+                          <div className="text-[10px] text-muted-foreground">
+                            Use {activeProvider?.label ?? activeMeta.label}&apos;s default model on host
+                          </div>
+                        </div>
+                        {!model && <Check className="w-3.5 h-3.5 text-ai-action shrink-0" />}
+                      </button>
+                    )}
+
+                    {isLoadingCurrentModels && availableModels.length === 0 ? (
+                      <div className="py-8 flex items-center justify-center gap-2 text-xs text-muted-foreground">
+                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                        <span>Loading models…</span>
+                      </div>
+                    ) : availableModels.length === 0 ? (
+                      <div className="py-5 px-2 text-center space-y-2">
+                        <div className="text-xs text-muted-foreground">
+                          {modelSearch.trim()
+                            ? `No catalog model matches "${modelSearch.trim()}"`
+                            : 'No models returned by host catalog'}
+                        </div>
+                      </div>
+                    ) : (
+                      availableModels.map((m) => {
+                        const isSelected = model === m.id
+                        const efforts = m.chatEfforts ?? m.efforts ?? []
+                        return (
+                          <button
+                            key={m.id}
+                            type="button"
+                            onClick={() => {
+                              nativeBridge.haptic('light')
+                              onModelChange?.(m.id)
+                              setOpen(false)
+                            }}
+                            className={cn(
+                              'w-full flex items-start justify-between gap-2 px-2.5 py-2 rounded-[9px] text-left transition-colors cursor-pointer border',
+                              isSelected
+                                ? 'bg-ai-action/12 border-ai-action/35 text-foreground'
+                                : 'border-transparent hover:bg-surface/90 text-foreground'
+                            )}
+                          >
+                            <div className="min-w-0 flex-1">
+                              <div className="flex items-center gap-1.5 flex-wrap">
+                                <span className="text-xs font-medium truncate">
+                                  {m.label || m.id}
+                                </span>
+                                {m.isDefault && (
+                                  <span className="text-[9px] font-semibold px-1.5 py-px rounded-full bg-surface border border-border text-muted-foreground">
+                                    default
+                                  </span>
+                                )}
+                                {m.supportsFastMode && (
+                                  <span className="inline-flex items-center gap-0.5 text-[9px] font-semibold px-1.5 py-px rounded-full bg-warning/15 text-warning">
+                                    <Zap className="w-2.5 h-2.5" />
+                                    fast
+                                  </span>
+                                )}
+                              </div>
+                              <div className="text-[10.5px] font-mono text-muted-foreground truncate">
+                                {m.id}
+                              </div>
+                              {(m.description || efforts.length > 0) && (
+                                <div className="text-[10px] text-muted-foreground/85 mt-0.5 line-clamp-1">
+                                  {m.description ||
+                                    `Effort: ${efforts.map((e) => e.label || e.id).join(' · ')}`}
+                                </div>
+                              )}
+                            </div>
+                            {isSelected && (
+                              <Check className="w-3.5 h-3.5 text-ai-action shrink-0 mt-0.5" />
+                            )}
+                          </button>
+                        )
+                      })
+                    )}
+
+                    {/* Custom Model ID entry when searching */}
+                    {modelSearch.trim() &&
+                      !availableModels.some((m) => m.id === modelSearch.trim()) && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            nativeBridge.haptic('light')
+                            onModelChange?.(modelSearch.trim())
+                            setOpen(false)
+                          }}
+                          className="w-full flex items-center justify-between gap-2 px-2.5 py-2 rounded-[9px] border border-dashed border-border hover:border-foreground/40 hover:bg-surface/80 text-left cursor-pointer"
+                        >
+                          <div className="min-w-0">
+                            <div className="text-xs font-medium text-foreground truncate">
+                              Use &ldquo;{modelSearch.trim()}&rdquo;
+                            </div>
+                            <div className="text-[10px] text-muted-foreground">
+                              Custom model identifier
+                            </div>
+                          </div>
+                          <Sparkles className="w-3.5 h-3.5 text-ai-action shrink-0" />
+                        </button>
+                      )}
+                  </div>
+                </div>
+              )}
+            </div>
+          </div>,
+          document.body
+        )}
+    </>
+  )
+}
+
+/* ============================================================================
+ * 2. AiEffortSlider — Tactile Stepped Slider for Reasoning Effort
+ * ========================================================================== */
+
+export interface AiEffortChoice {
+  id: string
+  label?: string
+}
+
+const DEFAULT_EFFORT_CHOICES: AiEffortChoice[] = [
+  { id: 'low', label: 'Low' },
+  { id: 'medium', label: 'Medium' },
+  { id: 'high', label: 'High' },
+  { id: 'max', label: 'Max' }
+]
+
+const SHORT_EFFORT_LABELS: Record<string, string> = {
+  '': 'Auto',
+  none: 'Off',
+  minimal: 'Min',
+  low: 'Low',
+  medium: 'Med',
+  high: 'High',
+  xhigh: 'XHigh',
+  max: 'Max'
+}
+
+export interface AiEffortSliderProps {
+  value: string
+  onChange: (effort: string) => void
+  choices?: AiEffortChoice[]
+  includeDefault?: boolean
+  variant?: 'toolbar' | 'inline' | 'compact'
+  disabled?: boolean
+  label?: string
+  className?: string
+}
+
+export function AiEffortSlider({
+  value,
+  onChange,
+  choices,
+  includeDefault = false,
+  variant = 'inline',
+  disabled = false,
+  label = 'Reasoning Effort',
+  className
+}: AiEffortSliderProps) {
+  const stops = useMemo<AiEffortChoice[]>(() => {
+    const base = choices && choices.length > 0 ? choices : DEFAULT_EFFORT_CHOICES
+    const deduped: AiEffortChoice[] = []
+    if (includeDefault && !base.some((c) => c.id === '')) {
+      deduped.push({ id: '', label: 'Auto' })
+    }
+    for (const c of base) {
+      if (!deduped.some((x) => x.id === c.id)) {
+        deduped.push(c)
+      }
+    }
+    return deduped
+  }, [choices, includeDefault])
+
+  const currentIdx = useMemo(() => {
+    const idx = stops.findIndex((s) => s.id === value)
+    if (idx >= 0) return idx
+    // Fallback to medium or first stop
+    const medIdx = stops.findIndex((s) => s.id === 'medium')
+    return medIdx >= 0 ? medIdx : 0
+  }, [stops, value])
+
+  const activeStop = stops[currentIdx] ?? stops[0]
+  const maxIdx = Math.max(1, stops.length - 1)
+  const pct = stops.length <= 1 ? 100 : (currentIdx / maxIdx) * 100
+
+  const shortLabel =
+    SHORT_EFFORT_LABELS[activeStop?.id ?? ''] ??
+    activeStop?.label ??
+    (activeStop?.id || 'Auto')
+
+  const fullLabel = activeStop?.label || shortLabel
+
+  const handleStep = (nextIdx: number) => {
+    const clamped = Math.max(0, Math.min(stops.length - 1, nextIdx))
+    const target = stops[clamped]
+    if (!target || target.id === value) return
+    nativeBridge.haptic('light')
+    onChange(target.id)
+  }
+
+  if (variant === 'toolbar' || variant === 'compact') {
+    const compact = variant === 'compact'
+    return (
+      <div
+        className={cn(
+          'inline-flex items-center gap-1.5 rounded-[8px] border border-border bg-card select-none',
+          compact ? 'h-6 px-2' : 'h-7 px-2.5',
+          disabled && 'opacity-50 pointer-events-none',
+          className
+        )}
+        title={`Reasoning effort: ${fullLabel}`}
+      >
+        <Gauge className={cn('text-ai-action shrink-0', compact ? 'w-3 h-3' : 'w-3.5 h-3.5')} />
+        <span
+          className={cn(
+            'font-medium text-muted-foreground shrink-0',
+            compact ? 'text-[10px]' : 'text-[11px]'
+          )}
+        >
+          Effort
+        </span>
+        <div className={cn('relative flex items-center', compact ? 'w-14' : 'w-[74px]')}>
+          <div className="w-full h-1.5 rounded-full bg-surface border border-border/70 overflow-hidden pointer-events-none">
+            <div
+              className="h-full rounded-full bg-ai-action transition-all duration-150"
+              style={{ width: `${Math.max(10, pct)}%` }}
+            />
+          </div>
+          <input
+            type="range"
+            aria-label={label}
+            min={0}
+            max={stops.length - 1}
+            step={1}
+            disabled={disabled || stops.length <= 1}
+            value={currentIdx}
+            onChange={(e) => handleStep(Number(e.target.value))}
+            className="absolute inset-0 w-full h-full opacity-0 cursor-pointer"
+          />
+          <div
+            className="w-3 h-3 rounded-full bg-foreground border-2 border-card shadow-sm pointer-events-none absolute top-1/2 -translate-y-1/2 -translate-x-1/2 transition-all duration-150"
+            style={{ left: `${pct}%` }}
+          />
+        </div>
+        <span
+          className={cn(
+            'font-mono font-semibold text-foreground shrink-0 text-right',
+            compact ? 'text-[10px] min-w-[26px]' : 'text-[10.5px] min-w-[30px]'
+          )}
+        >
+          {shortLabel}
+        </span>
+      </div>
+    )
+  }
+
+  // Full inline card/form stepped slider with clickable tick stops
+  return (
+    <div
+      className={cn(
+        'rounded-[11px] border border-border bg-card/85 px-3 py-2.5 space-y-2',
+        disabled && 'opacity-55 pointer-events-none',
+        className
+      )}
+    >
+      <div className="flex items-center justify-between gap-2">
+        <span className="inline-flex items-center gap-1.5 text-[11px] font-medium text-muted-foreground">
+          <Gauge className="w-3.5 h-3.5 text-ai-action" />
+          {label}
+        </span>
+        <span className="text-[11px] font-mono font-semibold px-2 py-0.5 rounded-full bg-ai-action/14 text-ai-action border border-ai-action/25">
+          {fullLabel}
+        </span>
+      </div>
+
+      <div className="relative flex items-center h-5 px-1">
+        <div className="w-full h-1.5 rounded-full bg-surface border border-border/80 overflow-hidden pointer-events-none">
+          <div
+            className="h-full rounded-full bg-ai-action transition-all duration-150"
+            style={{ width: `${pct}%` }}
+          />
+        </div>
+
+        {/* Visual Tick Dots */}
+        <div className="absolute inset-x-1 flex items-center justify-between pointer-events-none">
+          {stops.map((s, idx) => (
+            <span
+              key={s.id || 'auto'}
+              className={cn(
+                'w-2 h-2 rounded-full transition-colors',
+                idx <= currentIdx ? 'bg-ai-action' : 'bg-border'
+              )}
+            />
+          ))}
+        </div>
+
+        <input
+          type="range"
+          aria-label={label}
+          min={0}
+          max={stops.length - 1}
+          step={1}
+          disabled={disabled || stops.length <= 1}
+          value={currentIdx}
+          onChange={(e) => handleStep(Number(e.target.value))}
+          className="absolute inset-0 w-full h-full opacity-0 cursor-pointer"
+        />
+
+        <div
+          className="w-4 h-4 rounded-full bg-foreground border-2 border-card shadow-md pointer-events-none absolute top-1/2 -translate-y-1/2 -translate-x-1/2 transition-all duration-150"
+          style={{ left: `calc(4px + (100% - 8px) * ${pct / 100})` }}
+        />
+      </div>
+
+      <div className="flex items-center justify-between gap-1">
+        {stops.map((s, idx) => {
+          const isCurrent = idx === currentIdx
+          return (
+            <button
+              key={s.id || 'auto'}
+              type="button"
+              onClick={() => handleStep(idx)}
+              className={cn(
+                'text-[10px] px-1.5 py-0.5 rounded-[5px] transition-colors cursor-pointer',
+                isCurrent
+                  ? 'text-foreground font-semibold bg-surface'
+                  : 'text-muted-foreground hover:text-foreground'
+              )}
+            >
+              {SHORT_EFFORT_LABELS[s.id] ?? s.label ?? s.id}
+            </button>
+          )
+        })}
+      </div>
+    </div>
+  )
+}
+
+/* ============================================================================
+ * 3. AiModeDropdown — Rich Portaled Mode Dropdown (Build/Plan + Permissions)
+ * ========================================================================== */
+
+export interface AiModeOption {
+  id: string
+  label: string
+  description?: string
+  icon?: 'default' | 'build' | 'plan' | 'ask' | 'accept-edits' | 'auto' | 'full-access'
+}
+
+export const DEFAULT_PERMISSION_MODE_OPTIONS: AiModeOption[] = [
+  { id: 'own', label: 'Host Default', description: 'Follow remote host policy', icon: 'default' },
+  { id: 'ask', label: 'Ask', description: 'Confirm before edits & commands', icon: 'ask' },
+  {
+    id: 'accept-edits',
+    label: 'Accept Edits',
+    description: 'Auto-approve file edits, ask for shell',
+    icon: 'accept-edits'
+  },
+  { id: 'auto', label: 'Auto', description: 'Autonomous execution with guardrails', icon: 'auto' },
+  {
+    id: 'full-access',
+    label: 'Full Access',
+    description: 'Unrestricted tools & shell commands',
+    icon: 'full-access'
+  }
+]
+
+export const DEFAULT_LAUNCH_MODE_OPTIONS: AiModeOption[] = [
+  { id: '', label: 'Host Default', description: 'Use default permission & workflow mode', icon: 'default' },
+  { id: 'default', label: 'Build', description: 'Standard implementation mode', icon: 'build' },
+  { id: 'plan', label: 'Plan', description: 'Read-only planning before changes', icon: 'plan' },
+  { id: 'ask', label: 'Ask', description: 'Prompt before running tools', icon: 'ask' },
+  { id: 'accept-edits', label: 'Accept Edits', description: 'Auto-accept file edits', icon: 'accept-edits' },
+  { id: 'auto', label: 'Auto', description: 'Autonomous agent workflow', icon: 'auto' },
+  { id: 'full-access', label: 'Full Access', description: 'Unrestricted execution', icon: 'full-access' }
+]
+
+function ModeIcon({ kind, className = 'w-3.5 h-3.5' }: { kind?: AiModeOption['icon']; className?: string }) {
+  switch (kind) {
+    case 'plan':
+      return <MapIcon className={cn(className, 'text-ai-action')} />
+    case 'build':
+      return <Hammer className={cn(className, 'text-foreground/85')} />
+    case 'ask':
+      return <Shield className={cn(className, 'text-sky-500')} />
+    case 'accept-edits':
+      return <FileCheck2 className={cn(className, 'text-emerald-500')} />
+    case 'auto':
+      return <Sparkles className={cn(className, 'text-violet-500')} />
+    case 'full-access':
+      return <ShieldAlert className={cn(className, 'text-warning')} />
+    default:
+      return <SlidersHorizontal className={cn(className, 'text-muted-foreground')} />
+  }
+}
+
+export interface AiModeDropdownProps {
+  /** Dual-group chat mode: Interaction (Build/Plan) + Permission */
+  interactionMode?: 'default' | 'plan'
+  onInteractionModeChange?: (next: 'default' | 'plan') => void
+  permissionMode?: string
+  onPermissionModeChange?: (next: string) => void
+
+  /** Single-value mode (e.g. Terminal Launcher / Automations / Plans) */
+  mode?: string
+  onModeChange?: (next: string) => void
+  options?: AiModeOption[]
+
+  variant?: 'toolbar' | 'field' | 'compact'
+  disabled?: boolean
+  className?: string
+}
+
+export function AiModeDropdown({
+  interactionMode,
+  onInteractionModeChange,
+  permissionMode,
+  onPermissionModeChange,
+  mode,
+  onModeChange,
+  options,
+  variant = 'toolbar',
+  disabled = false,
+  className
+}: AiModeDropdownProps) {
+  const [open, setOpen] = useState(false)
+  const anchorRef = useRef<HTMLButtonElement | null>(null)
+  const panelRef = useRef<HTMLDivElement | null>(null)
+
+  const isDual = Boolean(onInteractionModeChange || onPermissionModeChange)
+  const singleOptions = options ?? DEFAULT_LAUNCH_MODE_OPTIONS
+
+  const pos = useAnchoredRect(open, anchorRef, 270, isDual ? 340 : 280)
+  useDismissPopover(open, () => setOpen(false), anchorRef, panelRef)
+
+  const activeSingle = useMemo(
+    () => singleOptions.find((o) => o.id === (mode ?? '')) ?? singleOptions[0],
+    [singleOptions, mode]
+  )
+
+  const activePerm = useMemo(
+    () =>
+      DEFAULT_PERMISSION_MODE_OPTIONS.find((o) => o.id === (permissionMode ?? 'own')) ??
+      DEFAULT_PERMISSION_MODE_OPTIONS[0],
+    [permissionMode]
+  )
+
+  const triggerIconKind: AiModeOption['icon'] = isDual
+    ? interactionMode === 'plan'
+      ? 'plan'
+      : activePerm.icon
+    : activeSingle?.icon
+
+  const triggerLabel = isDual
+    ? `${interactionMode === 'plan' ? 'Plan' : 'Build'}${
+        permissionMode && permissionMode !== 'own' ? ` · ${activePerm.label}` : ''
+      }`
+    : activeSingle?.label ?? 'Mode'
+
+  const triggerHeight =
+    variant === 'compact'
+      ? 'h-6 px-2 text-[10.5px]'
+      : variant === 'field'
+        ? 'h-9 px-3 text-xs w-full'
+        : 'h-7 px-2.5 text-xs'
+
+  return (
+    <>
+      <button
+        ref={anchorRef}
+        type="button"
+        disabled={disabled}
+        onClick={() => {
+          nativeBridge.haptic('light')
+          setOpen((v) => !v)
+        }}
+        className={cn(
+          'inline-flex items-center justify-between gap-1.5 rounded-[8px] border transition-all cursor-pointer select-none',
+          open
+            ? 'bg-card border-foreground/45 ring-2 ring-ring/25 text-foreground'
+            : isDual && interactionMode === 'plan'
+              ? 'bg-ai-action/14 border-ai-action/40 text-ai-action hover:bg-ai-action/20'
+              : 'bg-card border-border text-foreground hover:border-foreground/30 hover:bg-surface/80',
+          'disabled:opacity-55 disabled:cursor-not-allowed',
+          triggerHeight,
+          className
+        )}
+        title={`Mode: ${triggerLabel}`}
+      >
+        <span className="inline-flex items-center gap-1.5 min-w-0 truncate">
+          <ModeIcon kind={triggerIconKind} className={variant === 'compact' ? 'w-3 h-3 shrink-0' : 'w-3.5 h-3.5 shrink-0'} />
+          <span className="font-medium truncate">{triggerLabel}</span>
+        </span>
+        <ChevronDown
+          className={cn(
+            'w-3 h-3 text-muted-foreground shrink-0 transition-transform',
+            open && 'rotate-180 text-foreground'
+          )}
+        />
+      </button>
+
+      {open &&
+        pos &&
+        createPortal(
+          <div
+            ref={panelRef}
+            onPointerDown={(e) => e.stopPropagation()}
+            onMouseDown={(e) => e.stopPropagation()}
+            style={{
+              position: 'fixed',
+              top: pos.top,
+              left: pos.left,
+              width: pos.width,
+              zIndex: 9999
+            }}
+            className="rounded-[13px] orca-popover border border-border shadow-2xl overflow-hidden animate-orca-in p-1.5 space-y-1.5"
+          >
+            {isDual ? (
+              <>
+                {onInteractionModeChange && (
+                  <div className="space-y-1">
+                    <div className="px-2 pt-1 text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
+                      Workflow Mode
+                    </div>
+                    <div className="grid grid-cols-2 gap-1 px-0.5">
+                      {(
+                        [
+                          { id: 'default', label: 'Build', desc: 'Edit & execute', icon: 'build' },
+                          { id: 'plan', label: 'Plan', desc: 'Design first', icon: 'plan' }
+                        ] as const
+                      ).map((item) => {
+                        const active = (interactionMode ?? 'default') === item.id
+                        return (
+                          <button
+                            key={item.id}
+                            type="button"
+                            onClick={() => {
+                              nativeBridge.haptic('light')
+                              onInteractionModeChange(item.id)
+                            }}
+                            className={cn(
+                              'flex items-center gap-2 px-2.5 py-2 rounded-[9px] border text-left transition-all cursor-pointer',
+                              active
+                                ? 'bg-ai-action/14 border-ai-action/40 text-foreground'
+                                : 'bg-surface/50 border-transparent hover:bg-surface text-foreground/90'
+                            )}
+                          >
+                            <ModeIcon kind={item.icon} className="w-3.5 h-3.5 shrink-0" />
+                            <div className="min-w-0">
+                              <div className="text-xs font-medium leading-tight">{item.label}</div>
+                              <div className="text-[10px] text-muted-foreground truncate">
+                                {item.desc}
+                              </div>
+                            </div>
+                          </button>
+                        )
+                      })}
+                    </div>
+                  </div>
+                )}
+
+                {onPermissionModeChange && (
+                  <div className="space-y-0.5 border-t border-border/70 pt-1.5">
+                    <div className="px-2 pb-0.5 text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
+                      Approval Policy
+                    </div>
+                    {DEFAULT_PERMISSION_MODE_OPTIONS.map((opt) => {
+                      const active = (permissionMode ?? 'own') === opt.id
+                      return (
+                        <button
+                          key={opt.id}
+                          type="button"
+                          onClick={() => {
+                            nativeBridge.haptic('light')
+                            onPermissionModeChange(opt.id)
+                            setOpen(false)
+                          }}
+                          className={cn(
+                            'w-full flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-[8px] text-left cursor-pointer transition-colors',
+                            active
+                              ? 'bg-card text-foreground border border-border'
+                              : 'hover:bg-surface text-foreground/90 border border-transparent'
+                          )}
+                        >
+                          <div className="flex items-center gap-2 min-w-0">
+                            <ModeIcon kind={opt.icon} className="w-3.5 h-3.5 shrink-0" />
+                            <div className="min-w-0">
+                              <div className="text-xs font-medium leading-tight">{opt.label}</div>
+                              {opt.description && (
+                                <div className="text-[10px] text-muted-foreground truncate">
+                                  {opt.description}
+                                </div>
+                              )}
+                            </div>
+                          </div>
+                          {active && <Check className="w-3.5 h-3.5 text-ai-action shrink-0" />}
+                        </button>
+                      )
+                    })}
+                  </div>
+                )}
+              </>
+            ) : (
+              <div className="space-y-0.5">
+                <div className="px-2 py-1 text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
+                  Execution Mode
+                </div>
+                {singleOptions.map((opt) => {
+                  const active = (mode ?? '') === opt.id
+                  return (
+                    <button
+                      key={opt.id || 'default'}
+                      type="button"
+                      onClick={() => {
+                        nativeBridge.haptic('light')
+                        onModeChange?.(opt.id)
+                        setOpen(false)
+                      }}
+                      className={cn(
+                        'w-full flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-[8px] text-left cursor-pointer transition-colors',
+                        active
+                          ? 'bg-card text-foreground border border-border'
+                          : 'hover:bg-surface text-foreground/90 border border-transparent'
+                      )}
+                    >
+                      <div className="flex items-center gap-2 min-w-0">
+                        <ModeIcon kind={opt.icon} className="w-3.5 h-3.5 shrink-0" />
+                        <div className="min-w-0">
+                          <div className="text-xs font-medium leading-tight">{opt.label}</div>
+                          {opt.description && (
+                            <div className="text-[10px] text-muted-foreground truncate">
+                              {opt.description}
+                            </div>
+                          )}
+                        </div>
+                      </div>
+                      {active && <Check className="w-3.5 h-3.5 text-ai-action shrink-0" />}
+                    </button>
+                  )
+                })}
+              </div>
+            )}
+          </div>,
+          document.body
+        )}
+    </>
+  )
+}

@@ -63,6 +63,11 @@ import {
 } from '@/components/ui'
 import { PromptRefinerPopover } from '@/components/PromptRefinerPopover'
 import {
+  AiEffortSlider,
+  AiModeDropdown,
+  AiProviderModelPicker
+} from '@/components/AiRunConfigPicker'
+import {
   AccountUsageModal,
   ApprovalCard,
   BackgroundTasksDock,
@@ -580,11 +585,12 @@ export function AgentChatPane({ paneId, tab }: AgentChatPaneProps) {
 
   const effortChoices = useMemo(() => {
     const raw = selectedModelObj?.chatEfforts ?? selectedModelObj?.efforts ?? []
-    const allowed = raw.filter((e) => e.id === 'low' || e.id === 'medium')
-    if (allowed.length > 0) return allowed
+    if (raw.length > 0) return raw
     return [
       { id: 'low', label: 'Low' },
-      { id: 'medium', label: 'Medium' }
+      { id: 'medium', label: 'Medium' },
+      { id: 'high', label: 'High' },
+      { id: 'max', label: 'Max' }
     ]
   }, [selectedModelObj])
 
@@ -1102,87 +1108,39 @@ export function AgentChatPane({ paneId, tab }: AgentChatPaneProps) {
             <Bot className="w-3.5 h-3.5" />
           </div>
 
-          {/* Agent Picker (editable before first send) */}
-          <select
-            aria-label="Select AI Agent"
-            value={agentId}
-            disabled={Boolean(sessionId)}
-            onChange={(e) => {
-              setAgentId(e.target.value)
+          {/* Unified Connected Provider + Live Model Popover */}
+          <AiProviderModelPicker
+            variant="toolbar"
+            providerId={agentId}
+            providerLocked={Boolean(sessionId)}
+            onProviderChange={(nextAgent) => {
+              setAgentId(nextAgent)
               setModel('')
             }}
-            className="h-7 px-2 rounded-[8px] bg-card border border-border text-xs font-medium text-foreground focus:outline-none focus:ring-2 focus:ring-ring/40 disabled:opacity-75"
-          >
-            {agentOptions.map((a) => (
-              <option key={a.id} value={a.id}>
-                {a.label}
-              </option>
-            ))}
-          </select>
+            model={model}
+            onModelChange={(nextModel) => void handleOptionChange('model', nextModel)}
+            allowHostDefaultModel={false}
+            modelsOverride={availableModels.length > 0 ? availableModels : undefined}
+            worktreeSelector={worktreeTarget}
+            worktreeId={tab.worktreeId}
+          />
 
-          {/* Dynamic Model Picker */}
-          {availableModels.length > 0 && (
-            <select
-              aria-label="Select Model"
-              value={model}
-              onChange={(e) => void handleOptionChange('model', e.target.value)}
-              className="h-7 px-2 rounded-[8px] bg-card border border-border text-xs font-mono text-foreground max-w-[165px] focus:outline-none focus:ring-2 focus:ring-ring/40"
-            >
-              {availableModels.map((m) => (
-                <option key={m.id} value={m.id}>
-                  {m.label || m.id}
-                </option>
-              ))}
-            </select>
-          )}
-
-          {/* Effort Picker */}
-          <select
-            aria-label="Reasoning effort"
+          {/* Tactile Reasoning Effort Slider */}
+          <AiEffortSlider
+            variant="toolbar"
             value={effort}
-            onChange={(e) => void handleOptionChange('effort', e.target.value)}
-            className="h-7 px-2 rounded-[8px] bg-card border border-border text-xs text-muted-foreground focus:outline-none focus:ring-2 focus:ring-ring/40"
-          >
-            {effortChoices.map((ef) => (
-              <option key={ef.id} value={ef.id}>
-                {ef.label || ef.id}
-              </option>
-            ))}
-          </select>
+            onChange={(nextEffort) => void handleOptionChange('effort', nextEffort)}
+            choices={effortChoices}
+          />
 
-          {/* Build / Plan Mode Pill */}
-          <button
-            type="button"
-            onClick={() =>
-              void handleOptionChange(
-                'interactionMode',
-                interactionMode === 'plan' ? 'default' : 'plan'
-              )
-            }
-            className={cn(
-              'h-7 px-2 rounded-[8px] border text-[11px] font-medium cursor-pointer transition-colors',
-              interactionMode === 'plan'
-                ? 'bg-ai-action/16 border-ai-action/45 text-ai-action'
-                : 'bg-card border-border text-muted-foreground hover:text-foreground'
-            )}
-            title="Toggle Build / Plan mode"
-          >
-            {interactionMode === 'plan' ? 'Plan' : 'Build'}
-          </button>
-
-          {/* Permission Mode Picker */}
-          <select
-            aria-label="Permission mode"
-            value={permissionMode}
-            onChange={(e) => void handleOptionChange('permissionMode', e.target.value)}
-            className="h-7 px-2 rounded-[8px] bg-card border border-border text-[11px] text-muted-foreground focus:outline-none focus:ring-2 focus:ring-ring/40"
-          >
-            {PERMISSION_MODES.map((pm) => (
-              <option key={pm.id} value={pm.id}>
-                {pm.label}
-              </option>
-            ))}
-          </select>
+          {/* Unified Workflow & Permission Mode Dropdown */}
+          <AiModeDropdown
+            variant="toolbar"
+            interactionMode={interactionMode}
+            onInteractionModeChange={(next) => void handleOptionChange('interactionMode', next)}
+            permissionMode={permissionMode}
+            onPermissionModeChange={(next) => void handleOptionChange('permissionMode', next)}
+          />
 
           {/* Fast Mode Toggle when supported */}
           {(selectedModelObj?.supportsFastMode || sessionOpts?.fastModeSupport?.supported) && (

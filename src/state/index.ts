@@ -27,6 +27,15 @@ export {
 } from './hostSessionSync'
 
 export {
+  useAiCatalogStore,
+  useAiCatalog,
+  getProviderMeta,
+  normalizeProviderId,
+  type AiProviderInfo,
+  type AiCatalogStoreState
+} from './aiCatalogStore'
+
+export {
   useUiStore,
   applyThemeToDocument,
   applyAppearanceToDocument,
