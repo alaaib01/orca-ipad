@@ -49,7 +49,14 @@ final class OrcaAppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
-        true
+        !FloatingPetPanelController.shared.isVisible
+    }
+
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        if !flag {
+            FloatingPetPanelController.shared.showMainWindow()
+        }
+        return true
     }
 }
 #endif

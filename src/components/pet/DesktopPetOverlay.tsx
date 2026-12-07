@@ -1,65 +1,21 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Bot, Inbox, Minimize2, Sparkles, Wand2, X } from 'lucide-react';
-import {
-  useUiStore,
-  useWorkbenchStore,
-  useWorkspaceStore,
-} from '@/state';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { Inbox, MessageSquare, Minimize2, Sparkles, Wand2, X } from 'lucide-react';
 import { nativeBridge } from '@/native/bridge';
 import { StatusDot, cn } from '@/components/ui';
 import { PetAvatar, type PetVisualState } from './PetAvatar';
-import { PetCommandHub, type PetAttentionItem } from './PetCommandHub';
-
-function playSoftChime(kind: 'celebrate' | 'waiting') {
-  try {
-    const AudioCtx =
-      window.AudioContext ||
-      (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
-    if (!AudioCtx) return;
-    const ctx = new AudioCtx();
-    const now = ctx.currentTime;
-    const notes = kind === 'celebrate' ? [523.25, 659.25, 783.99] : [440, 554.37];
-    notes.forEach((freq, idx) => {
-      const osc = ctx.createOscillator();
-      const gain = ctx.createGain();
-      osc.type = 'sine';
-      osc.frequency.setValueAtTime(freq, now + idx * 0.09);
-      gain.gain.setValueAtTime(0.001, now + idx * 0.09);
-      gain.gain.exponentialRampToValueAtTime(0.045, now + idx * 0.09 + 0.02);
-      gain.gain.exponentialRampToValueAtTime(0.0001, now + idx * 0.09 + 0.28);
-      osc.connect(gain);
-      gain.connect(ctx.destination);
-      osc.start(now + idx * 0.09);
-      osc.stop(now + idx * 0.09 + 0.3);
-    });
-    window.setTimeout(() => void ctx.close().catch(() => {}), 700);
-  } catch {
-    // ignore Web Audio autoplay/sandbox errors
-  }
-}
+import { PetCommandHub } from './PetCommandHub';
+import type { PetHubTabId } from './petBridgeTypes';
+import { usePetHostController } from './usePetHostController';
 
 export function DesktopPetOverlay() {
-  const petSettings = useUiStore((s) => s.petSettings);
-  const updatePetSettings = useUiStore((s) => s.updatePetSettings);
-  const addPetXp = useUiStore((s) => s.addPetXp);
-  const setActiveView = useUiStore((s) => s.setActiveView);
-  const defaultAgent = useUiStore((s) => s.defaultAgent);
-
-  const worktrees = useWorkspaceStore((s) => s.worktrees);
-  const selectWorktree = useWorkspaceStore((s) => s.selectWorktree);
-  const activeWorktreeId = useWorkspaceStore((s) => s.activeWorktreeId);
-  const activeWorktreePath = useWorkspaceStore((s) => s.activeWorktreePath);
-
-  const panes = useWorkbenchStore((s) => s.panes);
-  const setActiveTab = useWorkbenchStore((s) => s.setActiveTab);
-  const openTab = useWorkbenchStore((s) => s.openTab);
+  const { snapshot, handlers, celebrating, hearts, usingNativeFloatingWindow } =
+    usePetHostController();
+  const { petSettings, attentionItems, chat } = snapshot;
 
   const [hubOpen, setHubOpen] = useState(false);
-  const [hubTab, setHubTab] = useState<'inbox' | 'launch' | 'refine' | 'companion'>('inbox');
+  const [hubTab, setHubTab] = useState<PetHubTabId>('chat');
   const [hovered, setHovered] = useState(false);
-  const [celebrating, setCelebrating] = useState(false);
   const [sleeping, setSleeping] = useState(false);
-  const [hearts, setHearts] = useState(0);
   const [dismissedIds, setDismissedIds] = useState<Set<string>>(() => new Set());
   const [dragDir, setDragDir] = useState<'left' | 'right' | null>(null);
   const [viewport, setViewport] = useState(() => ({
@@ -67,8 +23,6 @@ export function DesktopPetOverlay() {
     h: typeof window !== 'undefined' ? window.innerHeight : 800,
   }));
 
-  const prevWorkingRef = useRef(false);
-  const prevWaitingIdsRef = useRef<Set<string>>(new Set());
   const lastActivityRef = useRef(Date.now());
   const dragRef = useRef<{
     pointerId: number;
@@ -81,7 +35,6 @@ export function DesktopPetOverlay() {
   } | null>(null);
   const lastClickRef = useRef(0);
 
-  // Track window viewport resizes so the pet never floats off-screen
   useEffect(() => {
     const onResize = () => {
       setViewport({ w: window.innerWidth, h: window.innerHeight });
@@ -89,69 +42,6 @@ export function DesktopPetOverlay() {
     window.addEventListener('resize', onResize);
     return () => window.removeEventListener('resize', onResize);
   }, []);
-
-  // Build unified live attention list from remote host worktrees + open agent tabs
-  const attentionItems = useMemo<PetAttentionItem[]>(() => {
-    const list: PetAttentionItem[] = [];
-    const seenWorktrees = new Set<string>();
-
-    for (const wt of worktrees) {
-      if (wt.agentStatus === 'question') {
-        seenWorktrees.add(wt.id);
-        list.push({
-          id: `wt-wait-${wt.id}`,
-          kind: 'waiting',
-          title: wt.branch || wt.name || 'Worktree',
-          subtitle: 'Agent waiting for your approval or reply',
-          worktreeId: wt.id,
-        });
-      } else if (wt.agentStatus === 'working') {
-        seenWorktrees.add(wt.id);
-        list.push({
-          id: `wt-work-${wt.id}`,
-          kind: 'working',
-          title: wt.branch || wt.name || 'Worktree',
-          subtitle: 'Remote agent is working',
-          worktreeId: wt.id,
-        });
-      } else if (wt.agentStatus === 'unread' || wt.isUnread) {
-        seenWorktrees.add(wt.id);
-        list.push({
-          id: `wt-done-${wt.id}`,
-          kind: 'done',
-          title: wt.branch || wt.name || 'Worktree',
-          subtitle: 'Agent finished a run',
-          worktreeId: wt.id,
-        });
-      }
-    }
-
-    for (const [paneId, tabs] of Object.entries(panes)) {
-      for (const t of tabs) {
-        if (t.kind !== 'agent-session' && !t.agentId) continue;
-        if (t.worktreeId && seenWorktrees.has(t.worktreeId)) continue;
-        const st = (t.agentState || '').toLowerCase();
-        const isWaiting = st === 'question' || st === 'waiting' || st === 'permission' || st === 'blocked';
-        const isWorking = st === 'working' || st === 'running';
-        if (isWaiting || isWorking || t.unread) {
-          list.push({
-            id: `tab-${t.id}`,
-            kind: isWaiting ? 'waiting' : isWorking ? 'working' : 'done',
-            title: t.title || t.agentId || 'Agent',
-            subtitle: t.cwd ? t.cwd.split('/').slice(-2).join('/') : 'Workbench pane',
-            worktreeId: t.worktreeId,
-            paneId,
-            tabId: t.id,
-          });
-        }
-      }
-    }
-
-    return list.sort((a, b) => {
-      const rank = { waiting: 0, working: 1, done: 2 };
-      return rank[a.kind] - rank[b.kind];
-    });
-  }, [worktrees, panes]);
 
   const waitingItems = useMemo(
     () => attentionItems.filter((i) => i.kind === 'waiting'),
@@ -161,78 +51,39 @@ export function DesktopPetOverlay() {
     () => attentionItems.filter((i) => i.kind === 'working'),
     [attentionItems]
   );
-  const doneItems = useMemo(
-    () => attentionItems.filter((i) => i.kind === 'done'),
-    [attentionItems]
-  );
 
-  // React to live agent state transitions (celebrate + XP + chime)
+  // Auto-sleep timer when idle in-app
   useEffect(() => {
-    if (!petSettings.enabled) return;
-
-    const isWorking = workingItems.length > 0;
-    const currentWaitingIds = new Set(waitingItems.map((i) => i.id));
-
-    if (isWorking || waitingItems.length > 0) {
-      lastActivityRef.current = Date.now();
-      setSleeping(false);
-    }
-
-    // Celebrate when working finishes and something is done
-    if (prevWorkingRef.current && !isWorking && doneItems.length > 0) {
-      setCelebrating(true);
-      addPetXp(15, false);
-      if (petSettings.soundEffects) playSoftChime('celebrate');
-      const timer = window.setTimeout(() => setCelebrating(false), 3200);
-      prevWorkingRef.current = isWorking;
-      return () => window.clearTimeout(timer);
-    }
-
-    // Chime when a brand-new waiting approval arrives
-    for (const id of currentWaitingIds) {
-      if (!prevWaitingIdsRef.current.has(id)) {
-        if (petSettings.soundEffects) playSoftChime('waiting');
-        break;
-      }
-    }
-
-    prevWorkingRef.current = isWorking;
-    prevWaitingIdsRef.current = currentWaitingIds;
-  }, [
-    petSettings.enabled,
-    petSettings.soundEffects,
-    workingItems.length,
-    waitingItems,
-    doneItems.length,
-    addPetXp,
-  ]);
-
-  // Auto-sleep timer when idle
-  useEffect(() => {
-    if (!petSettings.enabled || petSettings.autoSleepMinutes <= 0) {
+    if (!petSettings.enabled || usingNativeFloatingWindow || petSettings.autoSleepMinutes <= 0) {
       setSleeping(false);
       return;
     }
     const check = window.setInterval(() => {
-      if (workingItems.length > 0 || waitingItems.length > 0 || hubOpen || hovered) {
+      if (workingItems.length > 0 || waitingItems.length > 0 || chat.streaming || hubOpen || hovered) {
         lastActivityRef.current = Date.now();
         setSleeping(false);
         return;
       }
-      const idleMs = Date.now() - lastActivityRef.current;
-      if (idleMs >= petSettings.autoSleepMinutes * 60_000) {
+      if (Date.now() - lastActivityRef.current >= petSettings.autoSleepMinutes * 60_000) {
         setSleeping(true);
       }
     }, 15_000);
     return () => window.clearInterval(check);
   }, [
     petSettings.enabled,
+    usingNativeFloatingWindow,
     petSettings.autoSleepMinutes,
     workingItems.length,
     waitingItems.length,
+    chat.streaming,
     hubOpen,
     hovered,
   ]);
+
+  // When native macOS Floating Desktop Pet NSPanel is active, only render there (no duplicate pet!)
+  if (!petSettings.enabled || usingNativeFloatingWindow) {
+    return null;
+  }
 
   const size = Math.min(148, Math.max(64, petSettings.size || 92));
   const defaultX = Math.max(16, viewport.w - size - 24);
@@ -253,50 +104,23 @@ export function DesktopPetOverlay() {
     ? dragDir === 'left'
       ? 'dragging-left'
       : 'dragging-right'
-    : waitingItems.length > 0
+    : waitingItems.length > 0 || chat.pendingApproval || chat.pendingQuestion
       ? 'waiting'
       : celebrating
         ? 'celebrate'
-        : workingItems.length > 0
+        : workingItems.length > 0 || chat.streaming
           ? 'working'
           : sleeping
             ? 'sleeping'
             : 'idle';
 
-  const visibleBubbles = useMemo(() => {
-    if (!petSettings.showBubbles || hubOpen || petSettings.peekMinimized) return [];
-    return attentionItems
-      .filter((i) => (i.kind === 'waiting' || i.kind === 'done') && !dismissedIds.has(i.id))
-      .slice(0, 2);
-  }, [petSettings.showBubbles, hubOpen, petSettings.peekMinimized, attentionItems, dismissedIds]);
+  const visibleBubbles =
+    petSettings.showBubbles && !hubOpen && !petSettings.peekMinimized
+      ? attentionItems
+          .filter((i) => (i.kind === 'waiting' || i.kind === 'done') && !dismissedIds.has(i.id))
+          .slice(0, 2)
+      : [];
 
-  const handleJumpToItem = useCallback(
-    (item: PetAttentionItem) => {
-      nativeBridge.haptic('light');
-      if (item.worktreeId) {
-        selectWorktree(item.worktreeId);
-      }
-      if (item.paneId && item.tabId) {
-        setActiveTab(item.paneId, item.tabId);
-      }
-      setActiveView('workbench');
-    },
-    [selectWorktree, setActiveTab, setActiveView]
-  );
-
-  const handlePetCompanion = useCallback(() => {
-    lastActivityRef.current = Date.now();
-    setSleeping(false);
-    setHearts((h) => h + 1);
-    setCelebrating(true);
-    addPetXp(5, true);
-    nativeBridge.haptic('success');
-    window.setTimeout(() => setCelebrating(false), 1200);
-  }, [addPetXp]);
-
-  if (!petSettings.enabled) return null;
-
-  // Minimized corner peek pill
   if (petSettings.peekMinimized) {
     return (
       <div className="fixed bottom-4 right-4 z-40">
@@ -304,7 +128,7 @@ export function DesktopPetOverlay() {
           type="button"
           onClick={() => {
             nativeBridge.haptic('light');
-            updatePetSettings({ peekMinimized: false });
+            handlers.onUpdatePetSettings({ peekMinimized: false });
           }}
           className="h-9 px-3 rounded-full orca-popover flex items-center gap-2 text-xs font-medium text-foreground hover:scale-[1.03] transition-transform cursor-pointer"
           title="Restore Orca Desktop Pet"
@@ -313,11 +137,11 @@ export function DesktopPetOverlay() {
             kind={
               waitingItems.length > 0
                 ? 'question'
-                : workingItems.length > 0
+                : workingItems.length > 0 || chat.streaming
                   ? 'working'
                   : 'connected'
             }
-            pulse={waitingItems.length > 0 || workingItems.length > 0}
+            pulse={waitingItems.length > 0 || workingItems.length > 0 || chat.streaming}
             size="xs"
           />
           <Sparkles className="w-3.5 h-3.5 text-ai-action" />
@@ -367,7 +191,7 @@ export function DesktopPetOverlay() {
 
     const nextX = Math.min(Math.max(12, d.originX + dx), Math.max(12, viewport.w - size - 12));
     const nextY = Math.min(Math.max(52, d.originY + dy), Math.max(52, viewport.h - size - 12));
-    updatePetSettings({ position: { x: Math.round(nextX), y: Math.round(nextY) } });
+    handlers.onUpdatePetSettings({ position: { x: Math.round(nextX), y: Math.round(nextY) } });
   };
 
   const onPointerUp = (e: React.PointerEvent<HTMLDivElement>) => {
@@ -386,11 +210,10 @@ export function DesktopPetOverlay() {
     if (!d.moved) {
       const now = Date.now();
       if (now - lastClickRef.current < 280) {
-        // Double click => pet / high-five!
-        handlePetCompanion();
+        handlers.onPetCompanion();
       } else {
         nativeBridge.haptic('light');
-        setHubTab(waitingItems.length > 0 ? 'inbox' : 'inbox');
+        setHubTab(waitingItems.length > 0 ? 'inbox' : 'chat');
         setHubOpen((v) => !v);
       }
       lastClickRef.current = now;
@@ -408,7 +231,7 @@ export function DesktopPetOverlay() {
       onMouseLeave={() => setHovered(false)}
       className="fixed z-40 select-none"
     >
-      {/* Floating Speech Bubbles (Needs You / Finished) */}
+      {/* Floating Speech Bubbles */}
       {visibleBubbles.length > 0 && (
         <div
           className={cn(
@@ -423,7 +246,7 @@ export function DesktopPetOverlay() {
             >
               <button
                 type="button"
-                onClick={() => handleJumpToItem(item)}
+                onClick={() => handlers.onJumpToItem(item)}
                 className="flex-1 min-w-0 text-left cursor-pointer"
               >
                 <div className="flex items-center gap-1.5">
@@ -463,7 +286,7 @@ export function DesktopPetOverlay() {
       <div
         role="button"
         tabIndex={0}
-        aria-label="Orca Desktop Pet — click for Command Hub, double-click to pet, drag to move"
+        aria-label="Orca Desktop Pet — click to chat or open Command Hub, double-click to pet, drag to move"
         onPointerDown={onPointerDown}
         onPointerMove={onPointerMove}
         onPointerUp={onPointerUp}
@@ -497,6 +320,18 @@ export function DesktopPetOverlay() {
           <button
             type="button"
             onClick={() => {
+              setHubTab('chat');
+              setHubOpen(true);
+            }}
+            className="h-6 px-2 rounded-full text-[10.5px] font-medium text-foreground hover-surface inline-flex items-center gap-1 cursor-pointer"
+            title="Chat with AI agent inside pet"
+          >
+            <MessageSquare className="w-3 h-3 text-ai-action" />
+            <span>Chat</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => {
               setHubTab('inbox');
               setHubOpen(true);
             }}
@@ -516,28 +351,10 @@ export function DesktopPetOverlay() {
             title="Refine prompt & copy to clipboard"
           >
             <Wand2 className="w-3 h-3" />
-            <span>Refine</span>
           </button>
           <button
             type="button"
-            onClick={() => {
-              openTab({
-                kind: 'agent-session',
-                title: `${defaultAgent || 'claude'} · chat`,
-                agentId: defaultAgent || 'claude',
-                worktreeId: activeWorktreeId ?? undefined,
-                cwd: activeWorktreePath ?? undefined,
-              });
-              setActiveView('workbench');
-            }}
-            className="h-6 px-2 rounded-full text-[10.5px] font-medium text-foreground hover-surface inline-flex items-center gap-1 cursor-pointer"
-            title="New Agent Chat"
-          >
-            <Bot className="w-3 h-3" />
-          </button>
-          <button
-            type="button"
-            onClick={() => updatePetSettings({ peekMinimized: true })}
+            onClick={() => handlers.onUpdatePetSettings({ peekMinimized: true })}
             className="h-6 px-1.5 rounded-full text-muted-foreground hover-surface hover:text-foreground inline-flex items-center cursor-pointer"
             title="Minimize pet to corner pill"
           >
@@ -546,17 +363,16 @@ export function DesktopPetOverlay() {
         </div>
       )}
 
-      {/* Command Hub Popover */}
+      {/* Upgraded 5-Tab Command Hub (with Live Chat!) */}
       <PetCommandHub
         open={hubOpen}
         initialTab={hubTab}
         petState={petState}
-        attentionItems={attentionItems}
+        snapshot={snapshot}
+        handlers={handlers}
         alignHorizontal={alignHorizontal}
         alignVertical={alignVertical}
         onClose={() => setHubOpen(false)}
-        onJumpToItem={handleJumpToItem}
-        onPetCompanion={handlePetCompanion}
       />
     </div>
   );

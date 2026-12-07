@@ -65,6 +65,8 @@ export type PetCharacterId = 'orca' | 'claudino' | 'codex-bot' | 'gremlin'
 
 export interface DesktopPetSettings {
   enabled: boolean
+  floatingDesktop: boolean
+  nativeNotifications: boolean
   character: PetCharacterId
   size: number
   showBubbles: boolean
@@ -77,13 +79,18 @@ export interface DesktopPetSettings {
   position: { x: number; y: number } | null
 }
 
-function detectDesktopDefaultPetEnabled(): boolean {
+function detectNativeMacPlatform(): boolean {
   if (typeof window === 'undefined') return false
   const win = window as unknown as {
+    __orcaPlatform?: string
     __ORCA_NATIVE_PLATFORM__?: string
-    webkit?: { messageHandlers?: Record<string, unknown> }
   }
-  if (win.__ORCA_NATIVE_PLATFORM__ === 'macos') return true
+  return win.__orcaPlatform === 'macos' || win.__ORCA_NATIVE_PLATFORM__ === 'macos'
+}
+
+function detectDesktopDefaultPetEnabled(): boolean {
+  if (typeof window === 'undefined') return false
+  if (detectNativeMacPlatform()) return true
   if (typeof navigator !== 'undefined') {
     const ua = navigator.userAgent || ''
     if (/Macintosh/i.test(ua) && navigator.maxTouchPoints <= 1) return true
@@ -93,6 +100,8 @@ function detectDesktopDefaultPetEnabled(): boolean {
 
 export const DEFAULT_DESKTOP_PET_SETTINGS: DesktopPetSettings = {
   enabled: detectDesktopDefaultPetEnabled(),
+  floatingDesktop: detectNativeMacPlatform(),
+  nativeNotifications: true,
   character: 'orca',
   size: 92,
   showBubbles: true,
@@ -215,7 +224,8 @@ function loadInitialAppearanceSettings(): AppearanceSettings {
 function loadInitialPetSettings(): DesktopPetSettings {
   const defaults = {
     ...DEFAULT_DESKTOP_PET_SETTINGS,
-    enabled: detectDesktopDefaultPetEnabled()
+    enabled: detectDesktopDefaultPetEnabled(),
+    floatingDesktop: detectNativeMacPlatform()
   }
   if (typeof localStorage === 'undefined') return defaults
   try {
@@ -502,7 +512,8 @@ export const useUiStore = create<UiStoreState>((set) => ({
     set({
       petSettings: {
         ...DEFAULT_DESKTOP_PET_SETTINGS,
-        enabled: detectDesktopDefaultPetEnabled()
+        enabled: detectDesktopDefaultPetEnabled(),
+        floatingDesktop: detectNativeMacPlatform()
       }
     })
   },

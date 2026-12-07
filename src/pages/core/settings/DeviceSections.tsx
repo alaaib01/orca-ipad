@@ -556,6 +556,45 @@ export function AppearanceSection({ ctrl }: { ctrl: HostSettingsController }) {
                 </div>
               }
             />
+            {nativeBridge.isNativeMac && (
+              <SettingRow
+                title="Float Across macOS Desktop (All Apps & Spaces)"
+                description="Detach the pet into a native always-on-top macOS floating panel so you can drag it anywhere on your desktop and chat with agents without opening Orca."
+                control={
+                  <ToggleSwitch
+                    checked={petSettings.floatingDesktop}
+                    onChange={(floatingDesktop) => updatePetSettings({ floatingDesktop })}
+                    label="Float pet across macOS desktop"
+                  />
+                }
+              />
+            )}
+            <SettingRow
+              title="Native OS Agent & Timer Notifications"
+              description="Send macOS / iPadOS notification banners when an agent needs input, finishes a run, or your focus timer completes."
+              control={
+                <div className="flex items-center gap-2">
+                  <Button
+                    size="xs"
+                    variant="secondary"
+                    onClick={() =>
+                      void nativeBridge.sendLocalNotification({
+                        title: 'Orca Companion Alert',
+                        body: 'Desktop notifications are active!',
+                        sound: true,
+                      })
+                    }
+                  >
+                    Test
+                  </Button>
+                  <ToggleSwitch
+                    checked={petSettings.nativeNotifications}
+                    onChange={(nativeNotifications) => updatePetSettings({ nativeNotifications })}
+                    label="Enable native OS notifications from pet"
+                  />
+                </div>
+              }
+            />
             <SettingRow
               title="Floating Agent Alert Bubbles"
               description="Float glass speech bubbles next to the pet when an agent needs input or finishes."

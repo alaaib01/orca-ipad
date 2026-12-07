@@ -204,6 +204,70 @@ final class PushNotificationManager: NSObject, UNUserNotificationCenterDelegate 
         }
     }
 
+    func sendLocalNotification(
+        id: String?,
+        title: String,
+        subtitle: String?,
+        body: String,
+        worktreeId: String?,
+        sound: Bool,
+        completion: @escaping (Bool, String?) -> Void
+    ) {
+        let center = UNUserNotificationCenter.current()
+        let scheduleNow = {
+            let content = UNMutableNotificationContent()
+            content.title = title
+            if let subtitle, !subtitle.isEmpty {
+                content.subtitle = subtitle
+            }
+            content.body = body
+            if sound {
+                content.sound = .default
+            }
+            var orcaMeta: [String: Any] = ["source": "pet-local"]
+            if let worktreeId, !worktreeId.isEmpty {
+                orcaMeta["worktreeId"] = worktreeId
+            }
+            content.userInfo = ["orca": orcaMeta]
+
+            let reqId = (id?.isEmpty == false ? id! : "orca-local-\(UUID().uuidString)")
+            let trigger = UNTimeIntervalNotificationTrigger(timeInterval: 0.1, repeats: false)
+            let req = UNNotificationRequest(identifier: reqId, content: content, trigger: trigger)
+            center.add(req) { error in
+                DispatchQueue.main.async {
+                    if let error {
+                        completion(false, error.localizedDescription)
+                    } else {
+                        completion(true, nil)
+                    }
+                }
+            }
+        }
+
+        center.getNotificationSettings { settings in
+            switch settings.authorizationStatus {
+            case .authorized, .provisional:
+                scheduleNow()
+            case .notDetermined:
+                center.requestAuthorization(options: [.alert, .sound, .badge]) { granted, error in
+                    if granted {
+                        scheduleNow()
+                    } else {
+                        DispatchQueue.main.async {
+                            completion(false, error?.localizedDescription ?? "Notifications permission not granted")
+                        }
+                    }
+                }
+            case .denied:
+                DispatchQueue.main.async {
+                    completion(false, "Notifications are disabled for Orca in System Settings.")
+                }
+            default:
+                scheduleNow()
+            }
+        }
+    }
+
     func clearBadge() {
         DispatchQueue.main.async {
             #if os(iOS)
@@ -250,6 +314,13 @@ final class PushNotificationManager: NSObject, UNUserNotificationCenterDelegate 
     ) {
         let userInfo = response.notification.request.content.userInfo
         DispatchQueue.main.async { [weak self] in
+            #if os(macOS)
+            NSApplication.shared.activate(ignoringOtherApps: true)
+            if let mainWin = NSApplication.shared.windows.first(where: { !($0 is NSPanel) }) {
+                mainWin.deminiaturize(nil)
+                mainWin.makeKeyAndOrderFront(nil)
+            }
+            #endif
             self?.bridge?.dispatchPushTapped(userInfo)
             self?.clearBadge()
             completionHandler()

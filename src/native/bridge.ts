@@ -43,6 +43,28 @@ export interface PushTappedPayload {
   [key: string]: unknown
 }
 
+export interface LocalNotificationPayload {
+  id?: string
+  title: string
+  subtitle?: string
+  body: string
+  worktreeId?: string
+  sound?: boolean
+}
+
+export interface FloatingPetAlignment {
+  alignH: 'left' | 'right'
+  alignV: 'above' | 'below'
+}
+
+export interface FloatingPetLayoutRequest {
+  width: number
+  height: number
+  anchorX: number
+  anchorY: number
+  interactive: boolean
+}
+
 interface WebKitMessageHandler {
   postMessage: (message: unknown) => void
 }
@@ -54,6 +76,7 @@ interface OrcaNativeWindow extends Window {
     }
   }
   __orcaPlatform?: 'macos' | 'ipados'
+  __orcaFloatingPet?: boolean
   __orcaNativeResolve?: (requestId: string, result: unknown, error?: string) => void
   __orcaNativeEvent?: (eventName: string, payload: unknown) => void
 }
@@ -67,6 +90,10 @@ const pendingNativeCalls = new Map<
 const lifecycleListeners = new Set<(event: AppLifecycleEvent) => void>()
 const shortcutListeners = new Set<(event: HardwareShortcutEvent) => void>()
 const pushTapListeners = new Set<(payload: PushTappedPayload) => void>()
+const floatingPetStateListeners = new Set<(state: unknown) => void>()
+const floatingPetRequestStateListeners = new Set<() => void>()
+const floatingPetActionListeners = new Set<(payload: { id?: string; action: Record<string, unknown> }) => void>()
+const floatingPetActionResultListeners = new Set<(payload: { id: string; result: unknown }) => void>()
 
 let nativeCallCounter = 0
 let browserListenersInstalled = false
@@ -110,6 +137,22 @@ function installGlobalCallbacks(): void {
       } else if (eventName === 'pushTapped' && payload && typeof payload === 'object') {
         for (const cb of pushTapListeners) {
           cb(payload as PushTappedPayload)
+        }
+      } else if (eventName === 'floatingPetState') {
+        for (const cb of floatingPetStateListeners) {
+          cb(payload)
+        }
+      } else if (eventName === 'floatingPetRequestState') {
+        for (const cb of floatingPetRequestStateListeners) {
+          cb()
+        }
+      } else if (eventName === 'floatingPetAction' && payload && typeof payload === 'object') {
+        for (const cb of floatingPetActionListeners) {
+          cb(payload as { id?: string; action: Record<string, unknown> })
+        }
+      } else if (eventName === 'floatingPetActionResult' && payload && typeof payload === 'object') {
+        for (const cb of floatingPetActionResultListeners) {
+          cb(payload as { id: string; result: unknown })
         }
       }
     }
@@ -161,6 +204,19 @@ export const nativeBridge = {
 
   get isNativeMac(): boolean {
     return this.platform === 'macos'
+  },
+
+  get isFloatingPetWindow(): boolean {
+    const win = getNativeWindow()
+    if (win?.__orcaFloatingPet) return true
+    if (typeof window !== 'undefined') {
+      try {
+        return new URLSearchParams(window.location.search).get('surface') === 'floating-pet'
+      } catch {
+        return false
+      }
+    }
+    return false
   },
 
   get isNativeApp(): boolean {
@@ -359,6 +415,148 @@ export const nativeBridge = {
     pushTapListeners.add(cb)
     return () => {
       pushTapListeners.delete(cb)
+    }
+  },
+
+  async sendLocalNotification(payload: LocalNotificationPayload): Promise<boolean> {
+    if (this.isNativeApp) {
+      try {
+        return await invokeNative<boolean>('notification.send', {
+          ...(payload.id ? { id: payload.id } : {}),
+          title: payload.title,
+          ...(payload.subtitle ? { subtitle: payload.subtitle } : {}),
+          body: payload.body,
+          ...(payload.worktreeId ? { worktreeId: payload.worktreeId } : {}),
+          sound: payload.sound ?? true
+        })
+      } catch {
+        return false
+      }
+    }
+    if (typeof window !== 'undefined' && 'Notification' in window) {
+      try {
+        if (Notification.permission === 'default') {
+          await Notification.requestPermission()
+        }
+        if (Notification.permission === 'granted') {
+          new Notification(payload.title, {
+            body: payload.subtitle ? `${payload.subtitle} — ${payload.body}` : payload.body
+          })
+          return true
+        }
+      } catch {
+        // ignore browser notification failures
+      }
+    }
+    return false
+  },
+
+  async floatingPetSetEnabled(enabled: boolean): Promise<boolean> {
+    if (!this.isNativeMac) return false
+    try {
+      return await invokeNative<boolean>('floatingPet.setEnabled', { enabled })
+    } catch {
+      return false
+    }
+  },
+
+  floatingPetPublishState(state: unknown): void {
+    const handler = getMessageHandler()
+    if (handler && this.isNativeMac) {
+      handler.postMessage({ action: 'floatingPet.publishState', payload: { state } })
+    }
+  },
+
+  async floatingPetMove(dx: number, dy: number): Promise<FloatingPetAlignment | null> {
+    if (!this.isNativeMac) return null
+    try {
+      return await invokeNative<FloatingPetAlignment>('floatingPet.move', { dx, dy })
+    } catch {
+      return null
+    }
+  },
+
+  async floatingPetSetLayout(layout: FloatingPetLayoutRequest): Promise<FloatingPetAlignment | null> {
+    if (!this.isNativeMac) return null
+    try {
+      return await invokeNative<FloatingPetAlignment>('floatingPet.setLayout', {
+        width: layout.width,
+        height: layout.height,
+        anchorX: layout.anchorX,
+        anchorY: layout.anchorY,
+        interactive: layout.interactive
+      })
+    } catch {
+      return null
+    }
+  },
+
+  async floatingPetRequestState(): Promise<FloatingPetAlignment | null> {
+    if (!this.isNativeMac) return null
+    try {
+      return await invokeNative<FloatingPetAlignment>('floatingPet.requestState')
+    } catch {
+      return null
+    }
+  },
+
+  floatingPetSendAction(id: string, action: Record<string, unknown>): void {
+    const handler = getMessageHandler()
+    if (handler) {
+      handler.postMessage({ action: 'floatingPet.action', payload: { id, action } })
+    }
+  },
+
+  floatingPetSendActionResult(id: string, result: unknown): void {
+    const handler = getMessageHandler()
+    if (handler) {
+      handler.postMessage({ action: 'floatingPet.actionResult', payload: { id, result } })
+    }
+  },
+
+  floatingPetOpenMain(): void {
+    const handler = getMessageHandler()
+    if (handler) {
+      handler.postMessage({ action: 'floatingPet.openMain' })
+    }
+  },
+
+  floatingPetHideMain(): void {
+    const handler = getMessageHandler()
+    if (handler) {
+      handler.postMessage({ action: 'floatingPet.hideMain' })
+    }
+  },
+
+  onFloatingPetState(cb: (state: unknown) => void): () => void {
+    installGlobalCallbacks()
+    floatingPetStateListeners.add(cb)
+    return () => {
+      floatingPetStateListeners.delete(cb)
+    }
+  },
+
+  onFloatingPetRequestState(cb: () => void): () => void {
+    installGlobalCallbacks()
+    floatingPetRequestStateListeners.add(cb)
+    return () => {
+      floatingPetRequestStateListeners.delete(cb)
+    }
+  },
+
+  onFloatingPetAction(cb: (payload: { id?: string; action: Record<string, unknown> }) => void): () => void {
+    installGlobalCallbacks()
+    floatingPetActionListeners.add(cb)
+    return () => {
+      floatingPetActionListeners.delete(cb)
+    }
+  },
+
+  onFloatingPetActionResult(cb: (payload: { id: string; result: unknown }) => void): () => void {
+    installGlobalCallbacks()
+    floatingPetActionResultListeners.add(cb)
+    return () => {
+      floatingPetActionResultListeners.delete(cb)
     }
   }
 }

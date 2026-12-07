@@ -825,3 +825,11 @@
 .orca-pet-heart { animation: orca-pet-heart 0.95s ease-out forwards; }
 .orca-pet-zzz { animation: orca-pet-zzz 2.4s ease-in-out infinite; }
 
+/* Native macOS Floating Desktop Pet transparent window root */
+html.orca-floating-pet-root,
+html.orca-floating-pet-root body,
+html.orca-floating-pet-root #root {
+  background: transparent !important;
+  overflow: visible !important;
+}
+

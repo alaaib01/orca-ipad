@@ -1,0 +1,139 @@
+import type {
+  AccentColorId,
+  AppSurfaceStyle,
+  DesktopPetSettings,
+  ThemePreference,
+  TopLevelViewId,
+} from '@/state';
+
+export type PetHubTabId = 'chat' | 'inbox' | 'actions' | 'refine' | 'companion';
+
+export interface PetAttentionItem {
+  id: string;
+  kind: 'waiting' | 'working' | 'done';
+  title: string;
+  subtitle: string;
+  worktreeId?: string;
+  paneId?: string;
+  tabId?: string;
+}
+
+export interface PetWorktreeOption {
+  id: string;
+  label: string;
+  cwd: string;
+  repoName?: string;
+  agentStatus?: string;
+}
+
+export interface PetChatMessage {
+  id: string;
+  role: 'user' | 'assistant' | 'status';
+  text: string;
+  toolName?: string;
+  createdAt: number;
+}
+
+export interface PetPendingApproval {
+  itemId: string;
+  revision: number;
+  title: string;
+  summary: string;
+  options: Array<{ id: string; label: string; intent?: string }>;
+}
+
+export interface PetPendingQuestion {
+  itemId: string;
+  revision: number;
+  questionId: string;
+  prompt: string;
+  options: Array<{ id: string; label: string }>;
+}
+
+export interface PetChatSnapshot {
+  sessionId: string | null;
+  worktreeId: string | null;
+  cwd: string;
+  agentId: string;
+  streaming: boolean;
+  error: string | null;
+  messages: PetChatMessage[];
+  pendingApproval: PetPendingApproval | null;
+  pendingQuestion: PetPendingQuestion | null;
+}
+
+export interface PetNotificationItem {
+  id: string;
+  kind: 'waiting' | 'done' | 'timer' | 'info';
+  title: string;
+  body: string;
+  worktreeId?: string;
+  createdAt: number;
+  read: boolean;
+}
+
+export interface PetHostVitals {
+  connected: boolean;
+  hostLabel: string;
+  ramUsedLabel?: string;
+  activeTerminals?: number;
+  quickCommands: Array<{ id: string; title: string; command: string; kind: string }>;
+}
+
+export interface PetFocusTimerState {
+  running: boolean;
+  mode: 'focus' | 'break';
+  remainingSec: number;
+  totalSec: number;
+}
+
+export interface FloatingPetSnapshot {
+  theme: ThemePreference;
+  surfaceStyle: AppSurfaceStyle;
+  accentColor: AccentColorId;
+  connectionStatus: string;
+  petSettings: DesktopPetSettings;
+  defaultAgent: string;
+  activeWorktreeId: string | null;
+  activeWorktreePath: string | null;
+  worktrees: PetWorktreeOption[];
+  attentionItems: PetAttentionItem[];
+  notifications: PetNotificationItem[];
+  chat: PetChatSnapshot;
+  vitals: PetHostVitals;
+  timer: PetFocusTimerState;
+}
+
+export interface PetActionHandlers {
+  onSendChat: (text: string, worktreeId?: string | null, agentId?: string) => Promise<void> | void;
+  onCancelChat: () => Promise<void> | void;
+  onResetChat: (worktreeId?: string | null, agentId?: string) => void;
+  onSelectChatContext: (worktreeId: string | null, agentId: string) => void;
+  onRespondApproval: (itemId: string, revision: number, optionId: string) => Promise<void> | void;
+  onRespondQuestion: (
+    itemId: string,
+    revision: number,
+    questionId: string,
+    answer: string,
+    optionId?: string
+  ) => Promise<void> | void;
+  onPopOutChatToMain: () => void;
+  onRefinePrompt: (roughPrompt: string, targetModel: string, tweak?: string) => Promise<{
+    ok: boolean;
+    prompt?: string;
+    assumptions?: string[];
+    error?: string;
+  }>;
+  onJumpToItem: (item: PetAttentionItem) => void;
+  onLaunchView: (view: TopLevelViewId) => void;
+  onLaunchNewTerminal: (initialCommand?: string) => void;
+  onLaunchNewMainChat: () => void;
+  onSendTestNotification: () => Promise<boolean> | void;
+  onMarkNotificationsRead: () => void;
+  onRefreshVitals: () => void;
+  onUpdatePetSettings: (patch: Partial<DesktopPetSettings>) => void;
+  onPetCompanion: () => void;
+  onTimerAction: (op: 'start-focus' | 'start-break' | 'toggle' | 'reset', minutes?: number) => void;
+  onOpenMainWindow: () => void;
+  onHideMainWindow: () => void;
+}

@@ -1,52 +1,58 @@
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   Activity,
+  AppWindow,
+  Bell,
   Bot,
+  Check,
   CheckCircle2,
+  ClipboardCheck,
+  Copy,
   Cpu,
+  ExternalLink,
   EyeOff,
   Heart,
   Inbox,
   ListChecks,
+  Loader2,
+  MessageSquare,
   Minimize2,
+  Monitor,
+  Pause,
   Play,
+  Plus,
+  RefreshCw,
+  RotateCcw,
+  Send,
   Sparkles,
+  Square,
   Terminal,
+  Timer,
   Wand2,
   Workflow,
   X,
+  Zap,
 } from 'lucide-react';
-import {
-  useUiStore,
-  useWorkbenchStore,
-  useWorkspaceStore,
-  type PetCharacterId,
-} from '@/state';
+import type { PetCharacterId } from '@/state';
 import { nativeBridge } from '@/native/bridge';
 import { Badge, Button, IconButton, SegmentedControl, StatusDot, cn } from '@/components/ui';
-import { PromptRefinerPopover } from '@/components/PromptRefinerPopover';
 import { PetAvatar, type PetVisualState } from './PetAvatar';
-
-export interface PetAttentionItem {
-  id: string;
-  kind: 'waiting' | 'working' | 'done';
-  title: string;
-  subtitle: string;
-  worktreeId?: string;
-  paneId?: string;
-  tabId?: string;
-}
+import type {
+  FloatingPetSnapshot,
+  PetActionHandlers,
+  PetHubTabId,
+} from './petBridgeTypes';
 
 export interface PetCommandHubProps {
   open: boolean;
-  initialTab?: 'inbox' | 'launch' | 'refine' | 'companion';
+  initialTab?: PetHubTabId;
   petState: PetVisualState;
-  attentionItems: PetAttentionItem[];
+  snapshot: FloatingPetSnapshot;
+  handlers: PetActionHandlers;
   alignHorizontal: 'left' | 'right';
   alignVertical: 'above' | 'below';
+  detached?: boolean;
   onClose: () => void;
-  onJumpToItem: (item: PetAttentionItem) => void;
-  onPetCompanion: () => void;
 }
 
 const CHARACTER_LIST: Array<{ id: PetCharacterId; label: string }> = [
@@ -56,77 +62,136 @@ const CHARACTER_LIST: Array<{ id: PetCharacterId; label: string }> = [
   { id: 'gremlin', label: 'Gremlin' },
 ];
 
+function formatTimer(sec: number): string {
+  const m = Math.floor(Math.max(0, sec) / 60);
+  const s = Math.max(0, sec) % 60;
+  return `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
+}
+
 export function PetCommandHub({
   open,
-  initialTab = 'inbox',
+  initialTab = 'chat',
   petState,
-  attentionItems,
+  snapshot,
+  handlers,
   alignHorizontal,
   alignVertical,
+  detached = false,
   onClose,
-  onJumpToItem,
-  onPetCompanion,
 }: PetCommandHubProps) {
-  const [tab, setTab] = useState<'inbox' | 'launch' | 'refine' | 'companion'>(initialTab);
-  const petSettings = useUiStore((s) => s.petSettings);
-  const updatePetSettings = useUiStore((s) => s.updatePetSettings);
-  const setActiveView = useUiStore((s) => s.setActiveView);
-  const defaultAgent = useUiStore((s) => s.defaultAgent);
-  const openTab = useWorkbenchStore((s) => s.openTab);
-  const activeWorktreeId = useWorkspaceStore((s) => s.activeWorktreeId);
-  const activeWorktreePath = useWorkspaceStore((s) => s.activeWorktreePath);
+  const [tab, setTab] = useState<PetHubTabId>(initialTab);
+  const [chatDraft, setChatDraft] = useState('');
+  const [questionDraft, setQuestionDraft] = useState('');
+  const [refineRough, setRefineRough] = useState('');
+  const [refineModel, setRefineModel] = useState('claude-sonnet-5-5');
+  const [refineOut, setRefineOut] = useState('');
+  const [refineAssumptions, setRefineAssumptions] = useState<string[]>([]);
+  const [refineTweak, setRefineTweak] = useState('');
+  const [refining, setRefining] = useState(false);
+  const [refineCopied, setRefineCopied] = useState(false);
+  const [refineErr, setRefineErr] = useState<string | null>(null);
+  const [testNotifStatus, setTestNotifStatus] = useState<string | null>(null);
 
-  React.useEffect(() => {
+  const chatScrollRef = useRef<HTMLDivElement | null>(null);
+  const chatInputRef = useRef<HTMLTextAreaElement | null>(null);
+
+  useEffect(() => {
     if (open) setTab(initialTab);
   }, [open, initialTab]);
 
+  useEffect(() => {
+    if (!open || tab !== 'chat') return;
+    const el = chatScrollRef.current;
+    if (el) el.scrollTop = el.scrollHeight;
+  }, [open, tab, snapshot.chat.messages.length, snapshot.chat.streaming]);
+
+  useEffect(() => {
+    if (open && tab === 'chat') {
+      const t = window.setTimeout(() => chatInputRef.current?.focus(), 60);
+      return () => window.clearTimeout(t);
+    }
+  }, [open, tab]);
+
   if (!open) return null;
 
+  const { petSettings, attentionItems, notifications, chat, vitals, timer, worktrees } = snapshot;
   const level = Math.floor((petSettings.xp || 0) / 100) + 1;
   const xpInLevel = (petSettings.xp || 0) % 100;
   const waitingCount = attentionItems.filter((i) => i.kind === 'waiting').length;
   const workingCount = attentionItems.filter((i) => i.kind === 'working').length;
+  const unreadNotifCount = notifications.filter((n) => !n.read).length;
 
-  const launchAgentChat = () => {
-    nativeBridge.haptic('medium');
-    openTab({
-      kind: 'agent-session',
-      title: `${defaultAgent || 'claude'} · chat`,
-      agentId: defaultAgent || 'claude',
-      worktreeId: activeWorktreeId ?? undefined,
-      cwd: activeWorktreePath ?? undefined,
-    });
-    setActiveView('workbench');
-    onClose();
+  const handleSend = () => {
+    const clean = chatDraft.trim();
+    if (!clean) return;
+    setChatDraft('');
+    void handlers.onSendChat(clean, chat.worktreeId, chat.agentId);
   };
 
-  const launchTerminal = () => {
-    nativeBridge.haptic('medium');
-    openTab({
-      kind: 'terminal',
-      title: 'Terminal',
-      worktreeId: activeWorktreeId ?? undefined,
-      cwd: activeWorktreePath ?? undefined,
-    });
-    setActiveView('workbench');
-    onClose();
+  const handleRunRefine = async (tweak?: string) => {
+    const rough = refineRough.trim();
+    if (!rough) return;
+    setRefining(true);
+    setRefineErr(null);
+    setRefineCopied(false);
+    try {
+      const res = await handlers.onRefinePrompt(rough, refineModel, tweak);
+      if (!res.ok || !res.prompt) {
+        setRefineErr(res.error || 'Refinement failed');
+        return;
+      }
+      setRefineOut(res.prompt);
+      setRefineAssumptions(res.assumptions ?? []);
+      if (tweak) setRefineTweak('');
+      await nativeBridge.copyText(res.prompt);
+      setRefineCopied(true);
+      nativeBridge.haptic('success');
+    } finally {
+      setRefining(false);
+    }
+  };
+
+  const handleRefineDraftInline = async () => {
+    if (!chatDraft.trim()) {
+      setTab('refine');
+      return;
+    }
+    setRefineRough(chatDraft);
+    setTab('refine');
+    setRefining(true);
+    setRefineErr(null);
+    setRefineCopied(false);
+    try {
+      const res = await handlers.onRefinePrompt(chatDraft, refineModel);
+      if (!res.ok || !res.prompt) {
+        setRefineErr(res.error || 'Refinement failed');
+        return;
+      }
+      setRefineOut(res.prompt);
+      setRefineAssumptions(res.assumptions ?? []);
+      await nativeBridge.copyText(res.prompt);
+      setRefineCopied(true);
+      nativeBridge.haptic('success');
+    } finally {
+      setRefining(false);
+    }
   };
 
   const horizontalClass = alignHorizontal === 'right' ? 'right-0' : 'left-0';
-  const verticalClass = alignVertical === 'above' ? 'bottom-full mb-3' : 'top-full mt-3';
+  const verticalClass = alignVertical === 'above' ? 'bottom-full mb-2.5' : 'top-full mt-2.5';
 
   return (
     <div
       onPointerDown={(e) => e.stopPropagation()}
       onMouseDown={(e) => e.stopPropagation()}
       className={cn(
-        'absolute z-50 w-[min(390px,calc(100vw-2rem))] rounded-[16px] orca-popover overflow-hidden animate-orca-in',
-        horizontalClass,
-        verticalClass
+        'z-50 w-[min(410px,calc(100vw-1rem))] rounded-[16px] orca-popover overflow-hidden flex flex-col animate-orca-in',
+        detached ? 'relative' : cn('absolute', horizontalClass, verticalClass)
       )}
+      style={detached ? { width: 400, maxHeight: 500 } : { maxHeight: 520 }}
     >
       {/* Header */}
-      <div className="flex items-center justify-between gap-2 px-3.5 py-2.5 border-b border-border bg-sidebar/70">
+      <div className="flex items-center justify-between gap-2 px-3.5 py-2.5 border-b border-border bg-sidebar/80 shrink-0">
         <div className="flex items-center gap-2 min-w-0">
           <div className="w-7 h-7 flex items-center justify-center shrink-0">
             <PetAvatar character={petSettings.character} state={petState} size={28} />
@@ -137,30 +202,42 @@ export function PetCommandHub({
               <Badge variant="ai" className="text-[9.5px]">
                 Lv.{level}
               </Badge>
+              {timer.running && (
+                <Badge variant="warning" className="font-mono text-[9.5px]">
+                  {formatTimer(timer.remainingSec)}
+                </Badge>
+              )}
             </div>
             <div className="text-[10.5px] text-muted-foreground truncate">
               {waitingCount > 0
                 ? `${waitingCount} agent${waitingCount === 1 ? '' : 's'} waiting for you`
-                : workingCount > 0
-                  ? `${workingCount} agent${workingCount === 1 ? '' : 's'} running remotely`
-                  : 'All quiet on your remote host'}
+                : workingCount > 0 || chat.streaming
+                  ? `${Math.max(1, workingCount)} agent running remotely`
+                  : vitals.connected
+                    ? `${vitals.hostLabel} · Connected`
+                    : 'Offline — open Orca to reconnect'}
             </div>
           </div>
         </div>
 
         <div className="flex items-center gap-1 shrink-0">
-          <IconButton
-            label="High-five pet (+5 XP)"
-            size="xs"
-            onClick={onPetCompanion}
-          >
+          {nativeBridge.isNativeMac && (
+            <IconButton
+              label="Open main Orca window"
+              size="xs"
+              onClick={() => handlers.onOpenMainWindow()}
+            >
+              <AppWindow className="w-3.5 h-3.5" />
+            </IconButton>
+          )}
+          <IconButton label="High-five pet (+5 XP)" size="xs" onClick={handlers.onPetCompanion}>
             <Heart className="w-3.5 h-3.5 text-rose-400" />
           </IconButton>
           <IconButton
             label="Minimize pet to corner pill"
             size="xs"
             onClick={() => {
-              updatePetSettings({ peekMinimized: true });
+              handlers.onUpdatePetSettings({ peekMinimized: true });
               onClose();
             }}
           >
@@ -172,19 +249,35 @@ export function PetCommandHub({
         </div>
       </div>
 
-      {/* Tab Bar */}
-      <div className="px-3 py-2 border-b border-border/70 bg-card/60">
-        <SegmentedControl
+      {/* 5-Tab Bar */}
+      <div className="px-2.5 py-2 border-b border-border/70 bg-card/70 shrink-0">
+        <SegmentedControl<PetHubTabId>
           size="sm"
           value={tab}
-          onChange={setTab}
+          onChange={(next) => {
+            setTab(next);
+            if (next === 'inbox' && unreadNotifCount > 0) {
+              handlers.onMarkNotificationsRead();
+            }
+            if (next === 'actions') {
+              handlers.onRefreshVitals();
+            }
+          }}
           options={[
             {
+              value: 'chat',
+              label: chat.streaming ? 'Chat •' : 'Chat',
+              icon: <MessageSquare className="w-3 h-3" />,
+            },
+            {
               value: 'inbox',
-              label: waitingCount > 0 ? `Inbox (${waitingCount})` : 'Inbox',
+              label:
+                waitingCount + unreadNotifCount > 0
+                  ? `Inbox (${waitingCount + unreadNotifCount})`
+                  : 'Inbox',
               icon: <Inbox className="w-3 h-3" />,
             },
-            { value: 'launch', label: 'Launch', icon: <Play className="w-3 h-3" /> },
+            { value: 'actions', label: 'Run', icon: <Zap className="w-3 h-3" /> },
             { value: 'refine', label: 'Refine', icon: <Wand2 className="w-3 h-3" /> },
             { value: 'companion', label: 'Pet', icon: <Sparkles className="w-3 h-3" /> },
           ]}
@@ -192,157 +285,738 @@ export function PetCommandHub({
       </div>
 
       {/* Body */}
-      <div className="max-h-[400px] overflow-y-auto orca-scroll p-3">
-        {tab === 'inbox' && (
-          <div className="space-y-2">
-            {attentionItems.length === 0 ? (
-              <div className="py-7 text-center space-y-2">
-                <CheckCircle2 className="w-6 h-6 text-success mx-auto opacity-85" />
-                <div className="text-xs font-medium text-foreground">All agents caught up</div>
-                <p className="text-[11px] text-muted-foreground">
-                  Waiting approvals, running agents, and finished runs appear here live.
-                </p>
-                <div className="pt-1 flex items-center justify-center gap-2">
-                  <Button size="xs" variant="primary" icon={<Bot className="w-3 h-3" />} onClick={launchAgentChat}>
-                    New Chat
-                  </Button>
-                  <Button size="xs" variant="secondary" icon={<Terminal className="w-3 h-3" />} onClick={launchTerminal}>
-                    Terminal
-                  </Button>
-                </div>
+      <div className="flex-1 min-h-0 flex flex-col overflow-hidden">
+        {/* ==================== TAB 1: LIVE PET CHAT ==================== */}
+        {tab === 'chat' && (
+          <div className="flex-1 min-h-0 flex flex-col">
+            {/* Compact Context Strip */}
+            <div className="flex items-center justify-between gap-1.5 px-3 py-2 border-b border-border/60 bg-surface/40 shrink-0">
+              <div className="flex items-center gap-1.5 min-w-0 flex-1">
+                <select
+                  aria-label="Chat worktree"
+                  value={chat.worktreeId ?? ''}
+                  onChange={(e) =>
+                    handlers.onSelectChatContext(e.target.value || null, chat.agentId)
+                  }
+                  className="h-6 px-1.5 rounded-[6px] bg-card border border-border text-[10.5px] font-mono text-foreground max-w-[165px] truncate"
+                >
+                  {worktrees.length === 0 && <option value="">No worktree</option>}
+                  {worktrees.map((w) => (
+                    <option key={w.id} value={w.id}>
+                      {w.repoName ? `${w.repoName} / ${w.label}` : w.label}
+                    </option>
+                  ))}
+                </select>
+                <select
+                  aria-label="Chat agent"
+                  value={chat.agentId}
+                  onChange={(e) => handlers.onSelectChatContext(chat.worktreeId, e.target.value)}
+                  className="h-6 px-1.5 rounded-[6px] bg-card border border-border text-[10.5px] font-mono text-foreground"
+                >
+                  <option value="claude">Claude</option>
+                  <option value="codex">Codex</option>
+                  <option value="antigravity">AGY</option>
+                  <option value="gemini">Gemini</option>
+                </select>
               </div>
-            ) : (
-              attentionItems.map((item) => (
-                <button
-                  key={item.id}
-                  type="button"
+              <div className="flex items-center gap-1 shrink-0">
+                <IconButton
+                  label="New chat thread"
+                  size="xs"
+                  onClick={() => handlers.onResetChat(chat.worktreeId, chat.agentId)}
+                >
+                  <Plus className="w-3 h-3" />
+                </IconButton>
+                <IconButton
+                  label="Open this chat in main Orca window"
+                  size="xs"
                   onClick={() => {
-                    onJumpToItem(item);
+                    handlers.onPopOutChatToMain();
                     onClose();
                   }}
-                  className="w-full text-left p-2.5 rounded-[11px] border border-border bg-surface/60 hover:bg-surface transition-colors cursor-pointer flex items-center justify-between gap-2.5"
                 >
-                  <div className="flex items-center gap-2.5 min-w-0">
-                    <StatusDot
-                      kind={
-                        item.kind === 'waiting'
-                          ? 'question'
-                          : item.kind === 'working'
-                            ? 'working'
-                            : 'connected'
-                      }
-                      pulse={item.kind !== 'done'}
-                      size="sm"
+                  <ExternalLink className="w-3 h-3" />
+                </IconButton>
+              </div>
+            </div>
+
+            {/* Messages */}
+            <div
+              ref={chatScrollRef}
+              className="flex-1 min-h-0 overflow-y-auto orca-scroll p-3 space-y-2.5 max-h-[260px]"
+            >
+              {chat.messages.length === 0 ? (
+                <div className="py-6 text-center space-y-2">
+                  <Bot className="w-6 h-6 text-ai-action mx-auto opacity-85" />
+                  <div className="text-xs font-medium text-foreground">
+                    Chat directly from your Desktop Pet
+                  </div>
+                  <p className="text-[11px] text-muted-foreground leading-relaxed px-4">
+                    Ask {chat.agentId} anything about your remote workspace without opening the main Orca app.
+                  </p>
+                </div>
+              ) : (
+                chat.messages.map((m) =>
+                  m.role === 'status' ? (
+                    <div
+                      key={m.id}
+                      className="flex items-center gap-1.5 text-[10.5px] font-mono text-muted-foreground px-2 py-1 rounded-md bg-surface/50 border border-border/50"
+                    >
+                      <Terminal className="w-3 h-3 shrink-0 opacity-75" />
+                      <span className="truncate">{m.text}</span>
+                    </div>
+                  ) : (
+                    <div
+                      key={m.id}
+                      className={cn(
+                        'rounded-[11px] px-3 py-2 text-xs leading-relaxed whitespace-pre-wrap break-words select-text',
+                        m.role === 'user'
+                          ? 'bg-primary text-primary-foreground ml-8'
+                          : 'bg-surface border border-border/80 text-foreground mr-4'
+                      )}
+                    >
+                      {m.text}
+                    </div>
+                  )
+                )
+              )}
+
+              {/* Inline Approval Card */}
+              {chat.pendingApproval && (
+                <div className="rounded-[12px] border border-warning/40 bg-warning/10 p-2.5 space-y-2">
+                  <div className="text-[11px] font-semibold text-warning">
+                    Approval Needed · {chat.pendingApproval.title}
+                  </div>
+                  <div className="text-[11px] font-mono text-foreground/90 whitespace-pre-wrap break-all">
+                    {chat.pendingApproval.summary}
+                  </div>
+                  <div className="flex items-center gap-1.5 flex-wrap">
+                    {chat.pendingApproval.options.map((opt) => (
+                      <Button
+                        key={opt.id}
+                        size="xs"
+                        variant={opt.intent === 'deny' ? 'danger' : 'primary'}
+                        onClick={() =>
+                          void handlers.onRespondApproval(
+                            chat.pendingApproval!.itemId,
+                            chat.pendingApproval!.revision,
+                            opt.id
+                          )
+                        }
+                      >
+                        {opt.label}
+                      </Button>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              {/* Inline Question Card */}
+              {chat.pendingQuestion && (
+                <div className="rounded-[12px] border border-ai-action/40 bg-ai-action/10 p-2.5 space-y-2">
+                  <div className="text-[11px] font-semibold text-ai-action">
+                    Agent Question
+                  </div>
+                  <div className="text-xs text-foreground">{chat.pendingQuestion.prompt}</div>
+                  {chat.pendingQuestion.options.length > 0 && (
+                    <div className="flex items-center gap-1.5 flex-wrap">
+                      {chat.pendingQuestion.options.map((opt) => (
+                        <Button
+                          key={opt.id}
+                          size="xs"
+                          variant="secondary"
+                          onClick={() =>
+                            void handlers.onRespondQuestion(
+                              chat.pendingQuestion!.itemId,
+                              chat.pendingQuestion!.revision,
+                              chat.pendingQuestion!.questionId,
+                              opt.label,
+                              opt.id
+                            )
+                          }
+                        >
+                          {opt.label}
+                        </Button>
+                      ))}
+                    </div>
+                  )}
+                  <div className="flex items-center gap-1.5">
+                    <input
+                      type="text"
+                      value={questionDraft}
+                      onChange={(e) => setQuestionDraft(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter' && questionDraft.trim()) {
+                          e.preventDefault();
+                          const ans = questionDraft.trim();
+                          setQuestionDraft('');
+                          void handlers.onRespondQuestion(
+                            chat.pendingQuestion!.itemId,
+                            chat.pendingQuestion!.revision,
+                            chat.pendingQuestion!.questionId,
+                            ans
+                          );
+                        }
+                      }}
+                      placeholder="Or type custom answer…"
+                      className="flex-1 h-7 px-2 rounded-[7px] bg-card border border-border text-[11px] text-foreground"
                     />
-                    <div className="min-w-0">
-                      <div className="text-xs font-medium text-foreground truncate">
-                        {item.title}
-                      </div>
-                      <div className="text-[10.5px] text-muted-foreground truncate">
-                        {item.subtitle}
+                    <Button
+                      size="xs"
+                      variant="primary"
+                      disabled={!questionDraft.trim()}
+                      onClick={() => {
+                        const ans = questionDraft.trim();
+                        if (!ans) return;
+                        setQuestionDraft('');
+                        void handlers.onRespondQuestion(
+                          chat.pendingQuestion!.itemId,
+                          chat.pendingQuestion!.revision,
+                          chat.pendingQuestion!.questionId,
+                          ans
+                        );
+                      }}
+                    >
+                      Reply
+                    </Button>
+                  </div>
+                </div>
+              )}
+
+              {chat.streaming && (
+                <div className="flex items-center gap-2 text-[11px] text-muted-foreground px-1">
+                  <StatusDot kind="working" pulse size="xs" />
+                  <span>{chat.agentId} is thinking…</span>
+                </div>
+              )}
+
+              {chat.error && (
+                <div className="rounded-[9px] border border-destructive/35 bg-destructive/10 px-2.5 py-1.5 text-[11px] text-destructive">
+                  {chat.error}
+                </div>
+              )}
+            </div>
+
+            {/* Pet Chat Composer */}
+            <div className="p-2.5 border-t border-border bg-sidebar/60 shrink-0">
+              <div className="rounded-[11px] border border-border bg-card flex flex-col focus-within:ring-2 focus-within:ring-ring/35">
+                <textarea
+                  ref={chatInputRef}
+                  rows={2}
+                  value={chatDraft}
+                  onChange={(e) => setChatDraft(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
+                      e.preventDefault();
+                      handleSend();
+                    }
+                  }}
+                  placeholder={`Message ${chat.agentId}… (⏎ to send)`}
+                  className="w-full bg-transparent px-2.5 pt-2 pb-1 text-xs text-foreground placeholder:text-muted-foreground focus:outline-none resize-none max-h-24 orca-scroll"
+                />
+                <div className="flex items-center justify-between gap-1.5 px-2 pb-1.5">
+                  <IconButton
+                    label="Refine prompt & copy to clipboard"
+                    size="xs"
+                    onClick={() => void handleRefineDraftInline()}
+                  >
+                    <Wand2 className="w-3.5 h-3.5 text-ai-action" />
+                  </IconButton>
+                  <div className="flex items-center gap-1.5">
+                    {chat.streaming && (
+                      <Button
+                        size="xs"
+                        variant="danger"
+                        icon={<Square className="w-3 h-3" />}
+                        onClick={() => void handlers.onCancelChat()}
+                      >
+                        Stop
+                      </Button>
+                    )}
+                    <Button
+                      size="xs"
+                      variant="primary"
+                      disabled={!chatDraft.trim()}
+                      icon={<Send className="w-3 h-3" />}
+                      onClick={handleSend}
+                    >
+                      Send
+                    </Button>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* ==================== TAB 2: INBOX & NOTIFICATIONS ==================== */}
+        {tab === 'inbox' && (
+          <div className="flex-1 min-h-0 overflow-y-auto orca-scroll p-3 space-y-3.5 max-h-[380px]">
+            {/* Live Agents */}
+            <div className="space-y-1.5">
+              <div className="flex items-center justify-between text-[10.5px] font-semibold uppercase tracking-wider text-muted-foreground px-0.5">
+                <span>Live Agents ({attentionItems.length})</span>
+                <Button
+                  size="xs"
+                  variant="ghost"
+                  icon={<Bell className="w-3 h-3" />}
+                  onClick={() => {
+                    void Promise.resolve(handlers.onSendTestNotification()).then((ok) => {
+                      setTestNotifStatus(
+                        ok === false
+                          ? 'Enable Orca notifications in macOS System Settings'
+                          : 'OS notification sent!'
+                      );
+                      window.setTimeout(() => setTestNotifStatus(null), 3000);
+                    });
+                  }}
+                >
+                  Test Alert
+                </Button>
+              </div>
+              {testNotifStatus && (
+                <div className="px-2.5 py-1.5 rounded-[8px] bg-ai-action/10 border border-ai-action/30 text-[11px] text-ai-action">
+                  {testNotifStatus}
+                </div>
+              )}
+
+              {attentionItems.length === 0 ? (
+                <div className="py-5 text-center space-y-1.5 rounded-[11px] border border-border/70 bg-surface/40">
+                  <CheckCircle2 className="w-5 h-5 text-success mx-auto opacity-85" />
+                  <div className="text-xs font-medium text-foreground">All agents caught up</div>
+                  <p className="text-[10.5px] text-muted-foreground">
+                    Waiting approvals & finished runs pop up here and via native OS banners.
+                  </p>
+                </div>
+              ) : (
+                attentionItems.map((item) => (
+                  <button
+                    key={item.id}
+                    type="button"
+                    onClick={() => {
+                      handlers.onJumpToItem(item);
+                      onClose();
+                    }}
+                    className="w-full text-left p-2.5 rounded-[11px] border border-border bg-surface/60 hover:bg-surface transition-colors cursor-pointer flex items-center justify-between gap-2.5"
+                  >
+                    <div className="flex items-center gap-2.5 min-w-0">
+                      <StatusDot
+                        kind={
+                          item.kind === 'waiting'
+                            ? 'question'
+                            : item.kind === 'working'
+                              ? 'working'
+                              : 'connected'
+                        }
+                        pulse={item.kind !== 'done'}
+                        size="sm"
+                      />
+                      <div className="min-w-0">
+                        <div className="text-xs font-medium text-foreground truncate">
+                          {item.title}
+                        </div>
+                        <div className="text-[10.5px] text-muted-foreground truncate">
+                          {item.subtitle}
+                        </div>
                       </div>
                     </div>
-                  </div>
-                  <Badge
-                    variant={
-                      item.kind === 'waiting'
-                        ? 'warning'
+                    <Badge
+                      variant={
+                        item.kind === 'waiting'
+                          ? 'warning'
+                          : item.kind === 'working'
+                            ? 'ai'
+                            : 'success'
+                      }
+                    >
+                      {item.kind === 'waiting'
+                        ? 'Needs You'
                         : item.kind === 'working'
-                          ? 'ai'
-                          : 'success'
+                          ? 'Running'
+                          : 'Done'}
+                    </Badge>
+                  </button>
+                ))
+              )}
+            </div>
+
+            {/* Notification History */}
+            <div className="space-y-1.5 pt-2 border-t border-border/70">
+              <div className="flex items-center justify-between px-0.5">
+                <span className="text-[10.5px] font-semibold uppercase tracking-wider text-muted-foreground">
+                  Recent Alerts ({notifications.length})
+                </span>
+                <label className="inline-flex items-center gap-1.5 text-[10.5px] text-muted-foreground cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={petSettings.nativeNotifications}
+                    onChange={(e) =>
+                      handlers.onUpdatePetSettings({ nativeNotifications: e.target.checked })
                     }
+                    className="accent-foreground"
+                  />
+                  <span>OS Banners</span>
+                </label>
+              </div>
+              {notifications.length === 0 ? (
+                <div className="text-[11px] text-muted-foreground px-1 py-2">
+                  No alerts yet this session.
+                </div>
+              ) : (
+                notifications.slice(0, 8).map((n) => (
+                  <div
+                    key={n.id}
+                    className="px-2.5 py-2 rounded-[9px] bg-surface/45 border border-border/60 text-xs space-y-0.5"
                   >
-                    {item.kind === 'waiting'
-                      ? 'Needs You'
-                      : item.kind === 'working'
-                        ? 'Running'
-                        : 'Done'}
-                  </Badge>
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-medium text-foreground truncate">{n.title}</span>
+                      <span className="text-[9.5px] font-mono text-muted-foreground shrink-0">
+                        {new Date(n.createdAt).toLocaleTimeString([], {
+                          hour: '2-digit',
+                          minute: '2-digit',
+                        })}
+                      </span>
+                    </div>
+                    <div className="text-[10.5px] text-muted-foreground truncate">{n.body}</div>
+                  </div>
+                ))
+              )}
+            </div>
+          </div>
+        )}
+
+        {/* ==================== TAB 3: ACTIONS & HOST VITALS ==================== */}
+        {tab === 'actions' && (
+          <div className="flex-1 min-h-0 overflow-y-auto orca-scroll p-3 space-y-3 max-h-[380px]">
+            {/* Remote Host Vitals Strip */}
+            <div className="p-2.5 rounded-[11px] bg-surface/60 border border-border flex items-center justify-between gap-2">
+              <div className="min-w-0">
+                <div className="flex items-center gap-1.5 text-xs font-semibold text-foreground">
+                  <StatusDot kind={vitals.connected ? 'connected' : 'error'} size="xs" />
+                  <span className="truncate">{vitals.hostLabel}</span>
+                </div>
+                <div className="text-[10.5px] text-muted-foreground font-mono mt-0.5">
+                  {vitals.ramUsedLabel ? `RAM ${vitals.ramUsedLabel}` : 'Remote Host'}
+                  {typeof vitals.activeTerminals === 'number'
+                    ? ` · ${vitals.activeTerminals} PTYs`
+                    : ''}
+                </div>
+              </div>
+              <IconButton label="Refresh host vitals" size="xs" onClick={handlers.onRefreshVitals}>
+                <RefreshCw className="w-3.5 h-3.5" />
+              </IconButton>
+            </div>
+
+            {/* Quick Launch Grid */}
+            <div className="grid grid-cols-2 gap-1.5">
+              {[
+                {
+                  label: 'New Terminal',
+                  desc: 'Remote PTY',
+                  icon: <Terminal className="w-3.5 h-3.5 text-foreground" />,
+                  action: () => {
+                    handlers.onLaunchNewTerminal();
+                    onClose();
+                  },
+                },
+                {
+                  label: 'Full Agent Chat',
+                  desc: 'Open in Orca',
+                  icon: <Bot className="w-3.5 h-3.5 text-ai-action" />,
+                  action: () => {
+                    handlers.onLaunchNewMainChat();
+                    onClose();
+                  },
+                },
+                {
+                  label: 'Plans Board',
+                  desc: 'Work items & runs',
+                  icon: <ListChecks className="w-3.5 h-3.5 text-emerald-400" />,
+                  action: () => {
+                    handlers.onLaunchView('fork:plans');
+                    onClose();
+                  },
+                },
+                {
+                  label: 'Orchestra',
+                  desc: 'Multi-agent runs',
+                  icon: <Workflow className="w-3.5 h-3.5 text-sky-400" />,
+                  action: () => {
+                    handlers.onLaunchView('fork:orchestra');
+                    onClose();
+                  },
+                },
+                {
+                  label: 'Activity Monitor',
+                  desc: 'CPU, RAM & ports',
+                  icon: <Activity className="w-3.5 h-3.5 text-amber-400" />,
+                  action: () => {
+                    handlers.onLaunchView('monitor');
+                    onClose();
+                  },
+                },
+                {
+                  label: 'AI Usage',
+                  desc: 'Quotas & accounts',
+                  icon: <Cpu className="w-3.5 h-3.5 text-rose-400" />,
+                  action: () => {
+                    handlers.onLaunchView('fork:usage');
+                    onClose();
+                  },
+                },
+              ].map((item) => (
+                <button
+                  key={item.label}
+                  type="button"
+                  onClick={item.action}
+                  className="p-2.5 rounded-[11px] border border-border bg-surface/50 hover:bg-surface text-left transition-colors cursor-pointer flex items-start gap-2"
+                >
+                  <div className="mt-0.5 shrink-0">{item.icon}</div>
+                  <div className="min-w-0">
+                    <div className="text-[11.5px] font-semibold text-foreground truncate">
+                      {item.label}
+                    </div>
+                    <div className="text-[10px] text-muted-foreground truncate">{item.desc}</div>
+                  </div>
                 </button>
-              ))
+              ))}
+            </div>
+
+            {/* Host Quick Commands */}
+            {vitals.quickCommands.length > 0 && (
+              <div className="space-y-1.5 pt-1 border-t border-border/70">
+                <div className="text-[10.5px] font-semibold uppercase tracking-wider text-muted-foreground px-0.5">
+                  Host Quick Commands
+                </div>
+                <div className="space-y-1">
+                  {vitals.quickCommands.map((cmd) => (
+                    <button
+                      key={cmd.id}
+                      type="button"
+                      onClick={() => {
+                        handlers.onLaunchNewTerminal(cmd.command);
+                        onClose();
+                      }}
+                      className="w-full text-left px-2.5 py-1.5 rounded-[9px] border border-border/80 bg-surface/40 hover:bg-surface flex items-center justify-between gap-2 cursor-pointer"
+                    >
+                      <span className="text-xs font-medium text-foreground truncate">
+                        {cmd.title}
+                      </span>
+                      <span className="text-[10px] font-mono text-muted-foreground truncate max-w-[140px]">
+                        {cmd.command}
+                      </span>
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            {/* macOS Window Mode Controls */}
+            {nativeBridge.isNativeMac && (
+              <div className="flex items-center gap-2 pt-2 border-t border-border/70">
+                <Button
+                  size="xs"
+                  variant="secondary"
+                  className="flex-1"
+                  icon={<AppWindow className="w-3 h-3" />}
+                  onClick={() => handlers.onOpenMainWindow()}
+                >
+                  Show Orca App
+                </Button>
+                <Button
+                  size="xs"
+                  variant="ghost"
+                  className="flex-1"
+                  icon={<EyeOff className="w-3 h-3" />}
+                  onClick={() => handlers.onHideMainWindow()}
+                >
+                  Hide Main App
+                </Button>
+              </div>
             )}
           </div>
         )}
 
-        {tab === 'launch' && (
-          <div className="grid grid-cols-2 gap-2">
-            {[
-              {
-                label: 'New Agent Chat',
-                desc: 'Structured remote session',
-                icon: <Bot className="w-4 h-4 text-ai-action" />,
-                action: launchAgentChat,
-              },
-              {
-                label: 'New Terminal',
-                desc: 'Interactive remote PTY',
-                icon: <Terminal className="w-4 h-4 text-foreground" />,
-                action: launchTerminal,
-              },
-              {
-                label: 'Plans Board',
-                desc: 'Work items & runs',
-                icon: <ListChecks className="w-4 h-4 text-emerald-400" />,
-                action: () => {
-                  setActiveView('fork:plans');
-                  onClose();
-                },
-              },
-              {
-                label: 'Orchestra',
-                desc: 'Multi-agent workflows',
-                icon: <Workflow className="w-4 h-4 text-sky-400" />,
-                action: () => {
-                  setActiveView('fork:orchestra');
-                  onClose();
-                },
-              },
-              {
-                label: 'Activity Monitor',
-                desc: 'Host CPU, RAM & ports',
-                icon: <Activity className="w-4 h-4 text-amber-400" />,
-                action: () => {
-                  setActiveView('monitor');
-                  onClose();
-                },
-              },
-              {
-                label: 'AI Usage',
-                desc: 'Provider quotas & accounts',
-                icon: <Cpu className="w-4 h-4 text-rose-400" />,
-                action: () => {
-                  setActiveView('fork:usage');
-                  onClose();
-                },
-              },
-            ].map((item) => (
-              <button
-                key={item.label}
-                type="button"
-                onClick={item.action}
-                className="p-3 rounded-[12px] border border-border bg-surface/55 hover:bg-surface text-left transition-colors cursor-pointer space-y-1.5"
+        {/* ==================== TAB 4: PROMPT REFINER ==================== */}
+        {tab === 'refine' && (
+          <div className="flex-1 min-h-0 overflow-y-auto orca-scroll p-3 space-y-2.5 max-h-[380px]">
+            <div className="flex items-center justify-between gap-2">
+              <div className="text-[11px] text-muted-foreground">
+                Refines against active repo & auto-copies to clipboard.
+              </div>
+              <select
+                aria-label="Target model"
+                value={refineModel}
+                onChange={(e) => setRefineModel(e.target.value)}
+                className="h-6 px-1.5 rounded-[6px] bg-surface border border-border text-[10.5px] font-mono text-foreground"
               >
-                <div>{item.icon}</div>
-                <div className="text-xs font-semibold text-foreground">{item.label}</div>
-                <div className="text-[10.5px] text-muted-foreground">{item.desc}</div>
-              </button>
-            ))}
+                <option value="claude-sonnet-5-5">Claude</option>
+                <option value="gpt-5.4">Codex</option>
+                <option value="gemini-2.5-pro">AGY</option>
+              </select>
+            </div>
+
+            <textarea
+              rows={3}
+              value={refineRough}
+              onChange={(e) => setRefineRough(e.target.value)}
+              onKeyDown={(e) => {
+                if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
+                  e.preventDefault();
+                  void handleRunRefine();
+                }
+              }}
+              placeholder="Type your rough prompt… (⌘⏎ to refine & copy)"
+              className="w-full rounded-[10px] bg-surface border border-border px-2.5 py-2 text-xs text-foreground placeholder:text-muted-foreground focus:outline-none focus:ring-2 focus:ring-ring/35 resize-none"
+            />
+
+            <div className="flex items-center justify-end">
+              <Button
+                size="xs"
+                variant="primary"
+                disabled={refining || !refineRough.trim()}
+                icon={
+                  refining ? (
+                    <Loader2 className="w-3 h-3 animate-spin" />
+                  ) : (
+                    <Sparkles className="w-3 h-3" />
+                  )
+                }
+                onClick={() => void handleRunRefine()}
+              >
+                {refining ? 'Refining…' : 'Refine & Copy'}
+              </Button>
+            </div>
+
+            {refineErr && (
+              <div className="rounded-[9px] border border-destructive/35 bg-destructive/10 px-2.5 py-1.5 text-[11px] text-destructive">
+                {refineErr}
+              </div>
+            )}
+
+            {refineOut && (
+              <div className="space-y-2 pt-2 border-t border-border/70">
+                {refineCopied && (
+                  <div className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-[8px] bg-success/12 border border-success/30 text-[11px] text-success font-medium">
+                    <ClipboardCheck className="w-3.5 h-3.5 shrink-0" />
+                    <span>Copied to clipboard (⌘V)</span>
+                  </div>
+                )}
+                <div className="max-h-36 overflow-y-auto orca-scroll rounded-[10px] bg-surface border border-border p-2.5 text-[11.5px] leading-relaxed text-foreground whitespace-pre-wrap select-text">
+                  {refineOut}
+                </div>
+                {refineAssumptions.length > 0 && (
+                  <div className="text-[10px] text-muted-foreground">
+                    Assumptions: {refineAssumptions.join(' · ')}
+                  </div>
+                )}
+                <div className="flex items-center gap-1.5 flex-wrap">
+                  <Button
+                    size="xs"
+                    variant="secondary"
+                    icon={
+                      refineCopied ? (
+                        <Check className="w-3 h-3 text-success" />
+                      ) : (
+                        <Copy className="w-3 h-3" />
+                      )
+                    }
+                    onClick={() => {
+                      void nativeBridge.copyText(refineOut);
+                      setRefineCopied(true);
+                    }}
+                  >
+                    Copy
+                  </Button>
+                  <Button
+                    size="xs"
+                    variant="primary"
+                    icon={<Send className="w-3 h-3" />}
+                    onClick={() => {
+                      setChatDraft(refineOut);
+                      setTab('chat');
+                    }}
+                  >
+                    Use in Pet Chat
+                  </Button>
+                </div>
+                <div className="flex items-center gap-1.5">
+                  <input
+                    type="text"
+                    value={refineTweak}
+                    onChange={(e) => setRefineTweak(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' && refineTweak.trim()) {
+                        e.preventDefault();
+                        void handleRunRefine(refineTweak);
+                      }
+                    }}
+                    placeholder="Quick tweak…"
+                    className="flex-1 h-7 px-2 rounded-[7px] bg-surface border border-border text-[11px] text-foreground"
+                  />
+                  <Button
+                    size="xs"
+                    variant="ghost"
+                    disabled={refining || !refineTweak.trim()}
+                    onClick={() => void handleRunRefine(refineTweak)}
+                  >
+                    Apply
+                  </Button>
+                </div>
+              </div>
+            )}
           </div>
         )}
 
-        {tab === 'refine' && (
-          <PromptRefinerPopover
-            open
-            placement="inline"
-            onClose={onClose}
-            defaultTargetAgent={defaultAgent}
-          />
-        )}
-
+        {/* ==================== TAB 5: COMPANION & FOCUS TIMER ==================== */}
         {tab === 'companion' && (
-          <div className="space-y-3.5">
+          <div className="flex-1 min-h-0 overflow-y-auto orca-scroll p-3 space-y-3 max-h-[380px]">
+            {/* Focus / Pomodoro Timer */}
+            <div className="p-3 rounded-[12px] bg-surface/65 border border-border space-y-2">
+              <div className="flex items-center justify-between">
+                <div className="flex items-center gap-1.5 text-xs font-semibold text-foreground">
+                  <Timer className="w-3.5 h-3.5 text-ai-action" />
+                  <span>{timer.mode === 'focus' ? 'Focus Timer' : 'Break Timer'}</span>
+                </div>
+                <span className="font-mono text-sm font-bold text-foreground orca-tabular">
+                  {formatTimer(timer.remainingSec)}
+                </span>
+              </div>
+              <div className="flex items-center gap-1.5 flex-wrap">
+                <Button
+                  size="xs"
+                  variant={timer.running ? 'secondary' : 'primary'}
+                  icon={timer.running ? <Pause className="w-3 h-3" /> : <Play className="w-3 h-3" />}
+                  onClick={() => handlers.onTimerAction('toggle')}
+                >
+                  {timer.running ? 'Pause' : 'Start'}
+                </Button>
+                <Button
+                  size="xs"
+                  variant="ghost"
+                  onClick={() => handlers.onTimerAction('start-focus', 25)}
+                >
+                  25m Focus
+                </Button>
+                <Button
+                  size="xs"
+                  variant="ghost"
+                  onClick={() => handlers.onTimerAction('start-break', 5)}
+                >
+                  5m Break
+                </Button>
+                <IconButton
+                  label="Reset timer"
+                  size="xs"
+                  onClick={() => handlers.onTimerAction('reset')}
+                >
+                  <RotateCcw className="w-3 h-3" />
+                </IconButton>
+              </div>
+            </div>
+
             {/* XP Bar */}
-            <div className="p-3 rounded-[12px] bg-surface/65 border border-border space-y-1.5">
+            <div className="p-3 rounded-[12px] bg-surface/55 border border-border space-y-1.5">
               <div className="flex items-center justify-between text-xs">
                 <span className="font-semibold text-foreground">
                   Level {level} · {petSettings.xp} XP
@@ -357,44 +1031,56 @@ export function PetCommandHub({
                   style={{ width: `${xpInLevel}%` }}
                 />
               </div>
-              <div className="text-[10px] text-muted-foreground">
-                Earn +15 XP when remote agents finish & +5 XP per high-five.
-              </div>
             </div>
 
             {/* Character Picker */}
-            <div className="space-y-1.5">
-              <div className="text-[11px] font-semibold text-muted-foreground">Character</div>
-              <div className="grid grid-cols-4 gap-1.5">
-                {CHARACTER_LIST.map((ch) => {
-                  const active = petSettings.character === ch.id;
-                  return (
-                    <button
-                      key={ch.id}
-                      type="button"
-                      onClick={() => {
-                        nativeBridge.haptic('light');
-                        updatePetSettings({ character: ch.id });
-                      }}
-                      className={cn(
-                        'p-2 rounded-[10px] border flex flex-col items-center gap-1 cursor-pointer transition-colors',
-                        active
-                          ? 'bg-card border-foreground/45 shadow-xs'
-                          : 'bg-surface/40 border-border hover:bg-surface'
-                      )}
-                    >
-                      <PetAvatar character={ch.id} state="idle" size={34} />
-                      <span className="text-[10px] font-medium text-foreground truncate w-full text-center">
-                        {ch.label}
-                      </span>
-                    </button>
-                  );
-                })}
-              </div>
+            <div className="grid grid-cols-4 gap-1.5">
+              {CHARACTER_LIST.map((ch) => {
+                const active = petSettings.character === ch.id;
+                return (
+                  <button
+                    key={ch.id}
+                    type="button"
+                    onClick={() => {
+                      nativeBridge.haptic('light');
+                      handlers.onUpdatePetSettings({ character: ch.id });
+                    }}
+                    className={cn(
+                      'p-2 rounded-[10px] border flex flex-col items-center gap-1 cursor-pointer transition-colors',
+                      active
+                        ? 'bg-card border-foreground/45 shadow-xs'
+                        : 'bg-surface/40 border-border hover:bg-surface'
+                    )}
+                  >
+                    <PetAvatar character={ch.id} state="idle" size={32} />
+                    <span className="text-[10px] font-medium text-foreground truncate w-full text-center">
+                      {ch.label}
+                    </span>
+                  </button>
+                );
+              })}
             </div>
 
-            {/* Quick Toggles */}
-            <div className="flex items-center justify-between gap-2 text-xs">
+            {/* macOS Floating Desktop Toggle */}
+            {nativeBridge.isNativeMac && (
+              <div className="flex items-center justify-between gap-2 text-xs px-0.5">
+                <div className="flex items-center gap-1.5 text-foreground">
+                  <Monitor className="w-3.5 h-3.5 text-ai-action" />
+                  <span>Float Across macOS Desktop</span>
+                </div>
+                <input
+                  type="checkbox"
+                  checked={petSettings.floatingDesktop}
+                  onChange={(e) =>
+                    handlers.onUpdatePetSettings({ floatingDesktop: e.target.checked })
+                  }
+                  className="accent-foreground cursor-pointer"
+                />
+              </div>
+            )}
+
+            {/* Size & Toggles */}
+            <div className="flex items-center justify-between gap-2 text-xs px-0.5">
               <span className="text-muted-foreground">Pet Size</span>
               <div className="flex items-center gap-2">
                 <input
@@ -403,7 +1089,9 @@ export function PetCommandHub({
                   max={148}
                   step={4}
                   value={petSettings.size}
-                  onChange={(e) => updatePetSettings({ size: Number(e.target.value) })}
+                  onChange={(e) =>
+                    handlers.onUpdatePetSettings({ size: Number(e.target.value) })
+                  }
                   className="w-24 accent-foreground"
                 />
                 <span className="font-mono text-[11px] w-9 text-right">{petSettings.size}px</span>
@@ -415,7 +1103,7 @@ export function PetCommandHub({
                 size="xs"
                 variant="secondary"
                 icon={<Heart className="w-3 h-3 text-rose-400" />}
-                onClick={onPetCompanion}
+                onClick={handlers.onPetCompanion}
               >
                 High-Five
               </Button>
@@ -424,7 +1112,7 @@ export function PetCommandHub({
                 variant="ghost"
                 icon={<EyeOff className="w-3 h-3" />}
                 onClick={() => {
-                  updatePetSettings({ enabled: false });
+                  handlers.onUpdatePetSettings({ enabled: false });
                   onClose();
                 }}
               >
