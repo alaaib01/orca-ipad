@@ -302,7 +302,7 @@ export function PlansPage() {
         currentId && list.some((p) => p.id === currentId) ? currentId : (list[0]?.id ?? null);
       setSelectedId(nextId);
       if (nextId) {
-        void loadDetail(nextId);
+        await loadDetail(nextId);
       } else {
         setDetail(null);
         setSidecar(EMPTY_SIDECAR);
@@ -439,6 +439,9 @@ export function PlansPage() {
 
   const handleSavePlanModal = async (values: PlanFormSubmit): Promise<boolean> => {
     if (!effectiveCwd || isReadOnly) return false;
+    const title = values.title.trim();
+    const summary = values.summary.trim();
+    const keywords = values.keywords.trim();
     if (editingPlan) {
       const planId = editingPlan.id;
       const exec = async (expectVersion: number) =>
@@ -446,9 +449,9 @@ export function PlansPage() {
           cwd: effectiveCwd,
           planId,
           expectVersion,
-          title: values.title,
-          summary: values.summary,
-          keywords: values.keywords,
+          ...(title ? { title } : {}),
+          ...(summary ? { summary } : {}),
+          ...(keywords ? { keywords } : {}),
           description: values.description,
           status: values.status,
         });
@@ -458,7 +461,11 @@ export function PlansPage() {
           await runMutation(() => exec(fresh.version), { retryLabel: 'Save plan edits' });
         },
       });
-      return res !== null;
+      if (res !== null) {
+        flashNotice('Plan saved');
+        return true;
+      }
+      return false;
     }
     const createStatus: 'draft' | 'approved' =
       values.status === 'approved' ? 'approved' : 'draft';
@@ -466,9 +473,9 @@ export function PlansPage() {
       () =>
         forkApi.plans.create({
           cwd: effectiveCwd,
-          title: values.title,
-          summary: values.summary,
-          keywords: values.keywords,
+          title,
+          summary: summary || title,
+          keywords: keywords || title.toLowerCase(),
           ...(values.description ? { description: values.description } : {}),
           status: createStatus,
         }),
@@ -542,21 +549,26 @@ export function PlansPage() {
 
     if (editingTask) {
       const taskId = editingTask.id;
+      const cleanTitle = values.title.trim();
+      const cleanLabels = values.labels
+        .map((l) => l.trim().replace(/,/g, ''))
+        .filter((l) => l.length > 0 && l.length <= 40);
+      const cleanEvidence = values.evidence.map((e) => e.trim()).filter(Boolean);
       const exec = async (expectVersion: number) => {
         await forkApi.plans.updateTask({
           cwd: effectiveCwd,
           planId,
           taskId,
           expectVersion,
-          title: values.title,
+          ...(cleanTitle ? { title: cleanTitle } : {}),
           description: values.description,
           phase: values.phase,
           priority: values.priority,
-          labels: values.labels,
+          labels: cleanLabels,
           status: values.status,
           dependsOn: values.dependsOn,
           result: values.result,
-          evidence: values.evidence,
+          evidence: cleanEvidence,
         });
         await Promise.allSettled([
           forkApi.plans.taskRepoSet(planId, taskId, values.repoId),
@@ -573,7 +585,11 @@ export function PlansPage() {
           });
         },
       });
-      return res !== null;
+      if (res !== null) {
+        flashNotice('Task saved');
+        return true;
+      }
+      return false;
     }
 
     const res = await runMutation(
