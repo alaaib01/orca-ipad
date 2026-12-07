@@ -12,6 +12,7 @@ export type TopLevelViewId =
   | 'skills'
   | 'plugins'
   | 'space'
+  | 'monitor'
   | 'bots'
   | 'settings'
   | 'fork:git-control'

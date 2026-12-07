@@ -29,6 +29,7 @@ const ArtifactsPage = lazy(() => import('@/pages/core/ArtifactsPage').then((m) =
 const SkillsPage = lazy(() => import('@/pages/core/SkillsPage').then((m) => ({ default: m.SkillsPage })));
 const PluginsPage = lazy(() => import('@/pages/core/PluginsPage').then((m) => ({ default: m.PluginsPage })));
 const SpacePage = lazy(() => import('@/pages/core/SpacePage').then((m) => ({ default: m.SpacePage })));
+const MonitorPage = lazy(() => import('@/pages/core/MonitorPage').then((m) => ({ default: m.MonitorPage })));
 const BotsPage = lazy(() => import('@/pages/core/BotsPage').then((m) => ({ default: m.BotsPage })));
 const SettingsPage = lazy(() => import('@/pages/core/SettingsPage').then((m) => ({ default: m.SettingsPage })));
 
@@ -67,6 +68,8 @@ function ActivePageRouter({ viewId }: { viewId: Exclude<TopLevelViewId, 'workben
       return <PluginsPage />;
     case 'space':
       return <SpacePage />;
+    case 'monitor':
+      return <MonitorPage />;
     case 'bots':
       return <BotsPage />;
     case 'settings':

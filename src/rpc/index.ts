@@ -2359,6 +2359,77 @@ function unwrapSettingsPayload(raw: unknown): Record<string, unknown> {
   return {}
 }
 
+export interface UsageMetricValues {
+  cpu: number
+  memory: number
+  privateMemory?: number
+}
+
+export interface HostSessionMemory extends UsageMetricValues {
+  sessionId: string
+  paneKey: string | null
+  pid: number
+  label?: string
+}
+
+export interface HostChatAgentMemory {
+  cpu: number
+  memory: number
+  agentSessionId: string
+  agent: string
+  name: string | null
+}
+
+export interface HostWorktreeMemory extends UsageMetricValues {
+  worktreeId: string
+  worktreeName: string
+  repoId: string
+  repoName: string
+  sessions: HostSessionMemory[]
+  chats?: HostChatAgentMemory[]
+  history: number[]
+}
+
+export interface HostMemorySnapshot {
+  app: UsageMetricValues & {
+    main: UsageMetricValues
+    renderer: UsageMetricValues
+    other: UsageMetricValues
+    history: number[]
+  }
+  worktrees: HostWorktreeMemory[]
+  unattributedTerminalCount?: number
+  agentProcesses?: UsageMetricValues
+  browserProcesses?: UsageMetricValues
+  host: {
+    totalMemory: number
+    freeMemory: number
+    availableMemory: number
+    availableMemorySource?: string
+    usedMemory: number
+    memoryUsagePercent: number
+    cpuCoreCount: number
+    loadAverage1m: number
+  }
+  processMemoryMetric?: string
+  totalCpu: number
+  totalMemory: number
+  totalPrivateMemory?: number
+  collectedAt: number
+}
+
+export interface HostStatsSummary {
+  totalAgentsSpawned?: number
+  totalPRsCreated?: number
+  totalAgentTimeMs?: number
+  firstEventAt?: number | null
+}
+
+export const monitorApi = {
+  getMemorySnapshot: () => orcaRpc.call<HostMemorySnapshot>('diagnostics.memory', undefined),
+  getStatsSummary: () => orcaRpc.call<HostStatsSummary>('stats.summary', undefined)
+}
+
 export const settingsApi = {
   get: async (): Promise<Record<string, unknown>> =>
     unwrapSettingsPayload(await orcaRpc.call<unknown>('settings.get', undefined)),

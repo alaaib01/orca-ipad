@@ -86,6 +86,7 @@ Complete inventory of features discovered in `/Volumes/dev/orca-new` (upstream c
 - [x] **Skills** (discover & managed skills catalog with Markdown reader)
 - [x] **Plugins** (plugin list, enable/disable, restart, log viewer)
 - [x] **Space** (workspace disk usage analyzer, per-item breakdown bars, cleanup actions)
+- [x] **Activity Monitor** (`diagnostics.memory` + `stats.summary` + `workspacePorts.scanHost`): live host CPU/load & RAM charts, health pressure badge, configurable 2s/5s/10s live polling, Orca subsystem breakdown (Main/Renderer/Terminals/Agents/Browser), expandable per-worktree resource rows with mini sparklines, PID inspection & confirmed Kill PTY / Jump to Worktree, and Listening Ports viewer with confirmed Kill Process
 - [x] **Bots** (bot list, connector badges, bot rooms & message stream)
 - [x] **Settings — Remote Host & Device Hub** (instant settings search + clear `Remote Host` vs `This Device` scope badges + live `Saved to host` confirmation):
   - **General & Host**: machine name (`settings.update`), connection/E2EE v2/latency/Reconnect/Disconnect/Unpair, branch prefix (`git-username`/`custom`/`none`), nest workspaces, refresh base ref, PR auto-refresh, host notifications, bots service toggle, workspace deletion cleanup

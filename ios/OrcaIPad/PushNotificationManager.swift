@@ -38,9 +38,9 @@ final class PushNotificationManager: NSObject, UNUserNotificationCenterDelegate 
 
     private static func readProvisionedAPNsEnvironment() -> String? {
         #if os(iOS)
-        let profileURL = Bundle.main.url(forResource: "embedded", withExtension: "mobileprovision")
+        let profileURL: URL? = Bundle.main.url(forResource: "embedded", withExtension: "mobileprovision")
         #elseif os(macOS)
-        let profileURL = Bundle.main.bundleURL
+        let profileURL: URL? = Bundle.main.bundleURL
             .appendingPathComponent("Contents", isDirectory: true)
             .appendingPathComponent("embedded.provisionprofile")
         #else

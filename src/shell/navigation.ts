@@ -7,6 +7,7 @@ import {
   CheckSquare,
   FileText,
   FolderArchive,
+  Gauge,
   GitBranch,
   GraduationCap,
   HardDrive,
@@ -94,6 +95,13 @@ export const CORE_NAV_ITEMS: NavItemDef[] = [
     icon: HardDrive,
     group: 'core',
     description: 'Workspace & worktree disk usage',
+  },
+  {
+    id: 'monitor',
+    label: 'Activity Monitor',
+    icon: Gauge,
+    group: 'core',
+    description: 'Live host CPU, RAM, processes & ports',
   },
   {
     id: 'bots',
