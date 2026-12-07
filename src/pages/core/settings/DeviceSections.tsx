@@ -20,10 +20,11 @@ import {
   sendTestPushNotification,
   syncPushRegistrationWithHost,
   unregisterPushFromHost,
+  type ApnsEnvironmentPref,
   type PushNotificationPrefs,
   type PushSyncOutcome,
 } from '@/native/push';
-import { Badge, Button, ErrorBanner, cn } from '@/components/ui';
+import { Badge, Button, ErrorBanner, SegmentedControl, cn } from '@/components/ui';
 import {
   SectionHeader,
   SettingCard,
@@ -341,6 +342,24 @@ export function NotificationsSection() {
           }
         />
         <SettingRow
+          title="APNs Environment"
+          description="Use Sandbox for Xcode / local testing builds (auto-detected from your provisioning profile). Switch to Production only for App Store / TestFlight builds."
+          control={
+            <SegmentedControl<ApnsEnvironmentPref>
+              size="sm"
+              value={pushPrefs.apnsEnvironmentOverride ?? 'auto'}
+              onChange={(apnsEnvironmentOverride) =>
+                void applyPushPrefs({ ...pushPrefs, apnsEnvironmentOverride })
+              }
+              options={[
+                { value: 'auto', label: `Auto (${nativePushStatus?.apnsEnvironment ?? 'sandbox'})` },
+                { value: 'sandbox', label: 'Sandbox' },
+                { value: 'production', label: 'Production' },
+              ]}
+            />
+          }
+        />
+        <SettingRow
           title="Notification Sound"
           control={
             <ToggleSwitch
@@ -390,7 +409,14 @@ export function NotificationsSection() {
           </div>
         </div>
         {nativePushStatus?.lastError && (
-          <div className="px-4 py-2.5 text-[11px] text-warning">{nativePushStatus.lastError}</div>
+          <div className="px-4 py-2.5 text-[11px] text-warning space-y-1">
+            <div>{nativePushStatus.lastError}</div>
+            {nativePushStatus.lastError.toLowerCase().includes('not allowed') && (
+              <div className="text-muted-foreground">
+                Tip: Apple blocks APNs on unsigned builds (e.g. CLI <code className="font-mono">CODE_SIGNING_ALLOWED=NO</code>). Run the app signed from Xcode with Push Notifications capability enabled to receive native APNs tokens.
+              </div>
+            )}
+          </div>
         )}
       </SettingCard>
 

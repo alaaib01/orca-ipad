@@ -3,11 +3,14 @@ import { nativeBridge, type NativePushRegistration } from './bridge'
 
 const PUSH_PREFS_STORAGE_KEY = 'orca.ipad.pushPrefs.v1'
 
+export type ApnsEnvironmentPref = 'auto' | 'sandbox' | 'production'
+
 export interface PushNotificationPrefs {
   enabled: boolean
   onlyWhenDesktopAway: boolean
   onlyWhenAgentNeedsInput: boolean
   sound: boolean
+  apnsEnvironmentOverride?: ApnsEnvironmentPref
 }
 
 export interface PushSyncOutcome {
@@ -22,7 +25,8 @@ const DEFAULT_PUSH_PREFS: PushNotificationPrefs = {
   enabled: true,
   onlyWhenDesktopAway: false,
   onlyWhenAgentNeedsInput: false,
-  sound: true
+  sound: true,
+  apnsEnvironmentOverride: 'auto'
 }
 
 export function loadPushPrefs(): PushNotificationPrefs {
@@ -98,6 +102,16 @@ export async function syncPushRegistrationWithHost(
     }
   }
 
+  const effectiveApnsEnv: 'sandbox' | 'production' =
+    prefs.apnsEnvironmentOverride === 'sandbox' || prefs.apnsEnvironmentOverride === 'production'
+      ? prefs.apnsEnvironmentOverride
+      : reg.apnsEnvironment
+
+  const effectiveReg: NativePushRegistration = {
+    ...reg,
+    apnsEnvironment: effectiveApnsEnv
+  }
+
   const filter = {
     onlyWhenDesktopAway: prefs.onlyWhenDesktopAway,
     onlyWhenAgentNeedsInput: prefs.onlyWhenAgentNeedsInput,
@@ -107,23 +121,23 @@ export async function syncPushRegistrationWithHost(
   // Primary path: fork.ipad.push.register (for runtime-scoped iPad pairings)
   try {
     const res = await forkApi.ipadParity.registerPush({
-      token: reg.token,
-      apnsEnvironment: reg.apnsEnvironment,
+      token: effectiveReg.token,
+      apnsEnvironment: effectiveReg.apnsEnvironment,
       filter
     })
     if (res?.registered) {
       return {
         ok: true,
         channel: 'fork.ipad.push',
-        registration: reg,
-        message: `Registered with remote host (${reg.apnsEnvironment}).`
+        registration: effectiveReg,
+        message: `Registered with remote host (${effectiveReg.apnsEnvironment}).`
       }
     }
     if (res?.reason !== 'not_runtime_device') {
       return {
         ok: false,
         channel: 'fork.ipad.push',
-        registration: reg,
+        registration: effectiveReg,
         reason: res?.reason,
         message: describePushReason(res?.reason)
       }
@@ -134,7 +148,7 @@ export async function syncPushRegistrationWithHost(
     if (!msg.includes('method_not_found') && !msg.includes('forbidden') && !msg.includes('not_allowed')) {
       return {
         ok: false,
-        registration: reg,
+        registration: effectiveReg,
         reason: 'rpc_error',
         message: msg
       }
@@ -144,20 +158,20 @@ export async function syncPushRegistrationWithHost(
   // Fallback path: upstream notifications.registerPush (for mobile-scoped pairings)
   try {
     await forkApi.ipadParity.registerMobilePush({
-      token: reg.token,
-      apnsEnvironment: reg.apnsEnvironment,
+      token: effectiveReg.token,
+      apnsEnvironment: effectiveReg.apnsEnvironment,
       filter
     })
     return {
       ok: true,
       channel: 'notifications.registerPush',
-      registration: reg,
-      message: `Registered via mobile push channel (${reg.apnsEnvironment}).`
+      registration: effectiveReg,
+      message: `Registered via mobile push channel (${effectiveReg.apnsEnvironment}).`
     }
   } catch (err) {
     return {
       ok: false,
-      registration: reg,
+      registration: effectiveReg,
       reason: 'rpc_error',
       message: err instanceof Error ? err.message : 'Failed to register APNs token on host.'
     }

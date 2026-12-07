@@ -25,12 +25,53 @@ final class PushNotificationManager: NSObject, UNUserNotificationCenterDelegate 
     private(set) var cachedToken: String?
     private(set) var lastError: String?
 
+    /// Resolves the actual APNs environment from the signed provisioning profile's
+    /// `aps-environment` entitlement (`production` only when explicitly provisioned for
+    /// App Store / TestFlight distribution; defaults to `sandbox` for all Xcode/dev builds,
+    /// including Xcode Release launches).
     var apnsEnvironment: String {
-        #if DEBUG
+        if let provisioned = Self.readProvisionedAPNsEnvironment() {
+            return provisioned
+        }
         return "sandbox"
+    }
+
+    private static func readProvisionedAPNsEnvironment() -> String? {
+        #if os(iOS)
+        let profileURL = Bundle.main.url(forResource: "embedded", withExtension: "mobileprovision")
+        #elseif os(macOS)
+        let profileURL = Bundle.main.bundleURL
+            .appendingPathComponent("Contents", isDirectory: true)
+            .appendingPathComponent("embedded.provisionprofile")
         #else
-        return "production"
+        let profileURL: URL? = nil
         #endif
+
+        guard let url = profileURL,
+              let data = try? Data(contentsOf: url),
+              let text = String(data: data, encoding: .isoLatin1) else {
+            return nil
+        }
+
+        // Parse the plist XML embedded inside the CMS-signed provisioning profile.
+        guard let keyRange = text.range(of: "<key>aps-environment</key>") else {
+            return nil
+        }
+        let tail = text[keyRange.upperBound...]
+        guard let strStart = tail.range(of: "<string>"),
+              let strEnd = tail[strStart.upperBound...].range(of: "</string>") else {
+            return nil
+        }
+        let value = tail[strStart.upperBound..<strEnd.lowerBound]
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .lowercased()
+        if value == "production" {
+            return "production"
+        }
+        if value == "development" || value == "sandbox" {
+            return "sandbox"
+        }
+        return nil
     }
 
     var bundleId: String {
