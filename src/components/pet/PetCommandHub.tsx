@@ -38,7 +38,6 @@ import { nativeBridge } from '@/native/bridge';
 import { Badge, Button, IconButton, SegmentedControl, StatusDot, cn } from '@/components/ui';
 import { getEffortsForModel } from '@/state';
 import {
-  AiEffortSlider,
   AiModeDropdown,
   AiProviderModelPicker,
 } from '@/components/AiRunConfigPicker';
@@ -298,80 +297,55 @@ export function PetCommandHub({
         {/* ==================== TAB 1: LIVE PET CHAT ==================== */}
         {tab === 'chat' && (
           <div className="flex-1 min-h-0 flex flex-col">
-            {/* Compact Context Strip */}
-            <div className="px-3 py-2 border-b border-border/60 bg-surface/40 shrink-0 space-y-1.5">
-              <div className="flex items-center justify-between gap-1.5">
-                <div className="flex items-center gap-1.5 min-w-0 flex-1">
-                  <select
-                    aria-label="Chat worktree"
-                    value={chat.worktreeId ?? ''}
-                    onChange={(e) =>
-                      handlers.onSelectChatContext(e.target.value || null, chat.agentId)
-                    }
-                    className="h-6 px-1.5 rounded-[6px] bg-card border border-border text-[10.5px] font-mono text-foreground max-w-[130px] truncate"
-                  >
-                    {worktrees.length === 0 && <option value="">No worktree</option>}
-                    {worktrees.map((w) => (
-                      <option key={w.id} value={w.id}>
-                        {w.repoName ? `${w.repoName} / ${w.label}` : w.label}
-                      </option>
-                    ))}
-                  </select>
-                  <AiProviderModelPicker
-                    variant="compact"
-                    providerId={chat.agentId}
-                    providerLocked={Boolean(chat.sessionId)}
-                    onProviderChange={(nextAgent) =>
-                      handlers.onSelectChatContext(chat.worktreeId, nextAgent)
-                    }
-                    model={chat.model}
-                    onModelChange={(nextModel) =>
-                      void handlers.onUpdateChatConfig({ model: nextModel })
-                    }
-                    providersOverride={snapshot.providers}
-                    modelsOverride={snapshot.modelsByProvider?.[chat.agentId]}
-                    worktreeId={chat.worktreeId ?? undefined}
-                    className="min-w-0 flex-1 max-w-[190px]"
-                  />
-                </div>
-                <div className="flex items-center gap-1 shrink-0">
-                  <IconButton
-                    label="New chat thread"
-                    size="xs"
-                    onClick={() => handlers.onResetChat(chat.worktreeId, chat.agentId)}
-                  >
-                    <Plus className="w-3 h-3" />
-                  </IconButton>
-                  <IconButton
-                    label="Open this chat in main Nexora window"
-                    size="xs"
-                    onClick={() => {
-                      handlers.onPopOutChatToMain();
-                      onClose();
-                    }}
-                  >
-                    <ExternalLink className="w-3 h-3" />
-                  </IconButton>
-                </div>
-              </div>
-
-              {/* Effort Slider + Mode Dropdown row */}
-              <div className="flex items-center justify-between gap-1.5 flex-wrap">
-                {(() => {
-                  const petModels = snapshot.modelsByProvider?.[chat.agentId] ?? [];
-                  const petModelObj =
-                    petModels.find((m) => m.id === chat.model) ??
-                    petModels.find((m) => m.isDefault);
-                  return (
-                    <>
-                      <AiEffortSlider
+            {/* Compact Context Strip — Unified Provider/Model/Effort Popover + Mode */}
+            {(() => {
+              const petModels = snapshot.modelsByProvider?.[chat.agentId] ?? [];
+              const petModelObj =
+                petModels.find((m) => m.id === chat.model) ??
+                petModels.find((m) => m.isDefault);
+              return (
+                <div className="px-3 py-2 border-b border-border/60 bg-surface/40 shrink-0 space-y-1.5">
+                  <div className="flex items-center justify-between gap-1.5">
+                    <div className="flex items-center gap-1.5 min-w-0 flex-1">
+                      <select
+                        aria-label="Chat worktree"
+                        value={chat.worktreeId ?? ''}
+                        onChange={(e) =>
+                          handlers.onSelectChatContext(e.target.value || null, chat.agentId)
+                        }
+                        className="h-6 px-1.5 rounded-[6px] bg-card border border-border text-[10.5px] font-mono text-foreground max-w-[120px] truncate"
+                      >
+                        {worktrees.length === 0 && <option value="">No worktree</option>}
+                        {worktrees.map((w) => (
+                          <option key={w.id} value={w.id}>
+                            {w.repoName ? `${w.repoName} / ${w.label}` : w.label}
+                          </option>
+                        ))}
+                      </select>
+                      <AiProviderModelPicker
                         variant="compact"
-                        value={chat.effort || 'medium'}
-                        onChange={(nextEffort) =>
+                        providerId={chat.agentId}
+                        providerLocked={Boolean(chat.sessionId)}
+                        onProviderChange={(nextAgent) =>
+                          handlers.onSelectChatContext(chat.worktreeId, nextAgent)
+                        }
+                        model={chat.model}
+                        onModelChange={(nextModel) =>
+                          void handlers.onUpdateChatConfig({ model: nextModel })
+                        }
+                        effort={chat.effort || 'medium'}
+                        onEffortChange={(nextEffort) =>
                           void handlers.onUpdateChatConfig({ effort: nextEffort })
                         }
-                        choices={getEffortsForModel(petModelObj, 'chat')}
+                        effortChoices={getEffortsForModel(petModelObj, 'chat')}
+                        surface="chat"
+                        providersOverride={snapshot.providers}
+                        modelsOverride={petModels}
+                        worktreeId={chat.worktreeId ?? undefined}
+                        className="min-w-0 flex-1"
                       />
+                    </div>
+                    <div className="flex items-center gap-1 shrink-0">
                       <AiModeDropdown
                         variant="compact"
                         providerId={chat.agentId}
@@ -386,11 +360,28 @@ export function PetCommandHub({
                           void handlers.onUpdateChatConfig({ permissionMode: next })
                         }
                       />
-                    </>
-                  );
-                })()}
-              </div>
-            </div>
+                      <IconButton
+                        label="New chat thread"
+                        size="xs"
+                        onClick={() => handlers.onResetChat(chat.worktreeId, chat.agentId)}
+                      >
+                        <Plus className="w-3 h-3" />
+                      </IconButton>
+                      <IconButton
+                        label="Open this chat in main Nexora window"
+                        size="xs"
+                        onClick={() => {
+                          handlers.onPopOutChatToMain();
+                          onClose();
+                        }}
+                      >
+                        <ExternalLink className="w-3 h-3" />
+                      </IconButton>
+                    </div>
+                  </div>
+                </div>
+              );
+            })()}
 
             {/* Live Session Switcher Strip (attach to any active working/waiting remote session!) */}
             {attentionItems.filter((i) => Boolean(i.sessionId)).length > 0 && (

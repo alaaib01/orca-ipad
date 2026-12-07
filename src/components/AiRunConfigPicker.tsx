@@ -17,12 +17,12 @@ import {
   ShieldAlert,
   SlidersHorizontal,
   Sparkles,
-  X,
-  Zap
+  X
 } from 'lucide-react'
 import type { AgentSessionModelOption } from '@/rpc'
 import {
   getChatPermissionChoicesForProvider,
+  getEffortsForModel,
   getProviderMeta,
   getTerminalPermissionChoicesForProvider,
   providerSupportsInteractionMode,
@@ -125,6 +125,12 @@ export interface AiProviderModelPickerProps {
   providerLockedReason?: string
   model?: string
   onModelChange?: (modelId: string) => void
+  /** Optional integrated Reasoning Effort slider inside the popover footer */
+  effort?: string
+  onEffortChange?: (effort: string) => void
+  effortChoices?: AiEffortChoice[]
+  includeDefaultEffort?: boolean
+  surface?: 'chat' | 'terminal'
   showProviderList?: boolean
   showModelPicker?: boolean
   allowHostDefaultModel?: boolean
@@ -149,6 +155,11 @@ export function AiProviderModelPicker({
   providerLockedReason = 'Provider is locked for an active thread — switch models anytime.',
   model = '',
   onModelChange,
+  effort,
+  onEffortChange,
+  effortChoices,
+  includeDefaultEffort = false,
+  surface = 'chat',
   showProviderList = true,
   showModelPicker = true,
   allowHostDefaultModel = true,
@@ -211,10 +222,17 @@ export function AiProviderModelPicker({
   const providerCatalogState = catalog.catalogByProvider[providerId]
 
   const rawModels = useMemo(() => {
-    if (modelsOverride && modelsOverride.length > 0) return modelsOverride
-    const cached = catalog.modelsByProvider[providerId]
-    if (cached && cached.length > 0) return cached
-    return []
+    const source =
+      modelsOverride && modelsOverride.length > 0
+        ? modelsOverride
+        : (catalog.modelsByProvider[providerId] ?? [])
+    return source.filter((m) => {
+      if (!m?.id) return false
+      if (/(^|[-_:\s/])fast($|[\s)\]])/i.test(m.id) || /\bfast\b/i.test(m.label || '')) {
+        return false
+      }
+      return true
+    })
   }, [modelsOverride, catalog.modelsByProvider, providerId])
 
   const availableModels = useMemo(() => {
@@ -230,9 +248,23 @@ export function AiProviderModelPicker({
   }, [rawModels, modelFilter, modelSearch])
 
   const selectedModelObj = useMemo(
-    () => rawModels.find((m) => m.id === model),
+    () => rawModels.find((m) => m.id === model) ?? rawModels.find((m) => m.isDefault),
     [rawModels, model]
   )
+
+  const resolvedEffortChoices = useMemo<AiEffortChoice[]>(() => {
+    if (effortChoices !== undefined) return effortChoices
+    return getEffortsForModel(selectedModelObj, surface)
+  }, [effortChoices, selectedModelObj, surface])
+
+  const effortShortBadge = useMemo(() => {
+    if (!onEffortChange) return ''
+    if (resolvedEffortChoices.length === 0) return ''
+    const matched = resolvedEffortChoices.find((c) => c.id === effort)
+    const key = matched?.id ?? effort ?? ''
+    if (!key) return includeDefaultEffort ? 'Auto' : ''
+    return SHORT_EFFORT_LABELS[key] ?? matched?.label ?? key
+  }, [onEffortChange, resolvedEffortChoices, effort, includeDefaultEffort])
 
   const connectedCount = useMemo(
     () => providers.filter((p) => (p.connected || p.installed) && !p.disabled).length,
@@ -242,7 +274,7 @@ export function AiProviderModelPicker({
   const isLoadingCurrentModels =
     Boolean(catalog.loadingModels[providerId]) || Boolean(providerCatalogState?.listingInProgress)
   const dualPane = showProviderList && showModelPicker
-  const pos = useAnchoredRect(open, anchorRef, dualPane ? 530 : 320, 360)
+  const pos = useAnchoredRect(open, anchorRef, dualPane ? 540 : 330, onEffortChange ? 450 : 360)
   useDismissPopover(open, () => setOpen(false), anchorRef, panelRef)
 
   useEffect(() => {
@@ -313,6 +345,12 @@ export function AiProviderModelPicker({
               {modelDisplayLabel || placeholder || hostDefaultModelLabel}
             </span>
           )}
+          {effortShortBadge && (
+            <span className="inline-flex items-center gap-0.5 px-1.5 py-px rounded-md bg-ai-action/12 text-ai-action font-mono text-[10px] font-semibold shrink-0">
+              <Gauge className="w-2.5 h-2.5" />
+              {effortShortBadge}
+            </span>
+          )}
         </span>
         <ChevronDown
           className={cn(
@@ -344,7 +382,9 @@ export function AiProviderModelPicker({
                 <Cpu className="w-3.5 h-3.5 text-ai-action shrink-0" />
                 <span className="text-xs font-semibold text-foreground truncate">
                   {dualPane
-                    ? 'AI Provider & Model'
+                    ? onEffortChange
+                      ? 'Provider, Model & Effort'
+                      : 'AI Provider & Model'
                     : showProviderList
                       ? 'Connected AI Providers'
                       : `${activeProvider?.label ?? activeMeta.label} Models`}
@@ -562,7 +602,7 @@ export function AiProviderModelPicker({
                     ) : (
                       availableModels.map((m) => {
                         const isSelected = model === m.id
-                        const efforts = m.chatEfforts ?? m.efforts ?? []
+                        const efforts = getEffortsForModel(m, surface)
                         return (
                           <button
                             key={m.id}
@@ -570,7 +610,7 @@ export function AiProviderModelPicker({
                             onClick={() => {
                               nativeBridge.haptic('light')
                               onModelChange?.(m.id)
-                              setOpen(false)
+                              if (!onEffortChange) setOpen(false)
                             }}
                             className={cn(
                               'w-full flex items-start justify-between gap-2 px-2.5 py-2 rounded-[9px] text-left transition-colors cursor-pointer border',
@@ -589,12 +629,6 @@ export function AiProviderModelPicker({
                                     default
                                   </span>
                                 )}
-                                {m.supportsFastMode && (
-                                  <span className="inline-flex items-center gap-0.5 text-[9px] font-semibold px-1.5 py-px rounded-full bg-warning/15 text-warning">
-                                    <Zap className="w-2.5 h-2.5" />
-                                    fast
-                                  </span>
-                                )}
                               </div>
                               <div className="text-[10.5px] font-mono text-muted-foreground truncate">
                                 {m.id}
@@ -602,7 +636,7 @@ export function AiProviderModelPicker({
                               {(m.description || efforts.length > 0) && (
                                 <div className="text-[10px] text-muted-foreground/85 mt-0.5 line-clamp-1">
                                   {m.description ||
-                                    `Effort: ${efforts.map((e) => e.label || e.id).join(' · ')}`}
+                                    `Effort: ${efforts.map((e) => e.label).join(' · ')}`}
                                 </div>
                               )}
                             </div>
@@ -641,6 +675,19 @@ export function AiProviderModelPicker({
                 </div>
               )}
             </div>
+
+            {/* Integrated Reasoning Effort Slider Footer inside Popover */}
+            {onEffortChange && (
+              <div className="p-2.5 border-t border-border/80 bg-sidebar/75">
+                <AiEffortSlider
+                  variant="inline"
+                  value={effort ?? ''}
+                  onChange={onEffortChange}
+                  choices={resolvedEffortChoices}
+                  includeDefault={includeDefaultEffort}
+                />
+              </div>
+            )}
           </div>,
           document.body
         )}

@@ -146,8 +146,9 @@ export type AgentSessionMutationResult<T> =
     }
 
 export interface AgentSessionOptionChoice {
-  id: string
-  label: string
+  value?: string
+  id?: string
+  label?: string
   description?: string
   isDefault?: boolean
 }

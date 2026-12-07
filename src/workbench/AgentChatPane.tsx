@@ -683,10 +683,15 @@ export function AgentChatPane({ paneId, tab }: AgentChatPaneProps) {
     }
   }, [mentionOpen, mentionQuery, worktreeTarget, connStatus])
 
-  // Available models & effort choices (honoring model ceiling: never auto-select high)
+  // Available models from orca-new (filtering out fast-mode model variants)
   const availableModels = useMemo(() => {
     const list = sessionOpts?.models && sessionOpts.models.length > 0 ? sessionOpts.models : catalogModels
-    return list
+    return list.filter(
+      (m) =>
+        m?.id &&
+        !/(^|[-_:\s/])fast($|[\s)\]])/i.test(m.id) &&
+        !/\bfast\b/i.test(m.label || '')
+    )
   }, [sessionOpts?.models, catalogModels])
 
   const selectedModelObj = useMemo(
@@ -1359,7 +1364,7 @@ export function AgentChatPane({ paneId, tab }: AgentChatPaneProps) {
       {/* Top Controls Bar — Clean, Non-Cramped Agent Chat Header */}
       <div className="flex items-center justify-between gap-2 px-3 h-10 border-b border-border bg-sidebar/90 shrink-0 select-none">
         <div className="flex items-center gap-1.5 min-w-0 overflow-x-auto orca-scroll">
-          {/* Unified Connected Provider + Live Model Popover */}
+          {/* Unified Connected Provider + Live Model + Reasoning Effort Popover */}
           <AiProviderModelPicker
             variant="toolbar"
             providerId={agentId}
@@ -1367,19 +1372,15 @@ export function AgentChatPane({ paneId, tab }: AgentChatPaneProps) {
             onProviderChange={(nextAgent) => void handleProviderChange(nextAgent)}
             model={model}
             onModelChange={(nextModel) => void handleOptionChange('model', nextModel)}
+            effort={effort}
+            onEffortChange={(nextEffort) => void handleOptionChange('effort', nextEffort)}
+            effortChoices={effortChoices}
+            surface="chat"
             allowHostDefaultModel={false}
             modelsOverride={availableModels.length > 0 ? availableModels : undefined}
             sessionId={sessionId ?? undefined}
             worktreeSelector={worktreeTarget}
             worktreeId={tab.worktreeId}
-          />
-
-          {/* Tactile Reasoning Effort Slider */}
-          <AiEffortSlider
-            variant="toolbar"
-            value={effort}
-            onChange={(nextEffort) => void handleOptionChange('effort', nextEffort)}
-            choices={effortChoices}
           />
 
           {/* Unified Workflow & Permission Mode Dropdown */}
@@ -1398,24 +1399,6 @@ export function AgentChatPane({ paneId, tab }: AgentChatPaneProps) {
             permissionMode={permissionMode}
             onPermissionModeChange={(next) => void handleOptionChange('permissionMode', next)}
           />
-
-          {/* Fast Mode Toggle when supported */}
-          {(selectedModelObj?.supportsFastMode || sessionOpts?.fastModeSupport?.supported) && (
-            <button
-              type="button"
-              onClick={() => void handleOptionChange('fastMode', fastMode ? 'false' : 'true')}
-              className={cn(
-                'h-7 px-2 rounded-[8px] border text-[11px] font-medium inline-flex items-center gap-1 cursor-pointer transition-colors shrink-0',
-                fastMode
-                  ? 'bg-warning/16 border-warning/45 text-warning'
-                  : 'bg-card border-border text-muted-foreground hover:text-foreground'
-              )}
-              title="Toggle Fast Mode"
-            >
-              <Zap className="w-3 h-3" />
-              <span>Fast</span>
-            </button>
-          )}
         </div>
 
         {/* Right Session Actions — Focused Primary Controls + Overflow Session Menu */}

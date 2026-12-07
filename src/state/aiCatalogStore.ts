@@ -155,21 +155,41 @@ export function providerSupportsInteractionMode(agentId: string): boolean {
 
 /**
  * Returns the exact `orca-new` effort choices for a model and surface.
- * - For `chat`: prefers `model.chatEfforts` (structured chat choices) then `model.efforts`.
- * - For `terminal`: uses `model.efforts` ONLY (never `chatEfforts`, per `orca-new`).
- * Returns `[]` when the model does not support configurable reasoning effort.
+ * Note: `orca-new`'s `AgentSessionOptionChoice` uses `{ value, label }` (not `{ id, label }`),
+ * and `chatEfforts` are ADDITIONAL structured-chat choices appended to `model.efforts`.
+ * - For `chat`: `[...(model.efforts ?? []), ...(model.chatEfforts ?? [])]` deduplicated.
+ * - For `terminal`: `model.efforts ?? []` ONLY (never `chatEfforts`, per `orca-new`).
  */
 export function getEffortsForModel(
   model: AgentSessionModelOption | undefined | null,
   surface: 'chat' | 'terminal' = 'chat'
-): AgentSessionOptionChoice[] {
+): Array<{ id: string; label: string }> {
   if (!model) return []
-  const list =
+  const rawList: AgentSessionOptionChoice[] =
     surface === 'chat'
-      ? (model.chatEfforts && model.chatEfforts.length > 0 ? model.chatEfforts : model.efforts)
-      : model.efforts
-  if (!Array.isArray(list)) return []
-  return list.filter((e) => e && typeof e.id === 'string' && e.id.length > 0)
+      ? [...(Array.isArray(model.efforts) ? model.efforts : []), ...(Array.isArray(model.chatEfforts) ? model.chatEfforts : [])]
+      : Array.isArray(model.efforts)
+        ? model.efforts
+        : []
+
+  const seen = new Set<string>()
+  const result: Array<{ id: string; label: string }> = []
+  for (const e of rawList) {
+    if (!e || typeof e !== 'object') continue
+    const val =
+      typeof e.value === 'string' && e.value.trim()
+        ? e.value.trim()
+        : typeof e.id === 'string' && e.id.trim()
+          ? e.id.trim()
+          : ''
+    if (!val || seen.has(val)) continue
+    seen.add(val)
+    result.push({
+      id: val,
+      label: typeof e.label === 'string' && e.label.trim() ? e.label.trim() : val
+    })
+  }
+  return result
 }
 
 export function getProviderMeta(id: string): ProviderMeta {
@@ -339,8 +359,18 @@ function parseModelCatalogResult(raw: unknown): ProviderModelCatalogState {
   const origin: ProviderModelCatalogState['origin'] =
     originRaw === 'live-session' || originRaw === 'probe' ? originRaw : 'unknown'
   const rawModels = Array.isArray(obj.models) ? obj.models : []
-  const models = rawModels
-    .filter((m): m is AgentSessionModelOption => Boolean(m && typeof m === 'object' && typeof (m as { id?: unknown }).id === 'string' && (m as { id: string }).id.trim().length > 0))
+  const models = rawModels.filter((m): m is AgentSessionModelOption => {
+    if (!m || typeof m !== 'object') return false
+    const id = typeof (m as { id?: unknown }).id === 'string' ? (m as { id: string }).id.trim() : ''
+    if (!id) return false
+    const label =
+      typeof (m as { label?: unknown }).label === 'string' ? (m as { label: string }).label : ''
+    // Filter out fast-mode model variants (e.g. `*-fast`, `(Fast)`, `Fast Mode`)
+    if (/(^|[-_:\s/])fast($|[\s)\]])/i.test(id) || /\bfast\b/i.test(label)) {
+      return false
+    }
+    return true
+  })
   const unavailObj = asObj(obj.unavailable)
   const unavailableReason =
     typeof unavailObj?.message === 'string'

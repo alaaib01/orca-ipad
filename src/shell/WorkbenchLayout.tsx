@@ -1,4 +1,5 @@
-import React, { useCallback, useEffect, useRef } from 'react';
+import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import {
   ArrowRight,
   Bot,
@@ -9,6 +10,7 @@ import {
   GitBranch,
   GitCommitHorizontal,
   ListChecks,
+  MessageSquarePlus,
   Plus,
   RefreshCw,
   Rows2,
@@ -18,7 +20,9 @@ import {
 } from 'lucide-react';
 import {
   forceSyncActiveWorktree,
+  getProviderMeta,
   resolveWorktreeSelector,
+  useAiCatalog,
   useUiStore,
   useWorkbenchStore,
   useWorkspaceStore,
@@ -53,6 +57,249 @@ function tabKindIcon(kind: PaneTab['kind']) {
 function collectLeafPaneIds(node: SplitNode): string[] {
   if (node.type === 'leaf') return [node.paneId];
   return [...collectLeafPaneIds(node.first), ...collectLeafPaneIds(node.second)];
+}
+
+/* ---------------------------- + New Tab Popover --------------------------- */
+
+function NewTabMenuButton({
+  hasWorktree,
+  onNewTerminal,
+  onNewAgentChat,
+  onNewAgentTerminal,
+  onNewDiff,
+  onNewGitGraph,
+}: {
+  hasWorktree: boolean;
+  onNewTerminal: () => void;
+  onNewAgentChat: (providerId?: string) => void;
+  onNewAgentTerminal: (providerId?: string) => void;
+  onNewDiff: () => void;
+  onNewGitGraph: () => void;
+}) {
+  const [open, setOpen] = useState(false);
+  const triggerRef = useRef<HTMLDivElement>(null);
+  const menuRef = useRef<HTMLDivElement>(null);
+  const [pos, setPos] = useState<{ top: number; left: number } | null>(null);
+  const { providers, refreshProviders } = useAiCatalog({ enabled: open });
+
+  const updatePos = useCallback(() => {
+    const el = triggerRef.current;
+    if (!el) return;
+    const rect = el.getBoundingClientRect();
+    const menuWidth = 256;
+    const vw = typeof window !== 'undefined' ? window.innerWidth : 1024;
+    const vh = typeof window !== 'undefined' ? window.innerHeight : 768;
+    let left = rect.left;
+    if (left + menuWidth > vw - 12) {
+      left = Math.max(12, vw - menuWidth - 12);
+    }
+    const maxHeight = Math.min(440, vh - 24);
+    let top = rect.bottom + 6;
+    if (top + maxHeight > vh - 12 && rect.top - 6 > 160) {
+      top = Math.max(12, rect.top - maxHeight - 6);
+    }
+    setPos({ top, left });
+  }, []);
+
+  useLayoutEffect(() => {
+    if (!open) return;
+    updatePos();
+  }, [open, updatePos]);
+
+  useEffect(() => {
+    if (!open) return;
+    if (providers.length === 0) {
+      void refreshProviders();
+    }
+    const onPointerDown = (e: PointerEvent) => {
+      const target = e.target as Node;
+      if (triggerRef.current?.contains(target) || menuRef.current?.contains(target)) return;
+      setOpen(false);
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        setOpen(false);
+      }
+    };
+    const onScrollOrResize = () => updatePos();
+    window.addEventListener('pointerdown', onPointerDown, true);
+    window.addEventListener('keydown', onKeyDown);
+    window.addEventListener('resize', onScrollOrResize);
+    window.addEventListener('scroll', onScrollOrResize, true);
+    return () => {
+      window.removeEventListener('pointerdown', onPointerDown, true);
+      window.removeEventListener('keydown', onKeyDown);
+      window.removeEventListener('resize', onScrollOrResize);
+      window.removeEventListener('scroll', onScrollOrResize, true);
+    };
+  }, [open, providers.length, refreshProviders, updatePos]);
+
+  const choose = (fn: () => void) => {
+    setOpen(false);
+    fn();
+  };
+
+  return (
+    <div ref={triggerRef} className="relative shrink-0">
+      <IconButton
+        label="New Tab"
+        size="xs"
+        aria-haspopup="menu"
+        aria-expanded={open}
+        onClick={() => {
+          nativeBridge.haptic('selection');
+          setOpen((v) => !v);
+        }}
+        className={cn(open && 'bg-muted text-foreground')}
+      >
+        <Plus className="w-3.5 h-3.5" />
+      </IconButton>
+      {open &&
+        pos &&
+        typeof document !== 'undefined' &&
+        createPortal(
+          <div
+            ref={menuRef}
+            role="menu"
+            aria-label="New tab options"
+            style={{ top: pos.top, left: pos.left, width: 256 }}
+            className="fixed z-[160] max-h-[min(440px,calc(100vh-24px))] overflow-y-auto orca-scroll rounded-[12px] bg-popover text-popover-foreground border border-border [box-shadow:var(--shadow-popover),var(--highlight-rim)] p-1.5 select-none"
+          >
+            {/* Shell Terminal */}
+            <button
+              type="button"
+              role="menuitem"
+              onClick={() => choose(onNewTerminal)}
+              className="w-full flex items-center justify-between gap-2 px-2 py-1.5 rounded-[8px] text-xs text-foreground hover:bg-muted/80 cursor-pointer transition-colors"
+            >
+              <span className="flex items-center gap-2 min-w-0">
+                <Terminal className="w-3.5 h-3.5 text-muted-foreground shrink-0" />
+                <span className="font-medium truncate">Shell Terminal</span>
+              </span>
+              <span className="text-[10px] font-mono text-muted-foreground shrink-0">⌘T</span>
+            </button>
+
+            {/* Agent Chat */}
+            <div className="my-1.5 h-px bg-border/60" />
+            <div className="px-2 pb-1 text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
+              Agent Chat
+            </div>
+            {providers.length > 0 ? (
+              providers.map((p) => {
+                const meta = getProviderMeta(p.id);
+                return (
+                  <button
+                    key={`chat-${p.id}`}
+                    type="button"
+                    role="menuitem"
+                    onClick={() => choose(() => onNewAgentChat(p.id))}
+                    className="w-full flex items-center justify-between gap-2 px-2 py-1.5 rounded-[8px] text-xs text-foreground hover:bg-muted/80 cursor-pointer transition-colors"
+                  >
+                    <span className="flex items-center gap-2 min-w-0">
+                      <span
+                        className="w-2 h-2 rounded-full shrink-0"
+                        style={{ backgroundColor: meta.color }}
+                      />
+                      <MessageSquarePlus className="w-3.5 h-3.5 text-ai-action shrink-0" />
+                      <span className="truncate font-medium">{p.label || meta.label} Chat</span>
+                    </span>
+                    {p.plan && (
+                      <span className="text-[9.5px] px-1.5 py-0.5 rounded bg-muted text-muted-foreground shrink-0">
+                        {p.plan}
+                      </span>
+                    )}
+                  </button>
+                );
+              })
+            ) : (
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => choose(() => onNewAgentChat())}
+                className="w-full flex items-center gap-2 px-2 py-1.5 rounded-[8px] text-xs text-foreground hover:bg-muted/80 cursor-pointer transition-colors"
+              >
+                <Bot className="w-3.5 h-3.5 text-ai-action shrink-0" />
+                <span className="font-medium">Agent Chat</span>
+              </button>
+            )}
+
+            {/* Agent TUI */}
+            <div className="my-1.5 h-px bg-border/60" />
+            <div className="px-2 pb-1 text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
+              Agent Terminal (TUI)
+            </div>
+            {providers.length > 0 ? (
+              providers.map((p) => {
+                const meta = getProviderMeta(p.id);
+                return (
+                  <button
+                    key={`tui-${p.id}`}
+                    type="button"
+                    role="menuitem"
+                    onClick={() => choose(() => onNewAgentTerminal(p.id))}
+                    className="w-full flex items-center justify-between gap-2 px-2 py-1.5 rounded-[8px] text-xs text-foreground hover:bg-muted/80 cursor-pointer transition-colors"
+                  >
+                    <span className="flex items-center gap-2 min-w-0">
+                      <span
+                        className="w-2 h-2 rounded-full shrink-0"
+                        style={{ backgroundColor: meta.color }}
+                      />
+                      <Terminal className="w-3.5 h-3.5 text-muted-foreground shrink-0" />
+                      <span className="truncate font-medium">
+                        {p.id === 'claude' ? 'Claude Code' : `${p.label || meta.label} TUI`}
+                      </span>
+                    </span>
+                    <span className="text-[9.5px] font-mono text-muted-foreground shrink-0">
+                      TUI
+                    </span>
+                  </button>
+                );
+              })
+            ) : (
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => choose(() => onNewAgentTerminal())}
+                className="w-full flex items-center gap-2 px-2 py-1.5 rounded-[8px] text-xs text-foreground hover:bg-muted/80 cursor-pointer transition-colors"
+              >
+                <Terminal className="w-3.5 h-3.5 text-ai-action shrink-0" />
+                <span className="font-medium">Agent Terminal</span>
+              </button>
+            )}
+
+            {/* Git & Review */}
+            {hasWorktree && (
+              <>
+                <div className="my-1.5 h-px bg-border/60" />
+                <div className="px-2 pb-1 text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
+                  Git &amp; Review
+                </div>
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => choose(onNewDiff)}
+                  className="w-full flex items-center gap-2 px-2 py-1.5 rounded-[8px] text-xs text-foreground hover:bg-muted/80 cursor-pointer transition-colors"
+                >
+                  <FileDiff className="w-3.5 h-3.5 text-warning shrink-0" />
+                  <span className="font-medium">Git Diff</span>
+                </button>
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => choose(onNewGitGraph)}
+                  className="w-full flex items-center gap-2 px-2 py-1.5 rounded-[8px] text-xs text-foreground hover:bg-muted/80 cursor-pointer transition-colors"
+                >
+                  <GitCommitHorizontal className="w-3.5 h-3.5 text-unread shrink-0" />
+                  <span className="font-medium">Commit Graph</span>
+                </button>
+              </>
+            )}
+          </div>,
+          document.body
+        )}
+    </div>
+  );
 }
 
 /* --------------------------- Pane Content Router -------------------------- */
@@ -326,14 +573,15 @@ function LeafPane({ paneId, canClosePane }: LeafPaneProps) {
     );
   };
 
-  const handleNewAgentTerminal = () => {
+  const handleNewAgentTerminal = (agentIdOverride?: string) => {
     nativeBridge.haptic('light');
-    const defaultAgent = useUiStore.getState().defaultAgent || 'claude';
+    const agent = agentIdOverride || useUiStore.getState().defaultAgent || 'claude';
+    const meta = getProviderMeta(agent);
     openTab(
       {
         kind: 'terminal',
-        title: defaultAgent === 'claude' ? 'Claude Code' : defaultAgent,
-        agentId: defaultAgent,
+        title: agent === 'claude' ? 'Claude Code' : `${meta.label} TUI`,
+        agentId: agent,
         worktreeId: activeWorktreeId ?? undefined,
         cwd: activeWorktreePath ?? undefined,
       },
@@ -341,14 +589,41 @@ function LeafPane({ paneId, canClosePane }: LeafPaneProps) {
     );
   };
 
-  const handleNewAgent = () => {
+  const handleNewAgent = (agentIdOverride?: string) => {
     nativeBridge.haptic('light');
-    const defaultAgent = useUiStore.getState().defaultAgent || 'claude';
+    const agent = agentIdOverride || useUiStore.getState().defaultAgent || 'claude';
+    const meta = getProviderMeta(agent);
     openTab(
       {
         kind: 'agent-session',
-        title: defaultAgent === 'claude' ? 'Claude Chat' : `${defaultAgent} chat`,
-        agentId: defaultAgent,
+        title: `${meta.label} Chat`,
+        agentId: agent,
+        worktreeId: activeWorktreeId ?? undefined,
+        cwd: activeWorktreePath ?? undefined,
+      },
+      paneId
+    );
+  };
+
+  const handleNewDiff = () => {
+    nativeBridge.haptic('light');
+    openTab(
+      {
+        kind: 'diff',
+        title: 'Changes',
+        worktreeId: activeWorktreeId ?? undefined,
+        cwd: activeWorktreePath ?? undefined,
+      },
+      paneId
+    );
+  };
+
+  const handleNewGitGraph = () => {
+    nativeBridge.haptic('light');
+    openTab(
+      {
+        kind: 'git-graph',
+        title: 'Commit Graph',
         worktreeId: activeWorktreeId ?? undefined,
         cwd: activeWorktreePath ?? undefined,
       },
@@ -463,9 +738,14 @@ function LeafPane({ paneId, canClosePane }: LeafPaneProps) {
               </div>
             );
           })}
-          <IconButton label="New Terminal Tab" size="xs" onClick={handleNewTerminal}>
-            <Plus className="w-3.5 h-3.5" />
-          </IconButton>
+          <NewTabMenuButton
+            hasWorktree={Boolean(activeWorktreeId || activeWorktreePath)}
+            onNewTerminal={handleNewTerminal}
+            onNewAgentChat={(providerId) => handleNewAgent(providerId)}
+            onNewAgentTerminal={(providerId) => handleNewAgentTerminal(providerId)}
+            onNewDiff={handleNewDiff}
+            onNewGitGraph={handleNewGitGraph}
+          />
           {activeWorktreeId && (
             <IconButton
               label="Sync remote host tabs"
