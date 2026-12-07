@@ -1,10 +1,12 @@
 import type {
   AccentColorId,
+  AiProviderInfo,
   AppSurfaceStyle,
   DesktopPetSettings,
   ThemePreference,
   TopLevelViewId,
 } from '@/state';
+import type { AgentSessionModelOption } from '@/rpc';
 
 export type PetHubTabId = 'chat' | 'inbox' | 'actions' | 'refine' | 'companion';
 
@@ -62,6 +64,10 @@ export interface PetChatSnapshot {
   worktreeId: string | null;
   cwd: string;
   agentId: string;
+  model: string;
+  effort: string;
+  interactionMode: 'default' | 'plan';
+  permissionMode: string;
   streaming: boolean;
   error: string | null;
   messages: PetChatMessage[];
@@ -109,6 +115,15 @@ export interface FloatingPetSnapshot {
   chat: PetChatSnapshot;
   vitals: PetHostVitals;
   timer: PetFocusTimerState;
+  providers?: AiProviderInfo[];
+  modelsByProvider?: Record<string, AgentSessionModelOption[]>;
+}
+
+export interface PetChatConfigPatch {
+  model?: string;
+  effort?: string;
+  interactionMode?: 'default' | 'plan';
+  permissionMode?: string;
 }
 
 export interface PetActionHandlers {
@@ -116,6 +131,7 @@ export interface PetActionHandlers {
   onCancelChat: () => Promise<void> | void;
   onResetChat: (worktreeId?: string | null, agentId?: string) => void;
   onSelectChatContext: (worktreeId: string | null, agentId: string) => void;
+  onUpdateChatConfig: (patch: PetChatConfigPatch) => Promise<void> | void;
   onRespondApproval: (itemId: string, revision: number, optionId: string) => Promise<void> | void;
   onRespondQuestion: (
     itemId: string,

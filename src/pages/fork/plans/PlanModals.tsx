@@ -13,6 +13,11 @@ import {
 import type { RepoSummary } from '@/rpc';
 import { Badge, Button, Modal, SegmentedControl, cn } from '@/components/ui';
 import {
+  AiEffortSlider,
+  AiModeDropdown,
+  AiProviderModelPicker,
+} from '@/components/AiRunConfigPicker';
+import {
   FORK_PLAN_STATUSES,
   FORK_TASK_STATUSES,
   type ForkAgentPreset,
@@ -849,42 +854,22 @@ export function PresetsModal({
             />
           </div>
 
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-            <div>
-              <label className={LABEL_CLASS} htmlFor="preset-agent">
-                Agent
-              </label>
-              <select
-                id="preset-agent"
-                value={agent}
-                onChange={(e) => setAgent(e.target.value)}
-                className={INPUT_CLASS}
-              >
-                {AGENT_OPTIONS.map((a) => (
-                  <option key={a.id} value={a.id}>
-                    {a.label} ({a.id})
-                  </option>
-                ))}
-              </select>
-            </div>
-            <div>
-              <label className={LABEL_CLASS} htmlFor="preset-model">
-                Model (max claude-sonnet-5-5)
-              </label>
-              <input
-                id="preset-model"
-                list="orca-safe-models"
-                value={model}
-                onChange={(e) => handleModelChange(e.target.value)}
-                placeholder="claude-sonnet-5-5"
-                className={INPUT_CLASS}
-              />
-              <datalist id="orca-safe-models">
-                {CLAUDE_SAFE_MODELS.map((m) => (
-                  <option key={m} value={m} />
-                ))}
-              </datalist>
-            </div>
+          <div>
+            <label className={LABEL_CLASS}>
+              AI Provider & Model (max claude-sonnet-5-5)
+            </label>
+            <AiProviderModelPicker
+              variant="field"
+              providerId={agent}
+              onProviderChange={(next) => {
+                setAgent(next);
+                handleModelChange('');
+              }}
+              model={model}
+              onModelChange={handleModelChange}
+              allowHostDefaultModel={true}
+              modelFilter={(m) => isModelWithinCeiling(m.id)}
+            />
           </div>
 
           {ceilingWarning && (
@@ -958,6 +943,8 @@ export type RunSurface = 'agent-session' | 'terminal';
 export interface RunLaunchPayload {
   agent: string;
   model: string;
+  effort?: string;
+  mode?: string;
   presetId: string | null;
   prompt: string;
   surface: RunSurface;
@@ -996,6 +983,8 @@ export function RunPlanModal({
   const [presetId, setPresetId] = useState<string>('');
   const [agent, setAgent] = useState<string>('claude');
   const [model, setModel] = useState<string>('claude-sonnet-5-5');
+  const [effort, setEffort] = useState<string>('medium');
+  const [mode, setMode] = useState<string>('');
   const [surface, setSurface] = useState<RunSurface>('agent-session');
   const [prompt, setPrompt] = useState<string>('');
 
@@ -1062,6 +1051,8 @@ export function RunPlanModal({
               void onLaunch({
                 agent: agent.trim() || 'claude',
                 model: sanitizeModelForCeiling(model),
+                ...(effort ? { effort } : {}),
+                ...(mode ? { mode } : {}),
                 presetId: presetId || null,
                 prompt: prompt.trim(),
                 surface,
@@ -1102,43 +1093,45 @@ export function RunPlanModal({
             </select>
           </div>
 
-          <div>
-            <label className={LABEL_CLASS} htmlFor="run-agent">
-              Agent
-            </label>
-            <select
-              id="run-agent"
-              value={agent}
-              onChange={(e) => setAgent(e.target.value)}
-              className={INPUT_CLASS}
-            >
-              {AGENT_OPTIONS.map((a) => (
-                <option key={a.id} value={a.id}>
-                  {a.label}
-                </option>
-              ))}
-            </select>
-          </div>
+          <div className="sm:col-span-2 grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div>
+              <label className={LABEL_CLASS}>
+                AI Provider & Model (≤ claude-sonnet-5-5)
+              </label>
+              <AiProviderModelPicker
+                variant="field"
+                providerId={agent}
+                onProviderChange={(next) => {
+                  setAgent(next);
+                  setModel('');
+                }}
+                model={model}
+                onModelChange={setModel}
+                allowHostDefaultModel={true}
+                modelFilter={(m) => isModelWithinCeiling(m.id)}
+              />
+            </div>
 
-          <div>
-            <label className={LABEL_CLASS} htmlFor="run-model">
-              Model (≤ claude-sonnet-5-5)
-            </label>
-            <input
-              id="run-model"
-              list="orca-run-safe-models"
-              value={model}
-              onChange={(e) => setModel(e.target.value)}
-              placeholder="claude-sonnet-5-5"
-              className={INPUT_CLASS}
-            />
-            <datalist id="orca-run-safe-models">
-              {CLAUDE_SAFE_MODELS.map((m) => (
-                <option key={m} value={m} />
-              ))}
-            </datalist>
+            <div>
+              <label className={LABEL_CLASS}>Mode & Permissions</label>
+              <AiModeDropdown
+                variant="field"
+                mode={mode}
+                onModeChange={setMode}
+              />
+            </div>
           </div>
         </div>
+
+        <AiEffortSlider
+          variant="inline"
+          value={effort}
+          onChange={setEffort}
+          choices={[
+            { id: 'low', label: 'Low' },
+            { id: 'medium', label: 'Medium' },
+          ]}
+        />
 
         {ceilingInvalid && (
           <p className="text-xs text-destructive">

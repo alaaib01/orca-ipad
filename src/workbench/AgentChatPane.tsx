@@ -153,10 +153,19 @@ export function AgentChatPane({ paneId, tab }: AgentChatPaneProps) {
   const [sessionId, setSessionId] = useState<string | null>(tab.sessionId ?? null)
   const [sessionOpts, setSessionOpts] = useState<AgentSessionOptionsResult | null>(null)
   const [catalogModels, setCatalogModels] = useState<AgentSessionModelOption[]>([])
-  const [model, setModel] = useState<string>('')
-  const [effort, setEffort] = useState<string>('medium')
-  const [interactionMode, setInteractionMode] = useState<'default' | 'plan'>('default')
-  const [permissionMode, setPermissionMode] = useState<string>('own')
+  const [model, setModel] = useState<string>(() =>
+    typeof tab.metadata?.model === 'string' ? tab.metadata.model : ''
+  )
+  const [effort, setEffort] = useState<string>(() =>
+    typeof tab.metadata?.effort === 'string' && tab.metadata.effort ? tab.metadata.effort : 'medium'
+  )
+  const [interactionMode, setInteractionMode] = useState<'default' | 'plan'>(() =>
+    tab.metadata?.permissionMode === 'plan' ? 'plan' : 'default'
+  )
+  const [permissionMode, setPermissionMode] = useState<string>(() => {
+    const pm = typeof tab.metadata?.permissionMode === 'string' ? tab.metadata.permissionMode : ''
+    return pm && pm !== 'plan' && pm !== 'default' ? pm : 'own'
+  })
   const [fastMode, setFastMode] = useState<boolean>(false)
 
   // Live journal & session state

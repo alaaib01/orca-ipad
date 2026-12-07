@@ -10,9 +10,10 @@ import {
   X,
 } from 'lucide-react';
 import { forkApi } from '@/rpc';
-import { useWorkspaceStore } from '@/state';
+import { useAiCatalogStore, useWorkspaceStore } from '@/state';
 import { nativeBridge } from '@/native/bridge';
 import { Badge, Button, ErrorBanner, IconButton, cn } from './ui';
+import { AiProviderModelPicker } from './AiRunConfigPicker';
 
 export interface PromptRefinerPopoverProps {
   open: boolean;
@@ -81,6 +82,9 @@ export function PromptRefinerPopover({
   const resolvedCwd = cwd || activeWorktreePath || '';
 
   const [roughPrompt, setRoughPrompt] = useState(initialPrompt);
+  const [targetProvider, setTargetProvider] = useState(
+    () => (defaultTargetAgent || 'claude').toLowerCase()
+  );
   const [targetModel, setTargetModel] = useState(() =>
     defaultTargetModelForAgent(defaultTargetAgent)
   );
@@ -230,16 +234,20 @@ export function PromptRefinerPopover({
         </div>
 
         <div className="flex items-center gap-1.5 shrink-0">
-          <select
-            aria-label="Target model"
-            value={targetModel}
-            onChange={(e) => setTargetModel(e.target.value)}
-            className="h-6 px-1.5 rounded-[6px] bg-surface border border-border text-[10.5px] font-mono text-foreground"
-          >
-            <option value="claude-sonnet-5-5">Claude</option>
-            <option value="gpt-5.4">Codex</option>
-            <option value="gemini-2.5-pro">Antigravity</option>
-          </select>
+          <AiProviderModelPicker
+            variant="compact"
+            providerId={targetProvider}
+            onProviderChange={(next) => {
+              setTargetProvider(next);
+              const cached = useAiCatalogStore.getState().modelsByProvider[next];
+              const fallback = useAiCatalogStore.getState().getFallbackModels(next);
+              const firstId = cached?.[0]?.id ?? fallback?.[0]?.id ?? defaultTargetModelForAgent(next);
+              setTargetModel(firstId);
+            }}
+            model={targetModel}
+            onModelChange={(m) => setTargetModel(m || defaultTargetModelForAgent(targetProvider))}
+            allowHostDefaultModel={false}
+          />
           {placement !== 'inline' && (
             <IconButton label="Close prompt refiner" size="xs" onClick={onClose}>
               <X className="w-3.5 h-3.5" />

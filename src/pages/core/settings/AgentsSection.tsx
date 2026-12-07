@@ -18,6 +18,7 @@ import { useUiStore } from '@/state';
 import { agentLaunchApi, type AgentPermissionChoice } from '@/rpc';
 import { nativeBridge } from '@/native/bridge';
 import { Badge, Button, SegmentedControl, cn } from '@/components/ui';
+import { AiProviderModelPicker } from '@/components/AiRunConfigPicker';
 import {
   SectionHeader,
   SettingCard,
@@ -427,24 +428,18 @@ export function AgentsSection({ ctrl }: { ctrl: HostSettingsController }) {
           title="Default AI Coding Agent"
           description="Used across new Agent Terminals, Agent Chats, Tasks, and Plans (synced to host & this device)."
           control={
-            <select
-              aria-label="Default AI Coding Agent"
-              value={hostDefaultAgent}
+            <AiProviderModelPicker
+              variant="field"
+              providerId={hostDefaultAgent}
+              showModelPicker={false}
               disabled={saving}
-              onChange={(e) => {
-                const next = e.target.value;
+              onProviderChange={(next) => {
                 nativeBridge.haptic('light');
                 setLocalDefaultAgent(next);
                 void mutateAgentLaunch({ type: 'default', agent: next }, 'Default agent');
               }}
-              className="h-8 px-2.5 rounded-[8px] bg-surface border border-border text-xs font-medium text-foreground focus:outline-none focus:ring-2 focus:ring-ring/40"
-            >
-              {agentRows.map((a) => (
-                <option key={a.id} value={a.id}>
-                  {a.label} {a.id === 'claude' ? '(Recommended)' : ''}
-                </option>
-              ))}
-            </select>
+              className="w-56"
+            />
           }
         />
 

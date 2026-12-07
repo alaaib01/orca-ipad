@@ -29,6 +29,10 @@ const FALLBACK_SNAPSHOT: FloatingPetSnapshot = {
     worktreeId: null,
     cwd: '',
     agentId: 'claude',
+    model: '',
+    effort: 'medium',
+    interactionMode: 'default',
+    permissionMode: 'own',
     streaming: false,
     error: null,
     messages: [],
@@ -144,6 +148,13 @@ export function FloatingPetSurface() {
       },
       onSelectChatContext: (worktreeId, agentId) => {
         void callHostAction({ type: 'selectChatContext', worktreeId, agentId });
+      },
+      onUpdateChatConfig: async (patch) => {
+        setSnapshot((prev) => ({
+          ...prev,
+          chat: { ...prev.chat, ...patch },
+        }));
+        await callHostAction({ type: 'updateChatConfig', patch });
       },
       onRespondApproval: async (itemId, revision, optionId) => {
         await callHostAction({ type: 'respondApproval', itemId, revision, optionId });

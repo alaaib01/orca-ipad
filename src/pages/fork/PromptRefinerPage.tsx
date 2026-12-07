@@ -1,8 +1,15 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { Copy, History, Send, Sparkles, Wand2 } from 'lucide-react';
 import { forkApi } from '@/rpc';
-import { useConnectionStore, useUiStore, useWorkbenchStore, useWorkspaceStore } from '@/state';
+import {
+  useAiCatalogStore,
+  useConnectionStore,
+  useUiStore,
+  useWorkbenchStore,
+  useWorkspaceStore,
+} from '@/state';
 import { Badge, Button, EmptyState, LoadingState, cn } from '@/components/ui';
+import { AiProviderModelPicker } from '@/components/AiRunConfigPicker';
 import { MarkdownView } from '@/components/MarkdownView';
 import { PageFrame } from '../PageShell';
 
@@ -21,6 +28,7 @@ export function PromptRefinerPage() {
   const setActiveView = useUiStore((s) => s.setActiveView);
 
   const [roughPrompt, setRoughPrompt] = useState('');
+  const [targetProvider, setTargetProvider] = useState('claude');
   const [targetModel, setTargetModel] = useState('claude-sonnet-5-5');
   const [refinedOutput, setRefinedOutput] = useState('');
   const [assumptions, setAssumptions] = useState<string[]>([]);
@@ -69,7 +77,7 @@ export function PromptRefinerPage() {
         roughPrompt: roughPrompt.trim(),
         targetModel,
         answered: [],
-        agent: 'claude',
+        agent: targetProvider,
         model: targetModel,
       })) as { prompt?: string; refinedPrompt?: string; assumptions?: string[] };
       setRefinedOutput(res?.prompt ?? res?.refinedPrompt ?? '');
@@ -90,7 +98,7 @@ export function PromptRefinerPage() {
       title: 'Refined Prompt',
       worktreeId: activeWorktreeId ?? undefined,
       cwd: cwd ?? undefined,
-      agentId: 'claude',
+      agentId: targetProvider || 'claude',
       metadata: { initialPrompt: prompt },
     });
     setActiveView('workbench');
@@ -128,17 +136,23 @@ export function PromptRefinerPage() {
           {/* Left: Composer + Refined Output */}
           <div className="flex-1 min-h-0 overflow-y-auto orca-scroll p-5 space-y-5">
             <div className="bg-card border border-border rounded-xl p-5 space-y-3">
-              <div className="flex items-center justify-between gap-3">
+              <div className="flex items-center justify-between gap-3 flex-wrap">
                 <label className="text-xs font-semibold text-foreground">Rough Prompt</label>
-                <select
-                  value={targetModel}
-                  onChange={(e) => setTargetModel(e.target.value)}
-                  className="rounded-lg bg-input border border-border px-2.5 py-1.5 text-xs text-foreground focus:outline-none"
-                >
-                  <option value="claude-sonnet-5-5">claude-sonnet-5-5</option>
-                  <option value="gpt-5.4">gpt-5.4</option>
-                  <option value="gemini-2.5-pro">gemini-2.5-pro</option>
-                </select>
+                <AiProviderModelPicker
+                  variant="toolbar"
+                  providerId={targetProvider}
+                  onProviderChange={(next) => {
+                    setTargetProvider(next);
+                    const cached = useAiCatalogStore.getState().modelsByProvider[next];
+                    const fallback = useAiCatalogStore.getState().getFallbackModels(next);
+                    const firstId = cached?.[0]?.id ?? fallback?.[0]?.id;
+                    if (firstId) setTargetModel(firstId);
+                  }}
+                  model={targetModel}
+                  onModelChange={(m) => setTargetModel(m || 'claude-sonnet-5-5')}
+                  allowHostDefaultModel={false}
+                  worktreeId={activeWorktreeId ?? undefined}
+                />
               </div>
               <textarea
                 rows={5}

@@ -763,7 +763,8 @@ export function PlansPage() {
               metadata: {
                 initialPrompt: payload.prompt,
                 model: payload.model || undefined,
-                effort: 'medium',
+                effort: payload.effort || 'medium',
+                ...(payload.mode ? { permissionMode: payload.mode } : {}),
                 planId: detail.id,
                 taskId: payload.task?.id,
               },

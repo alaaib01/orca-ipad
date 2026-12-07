@@ -402,7 +402,7 @@ export const useAiCatalogStore = create<AiCatalogStoreState>((set, get) => ({
           settingsApi.listAccounts(false),
           agentLaunchApi.installedAgents(opts?.worktreeId ? { worktreeId: opts.worktreeId } : {}),
           agentLaunchApi.getAgentLaunchSettings(),
-          agentApi.listAgents()
+          agentApi.listRegisteredAgents()
         ])
 
       const connectedMap =
@@ -443,8 +443,8 @@ export const useAiCatalogStore = create<AiCatalogStoreState>((set, get) => ({
       }
 
       const chatSupportedSet = new Set<string>()
-      if (chatAgentsRes.status === 'fulfilled' && Array.isArray(chatAgentsRes.value?.agents)) {
-        for (const a of chatAgentsRes.value.agents) {
+      if (chatAgentsRes.status === 'fulfilled' && Array.isArray(chatAgentsRes.value)) {
+        for (const a of chatAgentsRes.value) {
           if (a?.agent) chatSupportedSet.add(a.agent)
         }
       }

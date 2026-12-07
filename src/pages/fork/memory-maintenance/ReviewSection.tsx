@@ -14,6 +14,7 @@ import {
 } from 'lucide-react';
 import { forkApi } from '@/rpc';
 import { Badge, Button, EmptyState, ErrorBanner, SegmentedControl, cn } from '@/components/ui';
+import { AiProviderModelPicker } from '@/components/AiRunConfigPicker';
 import { ProposalReviewPanel } from './ProposalReviewPanel';
 import {
   MEMORY_MAX_SESSIONS,
@@ -406,24 +407,20 @@ export function ReviewSection({
                 </div>
 
                 <div className="flex flex-wrap items-center gap-2.5 pt-2 border-t border-border/75">
-                  <label className="flex items-center gap-2 text-xs text-muted-foreground flex-1 min-w-[210px]">
+                  <div className="flex items-center gap-2 text-xs text-muted-foreground flex-1 min-w-[230px]">
                     <span className="shrink-0 font-medium text-foreground">Model</span>
-                    <select
-                      value={selectedModel}
-                      onChange={(e) => onSelectModel(e.target.value)}
-                      className="flex-1 h-9 px-3 rounded-xl bg-surface border border-border text-xs text-foreground focus:outline-none focus:ring-2 focus:ring-ring/40 cursor-pointer"
-                    >
-                      {allowedModels.length === 0 ? (
-                        <option value="">No catalog models loaded</option>
-                      ) : (
-                        allowedModels.map((m) => (
-                          <option key={m} value={m}>
-                            {m}
-                          </option>
-                        ))
-                      )}
-                    </select>
-                  </label>
+                    <AiProviderModelPicker
+                      variant="field"
+                      providerId={agent}
+                      showProviderList={false}
+                      showModelPicker={true}
+                      model={selectedModel}
+                      onModelChange={onSelectModel}
+                      allowHostDefaultModel={false}
+                      modelsOverride={allowedModels.map((id) => ({ id, label: id }))}
+                      placeholder="No catalog models loaded"
+                    />
+                  </div>
 
                   <Button
                     size="md"

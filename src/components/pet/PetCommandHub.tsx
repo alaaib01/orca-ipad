@@ -36,6 +36,11 @@ import {
 import type { PetCharacterId } from '@/state';
 import { nativeBridge } from '@/native/bridge';
 import { Badge, Button, IconButton, SegmentedControl, StatusDot, cn } from '@/components/ui';
+import {
+  AiEffortSlider,
+  AiModeDropdown,
+  AiProviderModelPicker,
+} from '@/components/AiRunConfigPicker';
 import { PetAvatar, type PetVisualState } from './PetAvatar';
 import type {
   FloatingPetSnapshot,
@@ -85,6 +90,7 @@ export function PetCommandHub({
   const [inlineReplyByItem, setInlineReplyByItem] = useState<Record<string, string>>({});
   const [answeringItemId, setAnsweringItemId] = useState<string | null>(null);
   const [refineRough, setRefineRough] = useState('');
+  const [refineProvider, setRefineProvider] = useState('claude');
   const [refineModel, setRefineModel] = useState('claude-sonnet-5-5');
   const [refineOut, setRefineOut] = useState('');
   const [refineAssumptions, setRefineAssumptions] = useState<string[]>([]);
@@ -292,53 +298,88 @@ export function PetCommandHub({
         {tab === 'chat' && (
           <div className="flex-1 min-h-0 flex flex-col">
             {/* Compact Context Strip */}
-            <div className="flex items-center justify-between gap-1.5 px-3 py-2 border-b border-border/60 bg-surface/40 shrink-0">
-              <div className="flex items-center gap-1.5 min-w-0 flex-1">
-                <select
-                  aria-label="Chat worktree"
-                  value={chat.worktreeId ?? ''}
-                  onChange={(e) =>
-                    handlers.onSelectChatContext(e.target.value || null, chat.agentId)
-                  }
-                  className="h-6 px-1.5 rounded-[6px] bg-card border border-border text-[10.5px] font-mono text-foreground max-w-[165px] truncate"
-                >
-                  {worktrees.length === 0 && <option value="">No worktree</option>}
-                  {worktrees.map((w) => (
-                    <option key={w.id} value={w.id}>
-                      {w.repoName ? `${w.repoName} / ${w.label}` : w.label}
-                    </option>
-                  ))}
-                </select>
-                <select
-                  aria-label="Chat agent"
-                  value={chat.agentId}
-                  onChange={(e) => handlers.onSelectChatContext(chat.worktreeId, e.target.value)}
-                  className="h-6 px-1.5 rounded-[6px] bg-card border border-border text-[10.5px] font-mono text-foreground"
-                >
-                  <option value="claude">Claude</option>
-                  <option value="codex">Codex</option>
-                  <option value="antigravity">AGY</option>
-                  <option value="gemini">Gemini</option>
-                </select>
+            <div className="px-3 py-2 border-b border-border/60 bg-surface/40 shrink-0 space-y-1.5">
+              <div className="flex items-center justify-between gap-1.5">
+                <div className="flex items-center gap-1.5 min-w-0 flex-1">
+                  <select
+                    aria-label="Chat worktree"
+                    value={chat.worktreeId ?? ''}
+                    onChange={(e) =>
+                      handlers.onSelectChatContext(e.target.value || null, chat.agentId)
+                    }
+                    className="h-6 px-1.5 rounded-[6px] bg-card border border-border text-[10.5px] font-mono text-foreground max-w-[130px] truncate"
+                  >
+                    {worktrees.length === 0 && <option value="">No worktree</option>}
+                    {worktrees.map((w) => (
+                      <option key={w.id} value={w.id}>
+                        {w.repoName ? `${w.repoName} / ${w.label}` : w.label}
+                      </option>
+                    ))}
+                  </select>
+                  <AiProviderModelPicker
+                    variant="compact"
+                    providerId={chat.agentId}
+                    providerLocked={Boolean(chat.sessionId)}
+                    onProviderChange={(nextAgent) =>
+                      handlers.onSelectChatContext(chat.worktreeId, nextAgent)
+                    }
+                    model={chat.model}
+                    onModelChange={(nextModel) =>
+                      void handlers.onUpdateChatConfig({ model: nextModel })
+                    }
+                    providersOverride={snapshot.providers}
+                    modelsOverride={snapshot.modelsByProvider?.[chat.agentId]}
+                    worktreeId={chat.worktreeId ?? undefined}
+                    className="min-w-0 flex-1 max-w-[190px]"
+                  />
+                </div>
+                <div className="flex items-center gap-1 shrink-0">
+                  <IconButton
+                    label="New chat thread"
+                    size="xs"
+                    onClick={() => handlers.onResetChat(chat.worktreeId, chat.agentId)}
+                  >
+                    <Plus className="w-3 h-3" />
+                  </IconButton>
+                  <IconButton
+                    label="Open this chat in main Nexora window"
+                    size="xs"
+                    onClick={() => {
+                      handlers.onPopOutChatToMain();
+                      onClose();
+                    }}
+                  >
+                    <ExternalLink className="w-3 h-3" />
+                  </IconButton>
+                </div>
               </div>
-              <div className="flex items-center gap-1 shrink-0">
-                <IconButton
-                  label="New chat thread"
-                  size="xs"
-                  onClick={() => handlers.onResetChat(chat.worktreeId, chat.agentId)}
-                >
-                  <Plus className="w-3 h-3" />
-                </IconButton>
-                <IconButton
-                  label="Open this chat in main Nexora window"
-                  size="xs"
-                  onClick={() => {
-                    handlers.onPopOutChatToMain();
-                    onClose();
-                  }}
-                >
-                  <ExternalLink className="w-3 h-3" />
-                </IconButton>
+
+              {/* Effort Slider + Mode Dropdown row */}
+              <div className="flex items-center justify-between gap-1.5 flex-wrap">
+                <AiEffortSlider
+                  variant="compact"
+                  value={chat.effort || 'medium'}
+                  onChange={(nextEffort) =>
+                    void handlers.onUpdateChatConfig({ effort: nextEffort })
+                  }
+                  choices={
+                    snapshot.modelsByProvider?.[chat.agentId]?.find((m) => m.id === chat.model)
+                      ?.chatEfforts ??
+                    snapshot.modelsByProvider?.[chat.agentId]?.find((m) => m.id === chat.model)
+                      ?.efforts
+                  }
+                />
+                <AiModeDropdown
+                  variant="compact"
+                  interactionMode={chat.interactionMode || 'default'}
+                  onInteractionModeChange={(next) =>
+                    void handlers.onUpdateChatConfig({ interactionMode: next })
+                  }
+                  permissionMode={chat.permissionMode || 'own'}
+                  onPermissionModeChange={(next) =>
+                    void handlers.onUpdateChatConfig({ permissionMode: next })
+                  }
+                />
               </div>
             </div>
 
@@ -1035,16 +1076,20 @@ export function PetCommandHub({
               <div className="text-[11px] text-muted-foreground">
                 Refines against active repo & auto-copies to clipboard.
               </div>
-              <select
-                aria-label="Target model"
-                value={refineModel}
-                onChange={(e) => setRefineModel(e.target.value)}
-                className="h-6 px-1.5 rounded-[6px] bg-surface border border-border text-[10.5px] font-mono text-foreground"
-              >
-                <option value="claude-sonnet-5-5">Claude</option>
-                <option value="gpt-5.4">Codex</option>
-                <option value="gemini-2.5-pro">AGY</option>
-              </select>
+              <AiProviderModelPicker
+                variant="compact"
+                providerId={refineProvider}
+                onProviderChange={(next) => {
+                  setRefineProvider(next);
+                  const first = snapshot.modelsByProvider?.[next]?.[0]?.id;
+                  if (first) setRefineModel(first);
+                }}
+                model={refineModel}
+                onModelChange={(m) => setRefineModel(m || 'claude-sonnet-5-5')}
+                allowHostDefaultModel={false}
+                providersOverride={snapshot.providers}
+                modelsOverride={snapshot.modelsByProvider?.[refineProvider]}
+              />
             </div>
 
             <textarea

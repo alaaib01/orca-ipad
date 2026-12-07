@@ -27,6 +27,7 @@ import {
   SegmentedControl,
   cn,
 } from '@/components/ui';
+import { AiProviderModelPicker } from '@/components/AiRunConfigPicker';
 import {
   HANDOFF_FIELDS,
   HANDOFF_FIELD_LABELS,
@@ -656,24 +657,20 @@ export function SessionsSection({
                     the Workbench.
                   </p>
                 </div>
-                <label className="flex items-center gap-2 text-xs shrink-0">
-                  <span className="font-medium text-foreground">Summary Model</span>
-                  <select
-                    value={selectedModel}
-                    onChange={(e) => onSelectModel(e.target.value)}
-                    className="h-9 px-3 rounded-xl bg-surface border border-border text-xs text-foreground focus:outline-none focus:ring-2 focus:ring-ring/40 cursor-pointer max-w-[240px]"
-                  >
-                    {allowedModels.length === 0 ? (
-                      <option value="">No catalog models</option>
-                    ) : (
-                      allowedModels.map((m) => (
-                        <option key={m} value={m}>
-                          {m}
-                        </option>
-                      ))
-                    )}
-                  </select>
-                </label>
+                <div className="flex items-center gap-2 text-xs shrink-0 min-w-[230px]">
+                  <span className="font-medium text-foreground shrink-0">Summary Model</span>
+                  <AiProviderModelPicker
+                    variant="field"
+                    providerId={agent}
+                    showProviderList={false}
+                    showModelPicker={true}
+                    model={selectedModel}
+                    onModelChange={onSelectModel}
+                    allowHostDefaultModel={false}
+                    modelsOverride={allowedModels.map((id) => ({ id, label: id }))}
+                    placeholder="No catalog models"
+                  />
+                </div>
               </div>
 
               {handoffError && (

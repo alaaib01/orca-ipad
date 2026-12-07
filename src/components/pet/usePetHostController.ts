@@ -12,6 +12,7 @@ import {
 import type { RpcSubscriptionHandle } from '@/protocol/rpc-client';
 import {
   resolveWorktreeSelector,
+  useAiCatalog,
   useConnectionStore,
   useUiStore,
   useWorkbenchStore,
@@ -25,6 +26,7 @@ import type {
   FloatingPetSnapshot,
   PetActionHandlers,
   PetAttentionItem,
+  PetChatConfigPatch,
   PetChatMessage,
   PetChatSnapshot,
   PetFocusTimerState,
@@ -118,7 +120,17 @@ export function usePetHostController(): PetHostControllerResult {
   const [chatSessionId, setChatSessionId] = useState<string | null>(null);
   const [chatWorktreeId, setChatWorktreeId] = useState<string | null>(activeWorktreeId);
   const [chatAgentId, setChatAgentId] = useState<string>(defaultAgent || 'claude');
+  const [chatModel, setChatModel] = useState<string>('');
+  const [chatEffort, setChatEffort] = useState<string>('medium');
+  const [chatInteractionMode, setChatInteractionMode] = useState<'default' | 'plan'>('default');
+  const [chatPermissionMode, setChatPermissionMode] = useState<string>('own');
   const [chatError, setChatError] = useState<string | null>(null);
+
+  const aiCatalog = useAiCatalog({
+    activeProvider: chatAgentId,
+    worktreeId: chatWorktreeId ?? activeWorktreeId ?? undefined,
+    enabled: connectionStatus === 'connected',
+  });
   const [chatServerWorking, setChatServerWorking] = useState<boolean | null>(null);
   const [optimisticMsgs, setOptimisticMsgs] = useState<PetChatMessage[]>([]);
   const [journalTick, setJournalTick] = useState(0);
@@ -512,6 +524,10 @@ export function usePetHostController(): PetHostControllerResult {
       worktreeId: selectedChatWorktree?.id ?? null,
       cwd: selectedChatWorktree?.cwd ?? activeWorktreePath ?? '',
       agentId: chatAgentId,
+      model: chatModel,
+      effort: chatEffort,
+      interactionMode: chatInteractionMode,
+      permissionMode: chatPermissionMode,
       streaming: projection.streaming,
       error: chatError,
       messages: messages.slice(-40),
@@ -558,6 +574,10 @@ export function usePetHostController(): PetHostControllerResult {
     selectedChatWorktree,
     activeWorktreePath,
     chatAgentId,
+    chatModel,
+    chatEffort,
+    chatInteractionMode,
+    chatPermissionMode,
     chatError,
   ]);
 
@@ -864,6 +884,12 @@ export function usePetHostController(): PetHostControllerResult {
             worktree: wtSelector,
             agent: targetAgent,
             prompt: clean,
+            ...(chatModel ? { model: chatModel } : {}),
+            ...(chatEffort ? { effort: chatEffort } : {}),
+            ...(chatInteractionMode === 'plan' ? { interactionMode: 'plan' } : {}),
+            ...(chatPermissionMode && chatPermissionMode !== 'own'
+              ? { permissionMode: chatPermissionMode }
+              : {}),
           });
           setChatSessionId(created.sessionId ?? created.id ?? null);
           setChatWorktreeId(targetWt?.id ?? null);
@@ -890,6 +916,10 @@ export function usePetHostController(): PetHostControllerResult {
       activeWorktreeId,
       worktreeOptions,
       chatAgentId,
+      chatModel,
+      chatEffort,
+      chatInteractionMode,
+      chatPermissionMode,
       defaultAgent,
       chatSessionId,
       activeWorktreePath,
@@ -924,11 +954,44 @@ export function usePetHostController(): PetHostControllerResult {
 
   const handleSelectChatContext = useCallback(
     (wtId: string | null, agId: string) => {
+      if (agId !== chatAgentId) {
+        setChatModel('');
+        void aiCatalog.ensureModels(agId);
+      }
       if (wtId !== chatWorktreeId || agId !== chatAgentId) {
         handleResetChat(wtId, agId);
       }
     },
-    [chatWorktreeId, chatAgentId, handleResetChat]
+    [chatWorktreeId, chatAgentId, handleResetChat, aiCatalog]
+  );
+
+  const handleUpdateChatConfig = useCallback(
+    async (patch: PetChatConfigPatch) => {
+      if (patch.model !== undefined) setChatModel(patch.model);
+      if (patch.effort !== undefined) setChatEffort(patch.effort);
+      if (patch.interactionMode !== undefined) setChatInteractionMode(patch.interactionMode);
+      if (patch.permissionMode !== undefined) setChatPermissionMode(patch.permissionMode);
+
+      if (!chatSessionId) return;
+      try {
+        const entries: Array<[string, string]> = [];
+        if (patch.model !== undefined && patch.model) entries.push(['model', patch.model]);
+        if (patch.effort !== undefined && patch.effort) entries.push(['effort', patch.effort]);
+        if (patch.interactionMode !== undefined) {
+          entries.push(['interactionMode', patch.interactionMode]);
+        }
+        if (patch.permissionMode !== undefined) {
+          entries.push(['permissionMode', patch.permissionMode]);
+        }
+        for (const [k, v] of entries) {
+          const res = await agentApi.setOption(chatSessionId, k, v, chatFenceRef.current);
+          if (typeof res.fence === 'number') chatFenceRef.current = res.fence;
+        }
+      } catch (err) {
+        setChatError(err instanceof Error ? err.message : 'Failed to update chat options');
+      }
+    },
+    [chatSessionId]
   );
 
   // Attach any existing live remote session directly into the Pet Chat (without opening main app!)
@@ -1279,6 +1342,7 @@ export function usePetHostController(): PetHostControllerResult {
       onCancelChat: handleCancelChat,
       onResetChat: handleResetChat,
       onSelectChatContext: handleSelectChatContext,
+      onUpdateChatConfig: handleUpdateChatConfig,
       onRespondApproval: handleRespondApproval,
       onRespondQuestion: handleRespondQuestion,
       onPopOutChatToMain: handlePopOutChatToMain,
@@ -1304,6 +1368,7 @@ export function usePetHostController(): PetHostControllerResult {
       handleCancelChat,
       handleResetChat,
       handleSelectChatContext,
+      handleUpdateChatConfig,
       handleRespondApproval,
       handleRespondQuestion,
       handlePopOutChatToMain,
@@ -1340,6 +1405,8 @@ export function usePetHostController(): PetHostControllerResult {
       chat: chatSnapshot,
       vitals,
       timer,
+      providers: aiCatalog.providers,
+      modelsByProvider: aiCatalog.modelsByProvider,
     }),
     [
       theme,
@@ -1356,6 +1423,8 @@ export function usePetHostController(): PetHostControllerResult {
       chatSnapshot,
       vitals,
       timer,
+      aiCatalog.providers,
+      aiCatalog.modelsByProvider,
     ]
   );
 
@@ -1422,6 +1491,10 @@ export function usePetHostController(): PetHostControllerResult {
                 typeof action.worktreeId === 'string' ? action.worktreeId : null,
                 String(action.agentId ?? 'claude')
               );
+              reply({ ok: true });
+              break;
+            case 'updateChatConfig':
+              await h.onUpdateChatConfig((action.patch ?? {}) as PetChatConfigPatch);
               reply({ ok: true });
               break;
             case 'attachSession':

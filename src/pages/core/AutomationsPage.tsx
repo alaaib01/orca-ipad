@@ -11,8 +11,12 @@ import {
   cn,
 } from '@/components/ui';
 import { PageFrame, extractList } from '../PageShell';
-
-const AGENT_OPTIONS = ['claude', 'codex', 'gemini', 'opencode'];
+import {
+  AiEffortSlider,
+  AiModeDropdown,
+  AiProviderModelPicker,
+} from '@/components/AiRunConfigPicker';
+import { useAiCatalog } from '@/state';
 
 export function AutomationsPage() {
   const [items, setItems] = useState<AutomationSummary[]>([]);
@@ -25,8 +29,19 @@ export function AutomationsPage() {
   const [createOpen, setCreateOpen] = useState(false);
   const [newName, setNewName] = useState('');
   const [newAgentId, setNewAgentId] = useState('claude');
+  const [newModel, setNewModel] = useState('');
+  const [newEffort, setNewEffort] = useState('');
+  const [newMode, setNewMode] = useState('');
   const [newRrule, setNewRrule] = useState('FREQ=DAILY;BYHOUR=9;BYMINUTE=0');
   const [newPrompt, setNewPrompt] = useState('');
+
+  const catalog = useAiCatalog({
+    activeProvider: newAgentId,
+    enabled: createOpen,
+  });
+  const selectedAutomationModel = (catalog.modelsByProvider[newAgentId] ?? []).find(
+    (m) => m.id === newModel
+  );
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -104,12 +119,18 @@ export function AutomationsPage() {
         name: newName.trim(),
         prompt: newPrompt.trim(),
         agentId: newAgentId,
+        ...(newModel ? { model: newModel } : {}),
+        ...(newEffort ? { effort: newEffort } : {}),
+        ...(newMode ? { permissionMode: newMode } : {}),
         rrule: newRrule.trim() || undefined,
         dtstart: new Date().toISOString(),
         enabled: true,
       });
       setCreateOpen(false);
       setNewName('');
+      setNewModel('');
+      setNewEffort('');
+      setNewMode('');
       setNewPrompt('');
       await load();
     } catch (err) {
@@ -328,31 +349,50 @@ export function AutomationsPage() {
         }
       >
         <form onSubmit={(e) => void handleCreate(e)} className="space-y-3.5">
+          <div className="space-y-1.5">
+            <label className="text-xs font-medium text-foreground">Name</label>
+            <input
+              value={newName}
+              onChange={(e) => setNewName(e.target.value)}
+              placeholder="Nightly test & triage"
+              className="w-full h-10 px-3 rounded-[10px] bg-surface border border-border text-xs text-foreground focus:outline-none focus:ring-2 focus:ring-ring/40"
+            />
+          </div>
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <div className="space-y-1.5">
-              <label className="text-xs font-medium text-foreground">Name</label>
-              <input
-                value={newName}
-                onChange={(e) => setNewName(e.target.value)}
-                placeholder="Nightly test & triage"
-                className="w-full h-10 px-3 rounded-[10px] bg-surface border border-border text-xs text-foreground focus:outline-none focus:ring-2 focus:ring-ring/40"
+              <label className="text-xs font-medium text-foreground">
+                AI Provider & Model
+              </label>
+              <AiProviderModelPicker
+                variant="field"
+                providerId={newAgentId}
+                onProviderChange={(next) => {
+                  setNewAgentId(next);
+                  setNewModel('');
+                }}
+                model={newModel}
+                onModelChange={setNewModel}
+                allowHostDefaultModel={true}
               />
             </div>
             <div className="space-y-1.5">
-              <label className="text-xs font-medium text-foreground">Agent</label>
-              <select
-                value={newAgentId}
-                onChange={(e) => setNewAgentId(e.target.value)}
-                className="w-full h-10 px-3 rounded-[10px] bg-surface border border-border text-xs text-foreground focus:outline-none focus:ring-2 focus:ring-ring/40"
-              >
-                {AGENT_OPTIONS.map((a) => (
-                  <option key={a} value={a}>
-                    {a}
-                  </option>
-                ))}
-              </select>
+              <label className="text-xs font-medium text-foreground">
+                Mode & Permissions
+              </label>
+              <AiModeDropdown
+                variant="field"
+                mode={newMode}
+                onModeChange={setNewMode}
+              />
             </div>
           </div>
+          <AiEffortSlider
+            variant="inline"
+            value={newEffort}
+            onChange={setNewEffort}
+            includeDefault={true}
+            choices={selectedAutomationModel?.efforts ?? selectedAutomationModel?.chatEfforts}
+          />
           <div className="space-y-1.5">
             <label className="text-xs font-medium text-foreground">
               RRULE Schedule
