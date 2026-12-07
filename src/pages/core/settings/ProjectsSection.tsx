@@ -457,7 +457,7 @@ export function ProjectsSection({ ctrl }: { ctrl: HostSettingsController }) {
                   }
                 >
                   <DynamicIcon
-                    name={typeof raw.repoIcon === 'string' ? raw.repoIcon : undefined}
+                    name={raw.repoIcon}
                     className="w-4 h-4"
                     fallback={repo.kind === 'folder' ? Folder : FolderGit2}
                   />
