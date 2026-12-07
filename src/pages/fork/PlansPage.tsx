@@ -294,7 +294,8 @@ export function PlansPage() {
       if (seq !== listReqSeq.current) return;
       const list = extractRawList(res)
         .map(normalizePlanSummary)
-        .filter((p): p is ForkPlanSummary => p !== null);
+        .filter((p): p is ForkPlanSummary => p !== null)
+        .sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
       setPlans(list);
 
       const currentId = selectedIdRef.current;
