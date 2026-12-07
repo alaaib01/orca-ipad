@@ -395,24 +395,38 @@ export function PlanTasksTab({
                         <div className="flex items-center gap-1.5 shrink-0">
                           {readOnly ? (
                             <Badge variant={TASK_STATUS_BADGE[task.status]}>
-                              {TASK_STATUS_LABELS[task.status]}
+                              <span
+                                className={cn(
+                                  'w-1.5 h-1.5 rounded-full',
+                                  TASK_STATUS_DOT[task.status],
+                                )}
+                              />
+                              <span>{TASK_STATUS_LABELS[task.status]}</span>
                             </Badge>
                           ) : (
-                            <select
-                              aria-label={`Status for ${task.title}`}
-                              disabled={busy}
-                              value={task.status}
-                              onChange={(e) =>
-                                void onChangeStatus(task, e.target.value as ForkTaskStatus)
-                              }
-                              className="h-7 rounded-md border border-border bg-surface px-2 text-[11px] text-foreground focus:outline-none focus:ring-2 focus:ring-ring/40"
-                            >
-                              {FORK_TASK_STATUSES.map((s) => (
-                                <option key={s} value={s}>
-                                  {TASK_STATUS_LABELS[s]}
-                                </option>
-                              ))}
-                            </select>
+                            <div className="inline-flex items-center gap-1.5 h-7 pl-2 pr-1 rounded-md border border-border bg-surface">
+                              <span
+                                className={cn(
+                                  'w-1.5 h-1.5 rounded-full shrink-0',
+                                  TASK_STATUS_DOT[task.status],
+                                )}
+                              />
+                              <select
+                                aria-label={`Status for ${task.title}`}
+                                disabled={busy}
+                                value={task.status}
+                                onChange={(e) =>
+                                  void onChangeStatus(task, e.target.value as ForkTaskStatus)
+                                }
+                                className="bg-transparent text-[11px] font-medium text-foreground pr-1 focus:outline-none cursor-pointer disabled:opacity-45"
+                              >
+                                {FORK_TASK_STATUSES.map((s) => (
+                                  <option key={s} value={s}>
+                                    {TASK_STATUS_LABELS[s]}
+                                  </option>
+                                ))}
+                              </select>
+                            </div>
                           )}
                           {!readOnly && (
                             <Button

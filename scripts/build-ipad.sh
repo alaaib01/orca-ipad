@@ -4,14 +4,20 @@ set -euo pipefail
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 SKIP_WEB=false
 BUILD_SIM=false
+BUILD_MAC=false
 
 for arg in "$@"; do
   case "$arg" in
     --skip-web) SKIP_WEB=true ;;
     --sim) BUILD_SIM=true ;;
+    --mac) BUILD_MAC=true ;;
+    --all)
+      BUILD_SIM=true
+      BUILD_MAC=true
+      ;;
     *)
       echo "Unknown option: $arg" >&2
-      echo "Usage: $0 [--skip-web] [--sim]" >&2
+      echo "Usage: $0 [--skip-web] [--sim] [--mac] [--all]" >&2
       exit 1
       ;;
   esac
@@ -46,4 +52,19 @@ if [ "$BUILD_SIM" = true ]; then
     CODE_SIGNING_ALLOWED=NO \
     build
   echo "[orca-ipad] iOS Simulator build succeeded."
+fi
+
+if [ "$BUILD_MAC" = true ]; then
+  echo "[orca-ipad] Building native macOS OrcaMac (Orca.app)..."
+  MAC_DERIVED="$ROOT_DIR/dist/macos-derived"
+  xcodebuild \
+    -project "$ROOT_DIR/ios/OrcaIPad.xcodeproj" \
+    -scheme OrcaMac \
+    -sdk macosx \
+    -configuration Release \
+    -derivedDataPath "$MAC_DERIVED" \
+    CODE_SIGNING_ALLOWED=NO \
+    build
+  APP_PATH="$MAC_DERIVED/Build/Products/Release/Orca.app"
+  echo "[orca-ipad] macOS build succeeded: $APP_PATH"
 fi

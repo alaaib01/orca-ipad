@@ -160,9 +160,18 @@ function asPlanStatus(value: unknown): ForkPlanStatus {
 }
 
 function asTaskStatus(value: unknown): ForkTaskStatus {
-  const s = safeStr(value);
+  const s = safeStr(value).trim().toLowerCase().replace(/_/g, '-');
   if ((FORK_TASK_STATUSES as readonly string[]).includes(s)) {
     return s as ForkTaskStatus;
+  }
+  if (s === 'inprogress' || s === 'active' || s === 'working' || s === 'running') {
+    return 'in-progress';
+  }
+  if (s === 'completed' || s === 'complete' || s === 'closed' || s === 'resolved') {
+    return 'done';
+  }
+  if (s === 'blocked' || s === 'stuck' || s === 'failed') {
+    return 'blocked';
   }
   return 'open';
 }

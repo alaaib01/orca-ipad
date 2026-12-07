@@ -135,36 +135,56 @@ export function PlanBoardTab({
                           </div>
                         </button>
 
-                        {/* Quick one-tap touch-friendly status moves + Run */}
-                        {!readOnly && (
-                          <div className="flex flex-wrap items-center justify-between gap-1 pt-2 border-t border-border/60">
-                            <div className="flex flex-wrap items-center gap-1">
-                              {FORK_TASK_STATUSES.filter((s) => s !== task.status).map((target) => (
-                                <button
-                                  key={target}
-                                  type="button"
-                                  disabled={busy}
-                                  onClick={() => void onMoveStatus(task, target)}
-                                  className="inline-flex items-center gap-1 px-2 py-1 rounded-md border border-border bg-surface/70 text-[10.5px] font-medium text-muted-foreground hover-surface hover-text-fg active:scale-[0.97] transition-all cursor-pointer disabled:opacity-45"
-                                  title={`Move to ${TASK_STATUS_LABELS[target]}`}
-                                >
-                                  <span className={cn('w-1.5 h-1.5 rounded-full', TASK_STATUS_DOT[target])} />
-                                  <span>{TASK_STATUS_LABELS[target]}</span>
-                                </button>
-                              ))}
+                        {/* Task's actual current state (editable single picker) + Run */}
+                        <div className="flex items-center justify-between gap-2 pt-2 border-t border-border/60">
+                          {readOnly ? (
+                            <Badge variant={TASK_STATUS_BADGE[task.status]}>
+                              <span
+                                className={cn(
+                                  'w-1.5 h-1.5 rounded-full',
+                                  TASK_STATUS_DOT[task.status],
+                                )}
+                              />
+                              <span>{TASK_STATUS_LABELS[task.status]}</span>
+                            </Badge>
+                          ) : (
+                            <div className="inline-flex items-center gap-1.5 h-7 pl-2 pr-1 rounded-md border border-border bg-surface/80">
+                              <span
+                                className={cn(
+                                  'w-1.5 h-1.5 rounded-full shrink-0',
+                                  TASK_STATUS_DOT[task.status],
+                                )}
+                              />
+                              <select
+                                aria-label={`Status for ${task.title}`}
+                                disabled={busy}
+                                value={task.status}
+                                onChange={(e) =>
+                                  void onMoveStatus(task, e.target.value as ForkTaskStatus)
+                                }
+                                className="bg-transparent text-[11px] font-medium text-foreground pr-1 focus:outline-none cursor-pointer disabled:opacity-45"
+                              >
+                                {FORK_TASK_STATUSES.map((s) => (
+                                  <option key={s} value={s}>
+                                    {TASK_STATUS_LABELS[s]}
+                                  </option>
+                                ))}
+                              </select>
                             </div>
+                          )}
+                          {!readOnly && (
                             <button
                               type="button"
                               disabled={busy}
                               onClick={() => onRunTask(task)}
-                              className="inline-flex items-center gap-1 px-2 py-1 rounded-md border border-ai-action/30 bg-ai-action/10 text-[10.5px] font-medium text-ai-action hover:bg-ai-action/20 cursor-pointer disabled:opacity-45"
+                              className="inline-flex items-center gap-1 px-2 py-1 rounded-md border border-ai-action/30 bg-ai-action/10 text-[10.5px] font-medium text-ai-action hover:bg-ai-action/20 cursor-pointer disabled:opacity-45 shrink-0"
                               title="Run task"
                             >
                               <Play className="w-2.5 h-2.5" />
                               <span>Run</span>
                             </button>
-                          </div>
-                        )}
+                          )}
+                        </div>
                       </div>
                     ))}
                   </div>

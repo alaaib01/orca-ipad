@@ -1,13 +1,26 @@
 import ObjectiveC
 import SwiftUI
-import UIKit
 import WebKit
+
+#if os(iOS)
+import UIKit
+#elseif os(macOS)
+import AppKit
+#endif
 
 /// Observable coordinator owning the live WKWebView + NativeBridge so SwiftUI
 /// scene lifecycle and hardware keyboard commands can forward events directly.
 final class WebViewCoordinator: NSObject, ObservableObject, WKNavigationDelegate, WKUIDelegate {
     let bridge = NativeBridge()
     weak var webView: WKWebView?
+
+    private func openExternal(_ url: URL) {
+        #if os(iOS)
+        UIApplication.shared.open(url)
+        #elseif os(macOS)
+        NSWorkspace.shared.open(url)
+        #endif
+    }
 
     func webView(
         _ webView: WKWebView,
@@ -25,7 +38,7 @@ final class WebViewCoordinator: NSObject, ObservableObject, WKNavigationDelegate
         if navigationAction.navigationType == .linkActivated,
            let scheme = url.scheme?.lowercased(),
            scheme == "http" || scheme == "https" {
-            UIApplication.shared.open(url)
+            openExternal(url)
             decisionHandler(.cancel)
             return
         }
@@ -41,7 +54,7 @@ final class WebViewCoordinator: NSObject, ObservableObject, WKNavigationDelegate
         if let url = navigationAction.request.url,
            let scheme = url.scheme?.lowercased(),
            scheme == "http" || scheme == "https" {
-            UIApplication.shared.open(url)
+            openExternal(url)
         }
         return nil
     }
@@ -72,6 +85,8 @@ final class WebViewCoordinator: NSObject, ObservableObject, WKNavigationDelegate
         }
     }
 }
+
+#if os(iOS)
 
 /// Full-bleed WKWebView host configured for iPadOS 17+ Split View, Slide Over,
 /// Stage Manager, hardware keyboard, and keyboardLayoutGuide viewport resizing.
@@ -114,6 +129,12 @@ final class WebViewHostController: UIViewController {
         config.websiteDataStore = .default()
         config.allowsInlineMediaPlayback = true
         config.setURLSchemeHandler(AppSchemeHandler(), forURLScheme: AppSchemeHandler.scheme)
+        let platformScript = WKUserScript(
+            source: "window.__orcaPlatform = 'ipados';",
+            injectionTime: .atDocumentStart,
+            forMainFrameOnly: true
+        )
+        config.userContentController.addUserScript(platformScript)
         config.userContentController.add(coordinator.bridge, name: NativeBridge.handlerName)
 
         let web = WKWebView(frame: .zero, configuration: config)
@@ -179,3 +200,50 @@ final class WebViewHostController: UIViewController {
         webView?.configuration.userContentController.removeScriptMessageHandler(forName: NativeBridge.handlerName)
     }
 }
+
+#elseif os(macOS)
+
+/// Native macOS AppKit WKWebView host sharing the exact bundled web app,
+/// custom `orca-ipad://app/` scheme, E2EE v2 transport, Keychain, and NativeBridge.
+struct WebViewContainer: NSViewRepresentable {
+    @ObservedObject var coordinator: WebViewCoordinator
+
+    func makeNSView(context: Context) -> WKWebView {
+        let config = WKWebViewConfiguration()
+        config.websiteDataStore = .default()
+        config.setURLSchemeHandler(AppSchemeHandler(), forURLScheme: AppSchemeHandler.scheme)
+        let platformScript = WKUserScript(
+            source: "window.__orcaPlatform = 'macos';",
+            injectionTime: .atDocumentStart,
+            forMainFrameOnly: true
+        )
+        config.userContentController.addUserScript(platformScript)
+        config.userContentController.add(coordinator.bridge, name: NativeBridge.handlerName)
+        #if DEBUG
+        config.preferences.setValue(true, forKey: "developerExtrasEnabled")
+        #endif
+
+        let web = WKWebView(frame: .zero, configuration: config)
+        #if DEBUG
+        web.isInspectable = true
+        #endif
+        web.allowsBackForwardNavigationGestures = false
+        web.setValue(false, forKey: "drawsBackground")
+        web.navigationDelegate = coordinator
+        web.uiDelegate = coordinator
+
+        coordinator.webView = web
+        coordinator.bridge.webView = web
+
+        web.load(URLRequest(url: AppSchemeHandler.appURL))
+        return web
+    }
+
+    func updateNSView(_ nsView: WKWebView, context: Context) {}
+
+    static func dismantleNSView(_ nsView: WKWebView, coordinator: ()) {
+        nsView.configuration.userContentController.removeScriptMessageHandler(forName: NativeBridge.handlerName)
+    }
+}
+
+#endif

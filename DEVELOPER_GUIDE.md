@@ -6,7 +6,7 @@ This guide equips AI coding agents (and engineers) to safely enhance, debug, and
 
 ## 1. Core Architecture & Product Contract
 
-**Orca for iPad** is a native iPadOS 17+ SwiftUI + `WKWebView` workstation connecting to a **single remote Orca host** (`orca-new` Desktop or headless `orcad` / `orca serve`).
+**Orca for iPad & macOS** is a native SwiftUI + `WKWebView` workstation with two native targets (`OrcaIPad` for iPadOS 17+ and `OrcaMac` for macOS 14+) connecting to a **single remote Orca host** (`orca-new` Desktop or headless `orcad` / `orca serve`).
 
 - **Remote-only execution**: All PTY terminals, AI coding agents, provider auth/quotas, git/worktree operations, filesystem reads/writes, and private fork workflows execute on the remote host and survive iPad disconnect or suspension.
 - **Source of truth**: `/Volumes/dev/orca-new` is the authoritative backend contract (Zod schemas, RPC handlers, binary terminal framing, and desktop UX parity). Read `/Volumes/dev/orca-new` to verify wire schemas, **never modify `/Volumes/dev/orca-new`** unless the user explicitly asks for host-side changes.
@@ -37,7 +37,7 @@ flowchart LR
 | **Core Pages** | `src/pages/core/` | `TasksPage`, `ActivityPage`, `AutomationsPage`, `ArtifactsPage`, `SkillsPage`, `PluginsPage`, `SpacePage`, `BotsPage`, `SettingsPage` |
 | **Private Fork Pages (9)** | `src/pages/fork/` | `GitControlPage` (`git-control/*`), `PlansPage` (`plans/*`), `ReportsPage` (`reports/*`), `OrchestraPage` (`orchestra/*`), `SkillsContextPage` (`skills-context/*`), `MemoryMaintenancePage` (`memory-maintenance/*`), `PromptRefinerPage`, `UsagePage` (`usage/*`), `MasteryPage` |
 | **Shared UI & Styles** | `src/components/`, `src/styles/` | `ui.tsx` (primitives), `MarkdownView.tsx`, `CodeViewer.tsx`, `DiffViewer.tsx`, `CommandPalette.tsx`, `ErrorBoundary.tsx`, `OrcaLogo.tsx`, `styles/index.css` (Tailwind v4 + Orca tokens) |
-| **Native iPadOS App** | `ios/OrcaIPad/` | `OrcaIPadApp.swift`, `WebViewContainer.swift`, `AppSchemeHandler.swift`, `NativeBridge.swift`, `KeychainStore.swift`, `PushNotificationManager.swift`, `OrcaIPad.entitlements`, `Info.plist` |
+| **Native iPadOS & macOS Apps** | `ios/OrcaIPad/`, `ios/OrcaMac/` | Shared cross-platform Swift (`OrcaIPadApp.swift`, `ContentView.swift`, `WebViewContainer.swift`, `AppSchemeHandler.swift`, `KeychainStore.swift`, `NativeBridge.swift`, `PushNotificationManager.swift`) + per-platform `Info.plist` & entitlements (`OrcaIPad` & `OrcaMac` targets in `OrcaIPad.xcodeproj`) |
 | **Tests & Scripts** | `tests/`, `scripts/` | `tests/protocol.test.ts` (unit), `tests/e2e-orcad.test.ts` (live `orcad` E2E), `scripts/build-ipad.sh`, `scripts/start-test-host.sh` |
 
 **Modularity rule**: Keep top-level pages and panes concise; put feature types, sub-tabs, and modals in a sibling folder (e.g., `src/pages/fork/<feature>/*`, `src/workbench/agent-chat/*`).

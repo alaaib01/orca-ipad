@@ -24,11 +24,12 @@ A complete, production-quality, iPad-first engineering workstation connecting to
   - *iPad Web Parity*: `fork.ipadParity.*` RPCs.
 
 ## 3. Architecture Decisions
-- **Native iPadOS Shell (`ios/OrcaIPad.xcodeproj`)**:
-  - SwiftUI + `WKWebView` serving the bundled app over custom `orca-ipad://app/` `WKURLSchemeHandler` (secure context: `crypto.subtle`, WebSockets, IndexedDB).
-  - Native iOS Keychain storage (`KeychainStore.swift`) for the single remote host pairing record & device signing credentials.
-  - Native bridges (`NativeBridge.swift`): Haptics, iOS Share Sheet, Foreground/Background lifecycle notifications (triggering instant connection verification & terminal recovery), Hardware Keyboard shortcut forwarding (`⌘K`, `⌘T`, `⌘\`, `⌘B`, `⌘I`, `⌘1-5`, `⌘⇧F`).
-  - Supports iPadOS 17+, all orientations, Split View, Slide Over, Stage Manager, Local Network & Tailscale access.
+- **Native iPadOS & macOS Shells (`ios/OrcaIPad.xcodeproj`)**:
+  - Two native targets in one Xcode project: `OrcaIPad` (iPadOS 17+, `com.orca.ipad.workstation`) and `OrcaMac` (macOS 14+, `com.orca.mac.workstation`, outputs `Orca.app`), sharing all 7 cross-platform Swift files (`#if os(iOS)` / `#if os(macOS)`), `Assets.xcassets` (iOS + macOS icon sizes), and `WebBundle`.
+  - SwiftUI + `WKWebView` serving the bundled app over custom `orca-ipad://app/` `WKURLSchemeHandler` (secure context: `crypto.subtle`, WebSockets, IndexedDB) and injecting `window.__orcaPlatform` (`'ipados'` | `'macos'`).
+  - Native Apple Keychain storage (`KeychainStore.swift`) for the single remote host pairing record & device signing credentials.
+  - Native bridges (`NativeBridge.swift`): Haptics (`UIImpactFeedbackGenerator` / `NSHapticFeedbackManager`), Clipboard (`UIPasteboard` / `NSPasteboard`), Share (`UIActivityViewController` / `NSSharingServicePicker`), Lifecycle notifications, and Hardware Keyboard shortcuts (`⌘K`, `⌘T`, `⌘\`, `⌘B`, `⌘I`, `⌘1-5`, `⌘⇧F`).
+  - Supports iPadOS 17+ (Split View, Slide Over, Stage Manager, all 4 orientations) and native macOS 14+ (universal `arm64`/`x86_64`, native menu bar, resizable window, physical keyboard mode without touch accessory bar).
 - **Purpose-Built iPad-First Workstation UI (`src/`)**:
   - React 19 + TypeScript + Vite + Tailwind CSS v4 + Zustand + `@xterm/xterm` (+ fit, webgl, unicode11, web-links) + `tweetnacl` + `lucide-react` + `markdown-it`.
   - **Adaptive 3-Tier Layout**:
@@ -81,9 +82,9 @@ A complete, production-quality, iPad-first engineering workstation connecting to
 
 ## 7. Verification Log
 - `pnpm typecheck` (`tsc --noEmit`): **0 errors**.
-- `pnpm test` (`vitest run`): **19/19 passed** (15 protocol/RPC/task-normalization/terminal-selection unit tests + 4 live `orcad` E2E tests covering real E2EE v2 pairing, `status.get`/`repo.list`/`worktree.list`, normalized `files.readDir`/`files.read`, real remote PTY execution `echo ORCA_IPAD_E2E_VERIFIED` over binary `TerminalStreamFrame` v1, resize, disconnect/reconnect PTY survival, `git.status`/`git.history`, `settings.get`, `agentSession.agents`, and `fork.plans.call`).
+- `pnpm test` (`vitest run`): **22/22 passed** (18 protocol/RPC/task-normalization/terminal-selection/host-sync unit tests + 4 live `orcad` E2E tests covering real E2EE v2 pairing, `status.get`/`repo.list`/`worktree.list`, normalized `files.readDir`/`files.read`, real remote PTY execution `echo ORCA_IPAD_E2E_VERIFIED` over binary `TerminalStreamFrame` v1, resize, disconnect/reconnect PTY survival, `git.status`/`git.history`, `settings.get`, `agentSession.agents`, and `fork.plans.call`).
 - `pnpm build:web` (`vite build`): **Passed** (19 lazy page chunks).
-- `bash scripts/build-ipad.sh --sim` (`xcodebuild` for `iphonesimulator`): **BUILD SUCCEEDED** (0 warnings).
+- `bash scripts/build-ipad.sh --all` (`xcodebuild` for both `OrcaIPad` Simulator and `OrcaMac` native macOS Release): **BUILD SUCCEEDED** (0 Swift warnings).
 - **Latest Fixes**:
   - Fixed `TasksPage` crash-to-empty-screen (Linear `state`/`assignee`/`team` objects and GitHub `assignees`/`number` normalized to primitive-safe `TaskItem`s in `tasksApi`, plus root & per-view `ErrorBoundary`).
   - Rebuilt workspace sidebar as a collapsible **Projects -> Worktrees** hierarchy using `repo.displayName`/`badgeColor`, normalized worktree `displayName`/`branch`/`isMain`, `projectGroup.list`, `folderWorkspace.list`, `worktree.ps` live terminal/agent badges, per-project `+` worktree creation, and project/branch filtering.
@@ -97,6 +98,8 @@ A complete, production-quality, iPad-first engineering workstation connecting to
   - Fixed all **Git Control** RPC ops (`fork.git-control.call`) to pass `cwd` instead of `repoPath` (resolving `invalid input: expected string, received undefined` across Stashes, Reflog, Conflicts, Reviews, Pipelines) and added the full **Worktrees** tab (`worktreesList`, Add Worktree, Prune, Lock/Unlock, Open in Workbench, Inspect Here, Copy Path, confirmed Remove).
   - Fixed and upgraded **Agent Terminal** & **Agent Chat** to full desktop parity (canonical `orca-new` mutation envelopes & SHA-256 fingerprints, fixed `IPAD_CLIENT_CAPABILITIES`, folder/floating worktree selectors, `terminal.updateViewport`/`unsubscribe`/`ensureAgentSession`, `AgentTerminalLauncher`/`RunningTerminalsModal`/`TerminalVaultModal`, and rebuilt `AgentChatPane` with canonical `item.body.*` journal projection, multi-question/approval cards, queued messages rail, rewind/fork, MCP/Context/Goal/Usage/Vault modals, slash/`@` autocomplete, and attachments).
   - Added **Per-Worktree Live Host Session Sync** (`sessionTabsApi` in `src/rpc/index.ts`, per-worktree workbench snapshots & in-place `syncHostTabs` reconciliation in `src/state/workbenchStore.ts`, `useHostSessionSync` in `src/state/hostSessionSync.ts` mounted in `AppShell.tsx`): selecting any worktree automatically displays all open remote host terminals, agent terminals, structured agent chats, and file/diff tabs via live `session.tabs.subscribe` + supplemental `terminal.list` & `agentSession.subscribeStatus`, wakes pending/sleeping host tabs via `session.tabs.activate`, shows live session counts across all worktrees in `ContextSidebar`, and includes a 1-tap Sync Host Tabs button in `WorkbenchLayout`.
+  - Added **native macOS desktop app target (`OrcaMac` → `Orca.app`)** inside `ios/OrcaIPad.xcodeproj` sharing all 7 cross-platform Swift files (`#if os(iOS)` / `#if os(macOS)`), `Assets.xcassets` (macOS + iOS icons), and `WebBundle`, with `window.__orcaPlatform`, `nativeBridge.isNativeMac`, physical-keyboard terminal mode (hiding touch `TerminalAccessoryBar` on Mac), `pnpm build:mac` / `pnpm build:all`, and `OrcaMac.xcscheme`.
+  - Fixed **Plans page task state display** (`PlanBoardTab.tsx`, `PlanTasksTab.tsx`, `plans/types.ts`): replaced the 3-pill strip of *other* statuses on each board task card with a single status control showing only the task's actual current state (with normalized status parsing).
 - **Live Browser & iPad Pro 13-inch (M5) Simulator QA**:
   - Verified live E2EE v2 pairing against `orcad` at `1366×1024` (0 console errors, 0 HTTP errors).
   - Verified Obsidian Studio (dark) & Paper Precision (light) themes (`@custom-variant dark` fixed manual dark-mode toggle), first-class Fork Studio navigation (IconRail pinned Fork Studio popover + 4 flagship shortcuts + ContextSidebar `FORK STUDIO (10)` + CommandPalette), structured AI Usage provider cards, full-height Orchestra layout, and persistent terminal/tab mounting.

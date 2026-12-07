@@ -10,7 +10,9 @@
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
     "test:watch": "vitest",
-    "build:ios": "bash scripts/build-ipad.sh --sim"
+    "build:ios": "bash scripts/build-ipad.sh --sim",
+    "build:mac": "bash scripts/build-ipad.sh --mac",
+    "build:all": "bash scripts/build-ipad.sh --all"
   },
   "dependencies": {
     "@xterm/addon-fit": "^0.10.0",

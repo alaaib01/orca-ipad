@@ -22,9 +22,10 @@ Complete inventory of features discovered in `/Volumes/dev/orca-new` (upstream c
 
 ---
 
-## 2. Native iPadOS App & Workstation UX
+## 2. Native iPadOS & macOS Apps + Workstation UX
 
-- [x] Native SwiftUI + `WKWebView` iPadOS 17+ app (`ios/OrcaIPad.xcodeproj`)
+- [x] Native SwiftUI + `WKWebView` **iPadOS 17+** (`OrcaIPad`) and **macOS 14+** (`OrcaMac` → `Orca.app`) targets sharing one codebase and `WebBundle` in `ios/OrcaIPad.xcodeproj`
+- [x] Platform-aware `nativeBridge` (`isNativeMac`, `isNativeApp`, `platform`): native `NSPasteboard`/`NSSharingServicePicker`/`NSHapticFeedbackManager`/`NSApplication` menu bar on macOS, `UIPasteboard`/`UIActivityViewController`/haptics on iPadOS, and automatic hiding of the touch-only terminal accessory bar on macOS
 - [x] Secure custom URL scheme (`orca-ipad://app/`) via `WKURLSchemeHandler` with path-traversal protection
 - [x] Adaptive 3-tier iPad layout (Compact/Portrait/Slide Over `<=768px`, Standard 11"/mini Landscape `769–1199px`, iPad Pro 13" Landscape `>=1200px`)
 - [x] Split View, Slide Over, and Stage Manager support (`UIRequiresFullScreen = false`, all 4 orientations)

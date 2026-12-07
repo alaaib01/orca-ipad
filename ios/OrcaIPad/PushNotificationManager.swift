@@ -1,6 +1,11 @@
 import Foundation
-import UIKit
 import UserNotifications
+
+#if os(iOS)
+import UIKit
+#elseif os(macOS)
+import AppKit
+#endif
 
 struct PushRegistrationResult {
     let token: String
@@ -8,7 +13,7 @@ struct PushRegistrationResult {
     let bundleId: String
 }
 
-/// Manages iPadOS APNs authorization, remote device token registration,
+/// Manages iPadOS & macOS APNs authorization, remote device token registration,
 /// foreground banner presentation, and notification tap routing.
 final class PushNotificationManager: NSObject, UNUserNotificationCenterDelegate {
     static let shared = PushNotificationManager()
@@ -40,6 +45,14 @@ final class PushNotificationManager: NSObject, UNUserNotificationCenterDelegate 
         UNUserNotificationCenter.current().delegate = self
     }
 
+    private func registerRemoteNotificationsOnMain() {
+        #if os(iOS)
+        UIApplication.shared.registerForRemoteNotifications()
+        #elseif os(macOS)
+        NSApplication.shared.registerForRemoteNotifications()
+        #endif
+    }
+
     func registerForPush(completion: @escaping (Result<PushRegistrationResult, Error>) -> Void) {
         let center = UNUserNotificationCenter.current()
         center.requestAuthorization(options: [.alert, .sound, .badge]) { [weak self] granted, error in
@@ -55,7 +68,7 @@ final class PushNotificationManager: NSObject, UNUserNotificationCenterDelegate 
                 let err = NSError(
                     domain: "OrcaPush",
                     code: 1,
-                    userInfo: [NSLocalizedDescriptionKey: "push_denied: Notifications permission denied in iPad Settings."]
+                    userInfo: [NSLocalizedDescriptionKey: "push_denied: Notifications permission denied in System Settings."]
                 )
                 self.lastError = err.localizedDescription
                 DispatchQueue.main.async {
@@ -64,15 +77,15 @@ final class PushNotificationManager: NSObject, UNUserNotificationCenterDelegate 
                 return
             }
 
-            DispatchQueue.main.async {
+            DispatchQueue.main.async { [weak self] in
+                guard let self else { return }
                 if let cached = self.cachedToken, !cached.isEmpty {
                     completion(.success(PushRegistrationResult(
                         token: cached,
                         apnsEnvironment: self.apnsEnvironment,
                         bundleId: self.bundleId
                     )))
-                    // Still refresh token in the background in case APNs rotated it
-                    UIApplication.shared.registerForRemoteNotifications()
+                    self.registerRemoteNotificationsOnMain()
                     return
                 }
 
@@ -83,7 +96,7 @@ final class PushNotificationManager: NSObject, UNUserNotificationCenterDelegate 
                         let err = NSError(
                             domain: "OrcaPush",
                             code: 2,
-                            userInfo: [NSLocalizedDescriptionKey: "push_timeout: APNs did not return a device token (requires physical iPad or signed Simulator with Push Notifications capability)."]
+                            userInfo: [NSLocalizedDescriptionKey: "push_timeout: APNs did not return a device token (requires a signed build with Push Notifications capability)."]
                         )
                         self.lastError = err.localizedDescription
                         self.flushPending(.failure(err))
@@ -91,7 +104,7 @@ final class PushNotificationManager: NSObject, UNUserNotificationCenterDelegate 
                     self.timeoutWorkItem = work
                     DispatchQueue.main.asyncAfter(deadline: .now() + 15.0, execute: work)
                 }
-                UIApplication.shared.registerForRemoteNotifications()
+                self.registerRemoteNotificationsOnMain()
             }
         }
     }
@@ -124,9 +137,11 @@ final class PushNotificationManager: NSObject, UNUserNotificationCenterDelegate 
             switch settings.authorizationStatus {
             case .authorized: authStr = "authorized"
             case .provisional: authStr = "provisional"
-            case .ephemeral: authStr = "ephemeral"
             case .denied: authStr = "denied"
             case .notDetermined: authStr = "notDetermined"
+            #if os(iOS)
+            case .ephemeral: authStr = "ephemeral"
+            #endif
             @unknown default: authStr = "unknown"
             }
 
@@ -150,11 +165,18 @@ final class PushNotificationManager: NSObject, UNUserNotificationCenterDelegate 
 
     func clearBadge() {
         DispatchQueue.main.async {
+            #if os(iOS)
             if #available(iOS 17.0, *) {
                 UNUserNotificationCenter.current().setBadgeCount(0, withCompletionHandler: nil)
             } else {
                 UIApplication.shared.applicationIconBadgeNumber = 0
             }
+            #elseif os(macOS)
+            NSApplication.shared.dockTile.badgeLabel = nil
+            if #available(macOS 14.0, *) {
+                UNUserNotificationCenter.current().setBadgeCount(0, withCompletionHandler: nil)
+            }
+            #endif
         }
     }
 

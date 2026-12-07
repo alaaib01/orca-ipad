@@ -2007,48 +2007,50 @@ export function TerminalPane({ paneId, tab }: TerminalPaneProps) {
         )}
       </div>
 
-      {/* iPad-First Terminal Touch Accessory Bar */}
-      <TerminalAccessoryBar
-        ctrlArmed={ctrlArmed}
-        altArmed={altArmed}
-        hasSelection={hasSelection}
-        selectMode={showHandles || hasSelection}
-        keyboardOpen={keyboardOpen}
-        copiedFlash={copiedFlash}
-        onToggleCtrl={() => {
-          const next = !ctrlArmedRef.current;
-          ctrlArmedRef.current = next;
-          setCtrlArmed(next);
-        }}
-        onToggleAlt={() => {
-          const next = !altArmedRef.current;
-          altArmedRef.current = next;
-          setAltArmed(next);
-        }}
-        onSendRaw={sendInput}
-        onCopy={handleCopyAction}
-        onPaste={() => void handlePaste()}
-        onToggleSelectMode={handleToggleSelectMode}
-        onClear={() => {
-          clearSelection();
-          xtermRef.current?.clear();
-          if (terminalIdRef.current) {
-            void terminalApi.clearBuffer(terminalIdRef.current).catch(() => {});
-          }
-        }}
-        onFontDelta={(delta) => setFontSize((s) => Math.min(22, Math.max(10, s + delta)))}
-        onToggleKeyboard={() => {
-          if (keyboardOpen) {
-            xtermRef.current?.blur();
-            if (document.activeElement instanceof HTMLElement) {
-              document.activeElement.blur();
+      {/* iPad-First Terminal Touch Accessory Bar (hidden on native macOS with physical keyboard) */}
+      {!nativeBridge.isNativeMac && (
+        <TerminalAccessoryBar
+          ctrlArmed={ctrlArmed}
+          altArmed={altArmed}
+          hasSelection={hasSelection}
+          selectMode={showHandles || hasSelection}
+          keyboardOpen={keyboardOpen}
+          copiedFlash={copiedFlash}
+          onToggleCtrl={() => {
+            const next = !ctrlArmedRef.current;
+            ctrlArmedRef.current = next;
+            setCtrlArmed(next);
+          }}
+          onToggleAlt={() => {
+            const next = !altArmedRef.current;
+            altArmedRef.current = next;
+            setAltArmed(next);
+          }}
+          onSendRaw={sendInput}
+          onCopy={handleCopyAction}
+          onPaste={() => void handlePaste()}
+          onToggleSelectMode={handleToggleSelectMode}
+          onClear={() => {
+            clearSelection();
+            xtermRef.current?.clear();
+            if (terminalIdRef.current) {
+              void terminalApi.clearBuffer(terminalIdRef.current).catch(() => {});
             }
-          } else {
-            xtermRef.current?.focus();
-          }
-        }}
-        fontSize={fontSize}
-      />
+          }}
+          onFontDelta={(delta) => setFontSize((s) => Math.min(22, Math.max(10, s + delta)))}
+          onToggleKeyboard={() => {
+            if (keyboardOpen) {
+              xtermRef.current?.blur();
+              if (document.activeElement instanceof HTMLElement) {
+                document.activeElement.blur();
+              }
+            } else {
+              xtermRef.current?.focus();
+            }
+          }}
+          fontSize={fontSize}
+        />
+      )}
 
       {/* Agent Terminal Launcher Modal */}
       <AgentTerminalLauncher

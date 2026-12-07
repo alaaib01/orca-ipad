@@ -1,6 +1,6 @@
-# Orca for iPad
+# Orca for iPad & macOS
 
-A dedicated, iPad-first engineering workstation for connecting to a **single remote Orca host** (Orca Desktop or headless `orcad` / `orca serve`). All terminals, AI coding agents, provider subscriptions, git/worktree operations, file edits, and private fork workflows execute on the remote host and survive iPad disconnection or suspension.
+A dedicated, native **iPadOS + macOS** engineering workstation for connecting to a **single remote Orca host** (Orca Desktop or headless `orcad` / `orca serve`). All terminals, AI coding agents, provider subscriptions, git/worktree operations, file edits, and private fork workflows execute on the remote host and survive client disconnection or suspension.
 
 See [FEATURES.md](./FEATURES.md) for the complete Orca feature parity checklist, [IMPLEMENTATION.md](./IMPLEMENTATION.md) for architecture and wire-protocol details, and [DEVELOPER_GUIDE.md](./DEVELOPER_GUIDE.md) for the AI agent developer guide.
 
@@ -8,7 +8,7 @@ See [FEATURES.md](./FEATURES.md) for the complete Orca feature parity checklist,
 
 ## Requirements
 
-- **macOS** with **Xcode** (iPadOS 17+ SDK) for building/installing the native iPad app
+- **macOS 14+** with **Xcode** (iPadOS 17+ & macOS 14+ SDKs) for building/installing the native iPad and Mac apps
 - **Node.js 22+** and **pnpm**
 - **iPad** running iPadOS 17+ (with Developer Mode enabled for device installs) or an Xcode **iPad Simulator**
 - **Remote Orca host** reachable over LAN, Tailscale, or localhost (`orca-new` Desktop with *Share this computer*, or `orca serve` / `orcad`)
@@ -63,7 +63,24 @@ xcrun simctl launch "$UDID" com.orca.ipad.workstation
 4. Select your connected iPad as the run destination and press **Run (`⌘R`)**.
 5. Allow the **Local Network** permission prompt on first launch.
 
-### 3. Local Browser Development Preview
+### 3. Build & Run Native macOS App (`Orca.app`)
+
+Builds the shared web workstation bundle (`dist/web`), syncs it into `ios/OrcaIPad/WebBundle`, and compiles the native AppKit + SwiftUI macOS desktop app (`OrcaMac` scheme → `Orca.app`, universal `arm64`/`x86_64`):
+
+```bash
+pnpm build:mac
+# Equivalent to: bash scripts/build-ipad.sh --mac
+
+# Launch the built macOS app directly:
+open dist/macos-derived/Build/Products/Release/Orca.app
+
+# Or build BOTH iPad Simulator and native macOS in one step:
+pnpm build:all
+```
+
+You can also open `ios/OrcaIPad.xcodeproj` in Xcode, select the **OrcaMac** scheme + **My Mac**, and press **Run (`⌘R`)**, or copy `dist/macos-derived/Build/Products/Release/Orca.app` into `/Applications/`.
+
+### 4. Local Browser Development Preview
 
 Run the iPad workstation UI directly in a browser (falls back to `localStorage` instead of iOS Keychain):
 

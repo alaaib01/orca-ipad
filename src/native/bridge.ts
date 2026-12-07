@@ -1,7 +1,10 @@
 /**
- * Native iPadOS WKWebView bridge (`window.webkit.messageHandlers.orcaBridge`)
+ * Native Apple WKWebView bridge (`window.webkit.messageHandlers.orcaBridge`)
+ * supporting both native iPadOS (`OrcaIPad`) and native macOS (`OrcaMac`),
  * with graceful browser `localStorage` / Web API fallback.
  */
+
+export type NativePlatform = 'ipados' | 'macos' | 'web'
 
 export type HapticStyle = 'light' | 'medium' | 'heavy' | 'selection' | 'success' | 'warning' | 'error'
 export type AppLifecycleEvent = 'foreground' | 'background' | 'active' | 'inactive'
@@ -50,6 +53,7 @@ interface OrcaNativeWindow extends Window {
       orcaBridge?: WebKitMessageHandler
     }
   }
+  __orcaPlatform?: 'macos' | 'ipados'
   __orcaNativeResolve?: (requestId: string, result: unknown, error?: string) => void
   __orcaNativeEvent?: (eventName: string, payload: unknown) => void
 }
@@ -147,6 +151,23 @@ function invokeNative<T = unknown>(action: string, payload?: Record<string, unkn
 }
 
 export const nativeBridge = {
+  get platform(): NativePlatform {
+    const win = getNativeWindow()
+    if (win?.__orcaPlatform === 'macos') return 'macos'
+    if (win?.__orcaPlatform === 'ipados') return 'ipados'
+    if (getMessageHandler() !== null) return 'ipados'
+    return 'web'
+  },
+
+  get isNativeMac(): boolean {
+    return this.platform === 'macos'
+  },
+
+  get isNativeApp(): boolean {
+    return getMessageHandler() !== null
+  },
+
+  /** True when running inside either native WKWebView host (iPadOS or macOS). */
   get isNativeIPad(): boolean {
     return getMessageHandler() !== null
   },
@@ -288,8 +309,8 @@ export const nativeBridge = {
   },
 
   async registerPush(): Promise<NativePushRegistration> {
-    if (!this.isNativeIPad) {
-      throw new Error('APNs push registration requires the native Orca for iPad app.')
+    if (!this.isNativeApp) {
+      throw new Error('APNs push registration requires the native Orca app.')
     }
     const res = await invokeNative<NativePushRegistration>('push.register')
     if (!res || typeof res.token !== 'string' || res.token.length < 64) {
@@ -298,16 +319,21 @@ export const nativeBridge = {
     return {
       token: res.token.toLowerCase(),
       apnsEnvironment: res.apnsEnvironment === 'production' ? 'production' : 'sandbox',
-      bundleId: typeof res.bundleId === 'string' ? res.bundleId : 'com.orca.ipad.workstation'
+      bundleId:
+        typeof res.bundleId === 'string'
+          ? res.bundleId
+          : this.isNativeMac
+            ? 'com.orca.mac.workstation'
+            : 'com.orca.ipad.workstation'
     }
   },
 
   async getPushStatus(): Promise<NativePushStatus> {
-    if (!this.isNativeIPad) {
+    if (!this.isNativeApp) {
       return {
         authorizationStatus: 'unsupported',
         hasToken: false,
-        lastError: 'Open in the native iPadOS app to enable APNs push notifications.'
+        lastError: 'Open in the native iPadOS or macOS app to enable APNs push notifications.'
       }
     }
     try {

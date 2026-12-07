@@ -1,8 +1,13 @@
 import Foundation
-import UIKit
 import WebKit
 
-/// WKScriptMessageHandler (`orcaBridge`) bridging `src/native/bridge.ts` to iPadOS native APIs.
+#if os(iOS)
+import UIKit
+#elseif os(macOS)
+import AppKit
+#endif
+
+/// WKScriptMessageHandler (`orcaBridge`) bridging `src/native/bridge.ts` to native iPadOS & macOS APIs.
 final class NativeBridge: NSObject, WKScriptMessageHandler {
     static let handlerName = "orcaBridge"
 
@@ -78,7 +83,13 @@ final class NativeBridge: NSObject, WKScriptMessageHandler {
         case "copyToClipboard":
             if let text = payload["text"] as? String {
                 DispatchQueue.main.async {
+                    #if os(iOS)
                     UIPasteboard.general.string = text
+                    #elseif os(macOS)
+                    let pb = NSPasteboard.general
+                    pb.clearContents()
+                    pb.setString(text, forType: .string)
+                    #endif
                 }
             }
             if let requestId {
@@ -87,7 +98,11 @@ final class NativeBridge: NSObject, WKScriptMessageHandler {
 
         case "readFromClipboard":
             DispatchQueue.main.async { [weak self] in
+                #if os(iOS)
                 let text = UIPasteboard.general.string ?? ""
+                #elseif os(macOS)
+                let text = NSPasteboard.general.string(forType: .string) ?? ""
+                #endif
                 if let requestId {
                     self?.resolveJS(requestId: requestId, result: text, error: nil)
                 }
@@ -97,7 +112,11 @@ final class NativeBridge: NSObject, WKScriptMessageHandler {
             if let urlStr = payload["url"] as? String,
                let url = URL(string: urlStr),
                ["http", "https"].contains(url.scheme?.lowercased() ?? "") {
+                #if os(iOS)
                 UIApplication.shared.open(url)
+                #elseif os(macOS)
+                NSWorkspace.shared.open(url)
+                #endif
             }
             if let requestId {
                 resolveJS(requestId: requestId, result: true, error: nil)
@@ -216,6 +235,7 @@ final class NativeBridge: NSObject, WKScriptMessageHandler {
 
     private func triggerHaptic(style: String) {
         DispatchQueue.main.async {
+            #if os(iOS)
             switch style {
             case "selection":
                 let gen = UISelectionFeedbackGenerator()
@@ -239,14 +259,20 @@ final class NativeBridge: NSObject, WKScriptMessageHandler {
                 let gen = UIImpactFeedbackGenerator(style: .light)
                 gen.impactOccurred()
             }
+            #elseif os(macOS)
+            let pattern: NSHapticFeedbackManager.FeedbackPattern =
+                style == "selection" ? .alignment : .generic
+            NSHapticFeedbackManager.defaultPerformer.perform(pattern, performanceTime: .default)
+            #endif
         }
     }
 
     private func presentShareSheet(text: String, title: String?) {
         DispatchQueue.main.async { [weak self] in
-            guard let webView = self?.webView,
-                  let rootVC = webView.window?.rootViewController else { return }
+            guard let webView = self?.webView else { return }
             let items: [Any] = title != nil ? [title!, text] : [text]
+            #if os(iOS)
+            guard let rootVC = webView.window?.rootViewController else { return }
             let activityVC = UIActivityViewController(activityItems: items, applicationActivities: nil)
             if let popover = activityVC.popoverPresentationController {
                 popover.sourceView = webView
@@ -263,6 +289,11 @@ final class NativeBridge: NSObject, WKScriptMessageHandler {
                 topVC = presented
             }
             topVC.present(activityVC, animated: true)
+            #elseif os(macOS)
+            let picker = NSSharingServicePicker(items: items)
+            let anchor = NSRect(x: webView.bounds.midX, y: webView.bounds.midY, width: 1, height: 1)
+            picker.show(relativeTo: anchor, of: webView, preferredEdge: .minY)
+            #endif
         }
     }
 

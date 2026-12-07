@@ -1,4 +1,6 @@
 import SwiftUI
+
+#if os(iOS)
 import UIKit
 
 final class OrcaAppDelegate: NSObject, UIApplicationDelegate {
@@ -24,15 +26,47 @@ final class OrcaAppDelegate: NSObject, UIApplicationDelegate {
         PushNotificationManager.shared.didFailToRegister(error: error)
     }
 }
+#elseif os(macOS)
+import AppKit
+
+final class OrcaAppDelegate: NSObject, NSApplicationDelegate {
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        PushNotificationManager.shared.configure()
+    }
+
+    func application(
+        _ application: NSApplication,
+        didRegisterForRemoteNotificationsWithDeviceToken deviceToken: Data
+    ) {
+        PushNotificationManager.shared.didRegister(deviceToken: deviceToken)
+    }
+
+    func application(
+        _ application: NSApplication,
+        didFailToRegisterForRemoteNotificationsWithError error: Error
+    ) {
+        PushNotificationManager.shared.didFailToRegister(error: error)
+    }
+
+    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
+        true
+    }
+}
+#endif
 
 @main
 struct OrcaIPadApp: App {
+    #if os(iOS)
     @UIApplicationDelegateAdaptor(OrcaAppDelegate.self) private var appDelegate
+    #elseif os(macOS)
+    @NSApplicationDelegateAdaptor(OrcaAppDelegate.self) private var appDelegate
+    #endif
+
     @StateObject private var coordinator = WebViewCoordinator()
     @Environment(\.scenePhase) private var scenePhase
 
     var body: some Scene {
-        WindowGroup {
+        WindowGroup("Orca") {
             ContentView(coordinator: coordinator)
                 .onAppear {
                     PushNotificationManager.shared.bridge = coordinator.bridge
@@ -52,6 +86,10 @@ struct OrcaIPadApp: App {
                     }
                 }
         }
+        #if os(macOS)
+        .defaultSize(width: 1440, height: 920)
+        .windowStyle(.titleBar)
+        #endif
         .commands {
             CommandMenu("Orca") {
                 Button("Command Palette") {
