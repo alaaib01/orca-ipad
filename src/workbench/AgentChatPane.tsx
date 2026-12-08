@@ -1,4 +1,7 @@
+import { useState } from 'react'
 import { Check } from 'lucide-react'
+import { SessionInspector } from './agent-chat/SessionInspector'
+import { useSessionBookmarks } from './agent-chat/session/bookmarks'
 import { type PaneTab } from '@/state'
 import { Button, ErrorBanner, Modal } from '@/components/ui'
 import { RecoveryCards } from './agent-chat/RecoveryCards'
@@ -72,10 +75,19 @@ export function AgentChatPane({ paneId, tab }: AgentChatPaneProps) {
     handleImportCliSession,
     handleRenameChat
   } = session
+  const bookmarks = useSessionBookmarks(sessionId)
+  const [inspectorOpen, setInspectorOpen] = useState(false)
+  const [revealRequest, setRevealRequest] = useState<{ itemId: string; sessionId: string | null; nonce: number } | null>(null)
+  const jumpToItem = (itemId: string) => {
+    setInspectorOpen(false)
+    session.setSearchOpen(false)
+    session.setSearchQuery('')
+    setRevealRequest((prev) => ({ itemId, sessionId, nonce: (prev?.nonce ?? 0) + 1 }))
+  }
 
   return (
     <div className="flex flex-col h-full w-full min-h-0 bg-editor-surface overflow-hidden relative">
-      <ChatHeader session={session} tab={tab} />
+      <ChatHeader session={session} tab={tab} onOpenInspector={() => setInspectorOpen(true)} />
 
       {error && (
         <div className="px-3 pt-2 shrink-0">
@@ -83,7 +95,7 @@ export function AgentChatPane({ paneId, tab }: AgentChatPaneProps) {
         </div>
       )}
 
-      <ChatTranscript session={session} tab={tab} />
+      <ChatTranscript session={session} tab={tab} bookmarkIds={bookmarks.idSet} onToggleBookmark={bookmarks.toggle} revealRequest={revealRequest} />
 
       {/* Live Plan / Todo Checklist Dock */}
       <TodoPlanChecklistDock todos={projection.todos} />
@@ -117,6 +129,14 @@ export function AgentChatPane({ paneId, tab }: AgentChatPaneProps) {
       <ChatComposer session={session} tab={tab} />
 
       {/* Modals */}
+      <SessionInspector
+        open={inspectorOpen}
+        onClose={() => setInspectorOpen(false)}
+        session={session}
+        bookmarkIds={bookmarks.ids}
+        onToggleBookmark={bookmarks.toggle}
+        onJump={jumpToItem}
+      />
       <ContextUsageModal
         open={contextModalOpen}
         onClose={() => setContextModalOpen(false)}

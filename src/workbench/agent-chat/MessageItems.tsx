@@ -2,6 +2,7 @@ import React, { useEffect, useRef, useState } from 'react'
 import {
   AlertTriangle,
   Bot,
+  Bookmark,
   Brain,
   Check,
   CheckCircle2,
@@ -331,12 +332,15 @@ export function ToolCallItemCard({
 
 export function DiffItemCard({
   diff,
-  onLoadFull
+  onLoadFull,
+  reveal = false
 }: {
   diff: ProjectedDiff
   onLoadFull?: (itemId: string) => Promise<string | null>
+  reveal?: boolean
 }) {
   const [open, setOpen] = useState(true)
+  useEffect(() => { if (reveal) setOpen(true) }, [reveal])
   const [fullPatch, setFullPatch] = useState<string | null>(null)
 
   return (
@@ -577,9 +581,13 @@ export function MessageBubbleItem({
   onEditFailed,
   imageOwner,
   worktreeSelector,
-  sessionId
+  sessionId,
+  bookmarked = false,
+  onToggleBookmark
 }: {
   msg: ProjectedMessage
+  bookmarked?: boolean
+  onToggleBookmark?: (id: string) => void
   /** The chat's session: scopes the reply target and the streamed-text memory to it. */
   sessionId?: string | null
   /** Names the chat pane whose full-screen image viewer the message's images open. */
@@ -620,10 +628,6 @@ export function MessageBubbleItem({
     live
   )
 
-  if (msg.role === 'reasoning') {
-    return <ReasoningItemRow msg={msg} />
-  }
-
   const isUser = msg.role === 'user'
   const folds = isUser && userMessageFolds(msg.text)
   const isFailed = Boolean(msg.failed)
@@ -656,20 +660,24 @@ export function MessageBubbleItem({
     }
   }
 
+  if (msg.role === 'reasoning') {
+    return <div id={`chat-item-${msg.itemId}`}><ReasoningItemRow msg={msg} /></div>
+  }
+
   return (
     <div
       id={`chat-item-${msg.itemId}`}
       className={cn(
-        'group flex flex-col gap-1.5',
+        'group flex flex-col gap-0.5 min-w-0',
         isUser ? 'items-end' : 'items-start',
         searchHighlight && 'ring-2 ring-ai-action/60 rounded-[14px] p-1 -m-1'
       )}
     >
       <div
         className={cn(
-          'text-[14px] leading-[1.6]',
+          'min-w-0 text-inherit leading-[inherit]',
           isUser
-            ? 'max-w-[88%] sm:max-w-[78%] rounded-[18px] px-4 py-2.5 bg-surface/90 border border-border/75 text-foreground shadow-[0_1px_2px_rgba(0,0,0,0.12)]'
+            ? 'max-w-[92%] sm:max-w-[82%] rounded-[14px] px-3.5 py-2 bg-surface/90 border border-border/75 text-foreground'
             : msg.role === 'system'
               ? 'max-w-[92%] rounded-[12px] px-3 py-2 bg-surface/60 border border-border/60 text-muted-foreground text-xs'
               : 'w-full px-0.5 py-0.5 text-foreground'
@@ -705,7 +713,7 @@ export function MessageBubbleItem({
         {msg.text ? (
           isUser ? (
             <div>
-              <div className="whitespace-pre-wrap break-words leading-relaxed">
+              <div className="whitespace-pre-wrap break-words max-w-[85ch]">
                 {folds && !userExpanded ? `${foldedUserMessage(msg.text)}…` : msg.text}
               </div>
               {folds && (
@@ -721,7 +729,7 @@ export function MessageBubbleItem({
             </div>
           ) : (
             <div className="min-w-0">
-              <MarkdownView content={shownText} onOpenFile={onOpenFile} worktreeRoot={worktreeRoot} />
+              <MarkdownView className="orca-chat-message-prose" content={shownText} onOpenFile={onOpenFile} worktreeRoot={worktreeRoot} />
               {msg.state === 'running' && (
                 <span
                   aria-hidden
@@ -809,7 +817,7 @@ export function MessageBubbleItem({
       {/* Always visible on touch; revealed on hover/focus where a hover pointer exists. */}
       {actionsVisible && (
         <div
-          className="flex items-center flex-wrap gap-0.5 px-1 transition-opacity [@media(hover:hover)]:opacity-0 [@media(hover:hover)]:group-hover:opacity-100 [@media(hover:hover)]:group-focus-within:opacity-100"
+          className="flex items-center flex-wrap gap-0.5 px-1 transition-opacity [@media(hover:hover)_and_(pointer:fine)]:opacity-50 [@media(hover:hover)_and_(pointer:fine)]:group-hover:opacity-100 [@media(hover:hover)_and_(pointer:fine)]:group-focus-within:opacity-100"
         >
           {msg.text && (
             <button type="button" onClick={() => void handleCopy()} className={actionBtn}>
@@ -873,6 +881,19 @@ export function MessageBubbleItem({
             <button type="button" onClick={() => onFork(msg.itemId)} className={actionBtn}>
               <GitFork className="w-3 h-3" />
               <span>Fork</span>
+            </button>
+          )}
+          {onToggleBookmark && (
+            <button
+              type="button"
+              aria-label={bookmarked ? 'Remove bookmark' : 'Bookmark message'}
+              aria-pressed={bookmarked}
+              title={bookmarked ? 'Remove bookmark' : 'Bookmark message'}
+              onClick={() => onToggleBookmark(msg.itemId)}
+              className={cn(actionBtn, bookmarked && 'text-ai-action')}
+            >
+              <Bookmark className={cn('w-3 h-3', bookmarked && 'fill-current')} aria-hidden />
+              <span>{bookmarked ? 'Saved' : 'Save'}</span>
             </button>
           )}
           {timeLabel && (

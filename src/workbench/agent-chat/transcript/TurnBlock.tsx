@@ -6,18 +6,21 @@ import { useLiveTurnStart, useNow } from './LiveElapsed'
 import { TranscriptChild, childActiveId, type ChildContext } from './TranscriptChild'
 import type { TurnRow } from './turns'
 import { revealNeedsExpand, turnStatus } from './turns'
+import { turnActivityLabel } from '../session/chatActivity'
 
 /** The turn bar. Owns the per-second clock of a running turn so the children never re-render for it. */
 function TurnBar({
   turn,
   foldable,
   expanded,
-  onToggle
+  onToggle,
+  activity
 }: {
   turn: ProjectedTurn
   foldable: boolean
   expanded: boolean
   onToggle: () => void
+  activity: string
 }) {
   const running = turn.state === 'running'
   const liveStart = useLiveTurnStart(running ? turn.turnId : null, turn.startedAt)
@@ -33,7 +36,7 @@ function TurnBar({
     <button
       type="button"
       aria-expanded={expanded}
-      aria-label={`${status.text}. ${expanded ? 'Hide' : 'Show'} tool runs and reasoning`}
+      aria-label={`${status.text}${activity ? ` · ${activity}` : ''}. ${expanded ? 'Hide' : 'Show'} execution details`}
       onClick={onToggle}
       className={cn(
         'w-full min-h-8 pointer-coarse:min-h-11 flex items-center gap-2 text-[11px] font-medium cursor-pointer hover-text-fg active:opacity-70 transition-opacity motion-reduce:transition-none',
@@ -41,16 +44,19 @@ function TurnBar({
       )}
     >
       <span className="h-px flex-1 bg-border" />
-      <span className="inline-flex items-center gap-1 shrink-0">
+      <span className="inline-flex flex-wrap justify-center items-center gap-x-1.5 gap-y-0.5 min-w-0">
         {expanded ? <ChevronDown className="w-3 h-3" /> : <ChevronRight className="w-3 h-3" />}
         <span className="orca-tabular">{status.text}</span>
+        {activity && <span className="text-muted-foreground">· {activity}</span>}
       </span>
       <span className="h-px flex-1 bg-border" />
     </button>
   ) : (
     <div className={cn('flex items-center gap-2 text-[11px] font-medium select-none', tone)}>
       <span className="h-px flex-1 bg-border" />
-      <span className="orca-tabular shrink-0">{status.text}</span>
+      <span className="orca-tabular text-center min-w-0">
+        {status.text}{activity ? ` · ${activity}` : ''}
+      </span>
       <span className="h-px flex-1 bg-border" />
     </div>
   )
@@ -82,10 +88,11 @@ export const TurnBlock = memo(function TurnBlock({
   const hasBarContent = running || foldable || row.children.length > 0
 
   return (
-    <div className="space-y-3.5">
+    <div className="space-y-3">
       {hasBarContent && (
         <TurnBar
           turn={row.turn}
+          activity={turnActivityLabel(row.children)}
           foldable={foldable}
           expanded={expanded}
           onToggle={() => setExpanded((e) => !e)}

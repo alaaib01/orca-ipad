@@ -25,6 +25,8 @@ type Handlers = Pick<
 /** Everything a row needs besides its own data; memoized by the transcript so rows can skip renders. */
 export interface ChildContext extends Handlers {
   sessionId: string | null
+  bookmarkIds?: ReadonlySet<string>
+  onToggleBookmark?: (id: string) => void
   busy: boolean
   agentLabel: string
   agentColor?: string
@@ -68,9 +70,9 @@ export const TranscriptChild = memo(function TranscriptChild({
   const { sessionId } = ctx
   switch (item.kind) {
     case 'status':
-      return <StatusDividerItem status={item} live={ctx.isLive?.(item.itemId) ?? false} />
+      return <div id={`chat-item-${item.itemId}`}><StatusDividerItem status={item} live={ctx.isLive?.(item.itemId) ?? false} /></div>
     case 'diff':
-      return <DiffItemCard diff={item} onLoadFull={ctx.handleLoadFullOutput} />
+      return <div id={`chat-item-${item.itemId}`}><DiffItemCard diff={item} onLoadFull={ctx.handleLoadFullOutput} reveal={activeId === item.itemId} /></div>
     case 'approval':
       return (
         <ApprovalCard
@@ -120,6 +122,8 @@ export const TranscriptChild = memo(function TranscriptChild({
           worktreeRoot={ctx.worktreeRoot}
           live={ctx.isLive?.(item.itemId) ?? false}
           sessionId={sessionId}
+          bookmarked={ctx.bookmarkIds?.has(item.itemId)}
+          onToggleBookmark={sessionId ? ctx.onToggleBookmark : undefined}
           imageOwner={ctx.imageOwner}
           worktreeSelector={ctx.worktreeSelector}
           onResendFailed={ctx.handleResendOptimistic}

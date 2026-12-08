@@ -903,6 +903,17 @@
   font-size: var(--chat-font-size, 13.5px);
   line-height: var(--chat-line-height, 1.55);
 }
+/* Keep prose readable in Full width mode; code, tables and execution output keep the pane width. */
+.orca-chat-message-prose > p,
+.orca-chat-message-prose > ul,
+.orca-chat-message-prose > ol,
+.orca-chat-message-prose > blockquote,
+.orca-chat-message-prose > h1,
+.orca-chat-message-prose > h2,
+.orca-chat-message-prose > h3 {
+  max-width: 85ch;
+  overflow-wrap: anywhere;
+}
 .orca-chat-stream pre code,
 .orca-chat-stream code {
   font-size: var(--chat-code-font-size, 12px);

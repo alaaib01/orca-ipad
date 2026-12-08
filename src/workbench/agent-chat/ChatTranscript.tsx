@@ -37,6 +37,9 @@ import type { PaneTab } from '@/state'
 interface ChatTranscriptProps {
   session: AgentChatSession
   tab: PaneTab
+  bookmarkIds?: ReadonlySet<string>
+  onToggleBookmark?: (id: string) => void
+  revealRequest?: { itemId: string; sessionId: string | null; nonce: number } | null
 }
 
 /** How long after a wheel/touch/key gesture a scroll still counts as the reader's own. */
@@ -49,7 +52,7 @@ function rowKey(row: TranscriptRow): string {
 }
 
 /** Scroll container with timeline, load-earlier, streaming indicator and the jump-to-latest pill. */
-export function ChatTranscript({ session, tab }: ChatTranscriptProps) {
+export function ChatTranscript({ session, tab, bookmarkIds, onToggleBookmark, revealRequest }: ChatTranscriptProps) {
   const chatMatchTerminal = useUiStore((s) => s.appearanceSettings.chatMatchTerminal)
   const [showJumpToLatest, setShowJumpToLatest] = useState(false)
   const [unreadBelowCount, setUnreadBelowCount] = useState(0)
@@ -154,6 +157,8 @@ export function ChatTranscript({ session, tab }: ChatTranscriptProps) {
       supportsSkipAsync,
       worktreeRoot,
       isLive,
+      bookmarkIds,
+      onToggleBookmark,
       imageOwner,
       worktreeSelector,
       handleLoadFullOutput,
@@ -175,6 +180,8 @@ export function ChatTranscript({ session, tab }: ChatTranscriptProps) {
       worktreeSelector,
       worktreeRoot,
       isLive,
+      bookmarkIds,
+      onToggleBookmark,
       sessionId,
       busyAction,
       activeProviderMeta.label,
@@ -296,8 +303,8 @@ export function ChatTranscript({ session, tab }: ChatTranscriptProps) {
       setPinnedKey(rows[index].key)
       if (virtual) scrollToIndex(index)
       const land = () =>
-        document
-          .getElementById(`chat-item-${itemId}`)
+        scrollRef.current
+          ?.querySelector<HTMLElement>(`#${CSS.escape(`chat-item-${itemId}`)}`)
           ?.scrollIntoView({ behavior: smooth ? 'smooth' : 'auto', block })
       // The row mounts (and a fold expands) after this render; correct once it has real geometry.
       const first = window.setTimeout(land, 60)
@@ -307,7 +314,7 @@ export function ChatTranscript({ session, tab }: ChatTranscriptProps) {
         window.clearTimeout(second)
       }
     },
-    [rows, virtual, scrollToIndex, stickToBottomRef, markGesture]
+    [rows, virtual, scrollToIndex, stickToBottomRef, markGesture, scrollRef]
   )
 
   // The active search match scrolls into view even when its row is not mounted.
@@ -317,6 +324,12 @@ export function ChatTranscript({ session, tab }: ChatTranscriptProps) {
     if (!activeSearchMatchId) return
     return revealRef.current(activeSearchMatchId, 'center', true)
   }, [activeSearchMatchId])
+  const inspectorRevealId = revealRequest?.sessionId === sessionId ? revealRequest?.itemId ?? null : null
+  useEffect(() => {
+    if (!inspectorRevealId) return
+    return revealRef.current(inspectorRevealId, 'center', true)
+  }, [inspectorRevealId, revealRequest?.nonce])
+  const highlightedId = activeSearchMatchId ?? inspectorRevealId
 
   // The outline keeps its identity until a prompt or its row changes, not on every streamed token.
   const outlineRef = useRef<OutlineItem[]>([])
@@ -360,13 +373,13 @@ export function ChatTranscript({ session, tab }: ChatTranscriptProps) {
         row={row}
         ctx={ctx}
         revealKey={
-          row.children.some((c) => childActiveId(c, activeSearchMatchId) !== null)
-            ? activeSearchMatchId
+          row.children.some((c) => childActiveId(c, highlightedId) !== null)
+            ? highlightedId
             : null
         }
       />
     ) : (
-      <TranscriptChild child={row} ctx={ctx} activeId={childActiveId(row, activeSearchMatchId)} />
+      <TranscriptChild child={row} ctx={ctx} activeId={childActiveId(row, highlightedId)} />
     )
 
   return (
@@ -401,11 +414,11 @@ export function ChatTranscript({ session, tab }: ChatTranscriptProps) {
         role="feed"
         aria-busy={loading || loadingOlder}
         aria-label="Conversation"
-        className="flex-1 min-h-0 overflow-y-auto overscroll-contain orca-scroll px-3.5 sm:px-5 py-4 focus:outline-none"
+        className="flex-1 min-h-0 overflow-y-auto overscroll-contain orca-scroll px-3.5 sm:px-5 py-3 focus:outline-none"
       >
         <div
           ref={contentRef}
-          className={cn('orca-chat-stream mx-auto space-y-3.5', chatMatchTerminal && 'font-mono')}
+          className={cn('orca-chat-stream mx-auto space-y-3', chatMatchTerminal && 'font-mono')}
         >
           {hasOlder && (
             <div className="flex justify-center">
@@ -429,7 +442,7 @@ export function ChatTranscript({ session, tab }: ChatTranscriptProps) {
           ) : empty && !streaming ? (
             <ChatSetupCard session={session} tab={tab} />
           ) : (
-            <div ref={stackRef} className={win.slice ? undefined : 'space-y-3.5'}>
+            <div ref={stackRef} className={win.slice ? undefined : 'space-y-3'}>
               {win.slice ? (
                 <>
                   <div aria-hidden style={{ height: win.slice.topSpace }} />

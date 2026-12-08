@@ -1,6 +1,7 @@
 import React, { useEffect, useRef } from 'react'
 import {
   Activity,
+  PanelRight,
   Check,
   Copy,
   Gauge,
@@ -22,6 +23,7 @@ import { setPendingReturnFocus } from '@/components/modalStack'
 import { AiModeDropdown, AiProviderModelPicker } from '@/components/AiRunConfigPicker'
 import type { AgentChatSession } from './useAgentChatSession'
 import { hasThreadGoal } from './session/chatTelemetry'
+import { sessionActivityLabel } from './session/chatActivity'
 
 const TOUCH_ICON = 'pointer-coarse:h-11 pointer-coarse:w-11'
 const TOUCH_BUTTON = 'pointer-coarse:min-h-11 pointer-coarse:min-w-11'
@@ -38,10 +40,11 @@ export function contextChipLabel(pct: number | null): string {
 interface ChatHeaderProps {
   session: AgentChatSession
   tab: PaneTab
+  onOpenInspector?: () => void
 }
 
 /** Top controls bar, session tools menu, pinned thread-goal banner and transcript search bar. */
-export function ChatHeader({ session, tab }: ChatHeaderProps) {
+export function ChatHeader({ session, tab, onOpenInspector }: ChatHeaderProps) {
   const {
     agentId,
     sessionId,
@@ -83,6 +86,11 @@ export function ChatHeader({ session, tab }: ChatHeaderProps) {
     handleCopyTranscript
   } = session
 
+  const status = sessionActivityLabel({
+    sessionId, reconnecting, loading: session.loading, streaming: session.streaming,
+    approvals: session.projection.pendingApprovals.length,
+    questions: session.projection.pendingQuestions.length, error: session.error
+  })
   const menuTriggerRef = useRef<HTMLButtonElement>(null)
   const menuPanelRef = useRef<HTMLDivElement>(null)
   const wasMenuOpen = useRef(false)
@@ -149,8 +157,8 @@ export function ChatHeader({ session, tab }: ChatHeaderProps) {
         </div>
       )}
       {/* Top Controls Bar — Clean, Non-Cramped Agent Chat Header */}
-      <div className="flex items-center justify-between gap-2 px-3 sm:px-4 h-10 pointer-coarse:h-12 border-b border-border/60 bg-editor-surface/90 backdrop-blur-md shrink-0 select-none">
-        <div className="flex items-center gap-1.5 min-w-0 overflow-x-auto orca-scroll">
+      <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1 px-3 sm:px-4 min-h-10 pointer-coarse:min-h-12 py-1 border-b border-border/60 bg-editor-surface/90 backdrop-blur-md shrink-0 select-none">
+        <div className="flex items-center gap-1.5 min-w-0 max-w-full overflow-x-auto orca-scroll">
           {/* Unified Connected Provider + Live Model + Reasoning Effort Popover */}
           <AiProviderModelPicker
             variant="toolbar"
@@ -189,7 +197,7 @@ export function ChatHeader({ session, tab }: ChatHeaderProps) {
         </div>
 
         {/* Right Session Actions — Focused Primary Controls + Overflow Session Menu */}
-        <div className="flex items-center gap-1 shrink-0 pl-1.5 border-l border-border/60">
+        <div className="flex flex-wrap items-center gap-1 min-w-0 max-w-full ml-auto">
           {sessionId && (
             <button
               type="button"
@@ -226,6 +234,19 @@ export function ChatHeader({ session, tab }: ChatHeaderProps) {
             </button>
           )}
 
+          {sessionId && onOpenInspector && (
+            <button
+              type="button"
+              title={`Session inspector · ${status}`}
+              aria-label={`Session inspector · ${status}`}
+              onClick={onOpenInspector}
+              className={cn('h-7 px-2 rounded-[8px] border border-border bg-card text-[11px] inline-flex items-center gap-1 text-muted-foreground hover:text-foreground cursor-pointer', TOUCH_BUTTON)}
+            >
+              <PanelRight className="w-3.5 h-3.5 shrink-0" aria-hidden />
+              <span className={cn('w-1.5 h-1.5 rounded-full shrink-0', session.streaming ? 'bg-ai-action animate-pulse motion-reduce:animate-none' : status === 'Error' ? 'bg-destructive' : status.endsWith('needed') || reconnecting ? 'bg-warning' : 'bg-muted-foreground')} aria-hidden />
+              <span className="hidden xl:inline">{status}</span>
+            </button>
+          )}
           <IconButton
             label="New Agent Chat"
             size="xs"

@@ -14,8 +14,8 @@ export const WINDOW_OVERSCAN_ROWS = 6
 export const WINDOW_OVERSCAN_PX = 600
 /** Height assumed for a row before it is measured. */
 export const ESTIMATED_ROW_PX = 120
-/** The gap below each row (matches the `space-y-3.5` of the unwindowed stack). */
-export const ROW_GAP_PX = 14
+/** The gap below each row (matches the `space-y-3` of the unwindowed stack). */
+export const ROW_GAP_PX = 12
 /** The newest rows stay mounted so the live tail never blanks. */
 export const TAIL_PINNED_ROWS = 2
 

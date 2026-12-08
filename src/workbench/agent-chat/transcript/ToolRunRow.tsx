@@ -20,9 +20,10 @@ function ToolLine({
   revealId?: string | null
 }) {
   const isReveal = revealId === call.itemId
-  const [open, setOpen] = useState(call.state === 'failed' || isReveal)
+  const [userOpen, setUserOpen] = useState<boolean | null>(null)
+  const open = userOpen ?? (call.state === 'failed' || isReveal)
   useEffect(() => {
-    if (isReveal) setOpen(true)
+    if (isReveal) setUserOpen(true)
   }, [isReveal])
   const { verb, target } = toolLineLabel(call)
   const duration = formatToolDuration(call.durationMs)
@@ -32,7 +33,7 @@ function ToolLine({
       <button
         type="button"
         aria-expanded={open}
-        onClick={() => setOpen((o) => !o)}
+        onClick={() => setUserOpen(!open)}
         className="w-full min-h-8 pointer-coarse:min-h-11 flex items-center gap-2 px-3 py-1 hover-surface cursor-pointer text-left"
       >
         {open ? (
@@ -93,9 +94,10 @@ export function ToolRunRow({
 }) {
   const summary = summarizeToolRun(calls)
   const hasReveal = Boolean(revealId && calls.some((c) => c.itemId === revealId))
-  const [open, setOpen] = useState(hasReveal)
+  const [userOpen, setUserOpen] = useState<boolean | null>(null)
+  const open = userOpen ?? (hasReveal || summary.live || summary.failed > 0)
   useEffect(() => {
-    if (hasReveal) setOpen(true)
+    if (hasReveal) setUserOpen(true)
   }, [hasReveal, revealId])
   const outcome = toolRunOutcomeText(summary)
   const totalMs = calls.reduce((sum, c) => sum + (c.durationMs ?? 0), 0)
@@ -107,7 +109,7 @@ export function ToolRunRow({
       <button
         type="button"
         aria-expanded={open}
-        onClick={() => setOpen((o) => !o)}
+        onClick={() => setUserOpen(!open)}
         className="w-full min-h-9 pointer-coarse:min-h-11 flex items-center gap-2 px-3 py-1.5 hover-surface cursor-pointer text-left"
       >
         {open ? (
