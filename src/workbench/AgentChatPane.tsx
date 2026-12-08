@@ -1,7 +1,8 @@
-import { useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { Check } from 'lucide-react'
 import { SessionInspector } from './agent-chat/SessionInspector'
 import { useSessionBookmarks } from './agent-chat/session/bookmarks'
+import { outlineLayout, useWideTier } from './agent-chat/transcript/OutlineRail'
 import { type PaneTab } from '@/state'
 import { Button, ErrorBanner, Modal } from '@/components/ui'
 import { RecoveryCards } from './agent-chat/RecoveryCards'
@@ -75,9 +76,17 @@ export function AgentChatPane({ paneId, tab }: AgentChatPaneProps) {
     handleImportCliSession,
     handleRenameChat
   } = session
+  const paneRef = useRef<HTMLDivElement>(null)
+  const wideTier = useWideTier(paneRef)
+  const hasPrompts = projection.items.some((item) => item.kind === 'message' && item.role === 'user' && !item.failed && Boolean(item.text.trim() || item.images?.length))
+  const reserveRight = outlineLayout({ count: hasPrompts ? 1 : 0, wide: wideTier }).reservePx
   const bookmarks = useSessionBookmarks(sessionId)
   const [inspectorOpen, setInspectorOpen] = useState(false)
   const [revealRequest, setRevealRequest] = useState<{ itemId: string; sessionId: string | null; nonce: number } | null>(null)
+  useEffect(() => {
+    setInspectorOpen(false)
+    setRevealRequest(null)
+  }, [sessionId])
   const jumpToItem = (itemId: string) => {
     setInspectorOpen(false)
     session.setSearchOpen(false)
@@ -86,7 +95,7 @@ export function AgentChatPane({ paneId, tab }: AgentChatPaneProps) {
   }
 
   return (
-    <div className="flex flex-col h-full w-full min-h-0 bg-editor-surface overflow-hidden relative">
+    <div ref={paneRef} className="flex flex-col h-full w-full min-h-0 bg-editor-surface overflow-hidden relative">
       <ChatHeader session={session} tab={tab} onOpenInspector={() => setInspectorOpen(true)} />
 
       {error && (
@@ -95,7 +104,7 @@ export function AgentChatPane({ paneId, tab }: AgentChatPaneProps) {
         </div>
       )}
 
-      <ChatTranscript session={session} tab={tab} bookmarkIds={bookmarks.idSet} onToggleBookmark={bookmarks.toggle} revealRequest={revealRequest} />
+      <ChatTranscript session={session} tab={tab} wideTier={wideTier} bookmarkIds={bookmarks.idSet} onToggleBookmark={bookmarks.toggle} revealRequest={revealRequest} />
 
       {/* Live Plan / Todo Checklist Dock */}
       <TodoPlanChecklistDock todos={projection.todos} />
@@ -126,7 +135,7 @@ export function AgentChatPane({ paneId, tab }: AgentChatPaneProps) {
 
       <RecoveryCards recovery={session.recovery} />
 
-      <ChatComposer session={session} tab={tab} />
+      <ChatComposer session={session} tab={tab} reserveRight={reserveRight} />
 
       {/* Modals */}
       <SessionInspector
@@ -138,6 +147,7 @@ export function AgentChatPane({ paneId, tab }: AgentChatPaneProps) {
         onJump={jumpToItem}
       />
       <ContextUsageModal
+        key={sessionId ?? tab.id}
         open={contextModalOpen}
         onClose={() => setContextModalOpen(false)}
         usage={activeContextUsage}

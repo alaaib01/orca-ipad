@@ -12,6 +12,7 @@ import {
   GitBranch,
   GraduationCap,
   HardDrive,
+  Layers,
   ListChecks,
   Puzzle,
   Settings,
@@ -70,8 +71,8 @@ export const RAIL_NAV_GROUPS: RailNavGroupDef[] = [
     key: 'ops',
     label: 'Monitoring & Ops',
     icon: Activity,
-    description: 'Activity feed, automations, host monitor, usage & disk space',
-    itemIds: ['activity', 'automations', 'monitor', 'fork:usage', 'space'],
+    description: 'Active sessions, activity feed, automations, monitor, usage & space',
+    itemIds: ['sessions', 'activity', 'automations', 'monitor', 'fork:usage', 'space'],
   },
   {
     key: 'knowledge',
@@ -90,6 +91,13 @@ export const CORE_NAV_ITEMS: NavItemDef[] = [
     shortcut: '⌘1',
     group: 'core',
     description: 'Terminals, AI agents, code & diffs',
+  },
+  {
+    id: 'sessions',
+    label: 'Active Sessions',
+    icon: Layers,
+    group: 'core',
+    description: 'All terminals, agent CLIs & chats across projects',
   },
   {
     id: 'activity',

@@ -70,7 +70,10 @@ export function ContextUsageModal({
   const [refreshFailed, setRefreshFailed] = useState(false)
   const [instructions, setInstructions] = useState('')
   useEffect(() => {
-    if (open) setInstructions('')
+    if (open) {
+      setInstructions('')
+      setRefreshFailed(false)
+    }
   }, [open])
   const used = typeof usage?.usedTokens === 'number' ? usage.usedTokens : null
   const windowTokens = typeof usage?.windowTokens === 'number' ? usage.windowTokens : null

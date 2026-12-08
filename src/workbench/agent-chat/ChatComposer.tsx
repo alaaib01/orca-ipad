@@ -50,6 +50,7 @@ import { DictationButton, DictationStrip } from './composer/dictation/DictationC
 interface ChatComposerProps {
   session: AgentChatSession
   tab: PaneTab
+  reserveRight?: number
 }
 
 const DEFAULT_PLACEHOLDER = 'Ask anything, @ to mention files, / for commands'
@@ -73,7 +74,7 @@ function useCoarsePointer(): boolean {
 }
 
 /** Prompt suggestion, slash/@ popovers, refiner, attachment chips, textarea and Send/Queue/Stop. */
-export function ChatComposer({ session, tab }: ChatComposerProps) {
+export function ChatComposer({ session, tab, reserveRight = 0 }: ChatComposerProps) {
   const [dragOverComposer, setDragOverComposer] = useState(false)
   const [libraryOpen, setLibraryOpen] = useState(false)
   const [caret, setCaret] = useState(0)
@@ -424,7 +425,7 @@ export function ChatComposer({ session, tab }: ChatComposerProps) {
       }
       if (streaming && !e.repeat) {
         e.preventDefault()
-        void handleCancel()
+        if (session.connected) void handleCancel()
       }
       return
     }
@@ -489,7 +490,7 @@ export function ChatComposer({ session, tab }: ChatComposerProps) {
     })
     if (chord.kind === 'ignore' || chord.kind === 'steer-head') {
       e.preventDefault()
-      if (chord.kind === 'steer-head' && headCard) session.handleQueuedSendNow(headCard.messageId)
+      if (chord.kind === 'steer-head' && headCard && session.connected) session.handleQueuedSendNow(headCard.messageId)
       return
     }
 
@@ -523,6 +524,7 @@ export function ChatComposer({ session, tab }: ChatComposerProps) {
   return (
     <div
       ref={rootRef}
+      style={reserveRight > 0 ? { paddingRight: reserveRight } : undefined}
       className={cn(
         'bg-editor-surface px-3 sm:px-5 pt-2 shrink-0 relative',
         composerBottomPadClass(keyboardOverlap)
@@ -811,7 +813,7 @@ export function ChatComposer({ session, tab }: ChatComposerProps) {
               </IconButton>
               {dictation.available && <DictationButton state={dictation} size={btnSize} />}
               <IconButton
-                label="Refine prompt & copy to clipboard"
+                label="Refine prompt"
                 size={btnSize}
                 active={refinerOpen}
                 onClick={() => {

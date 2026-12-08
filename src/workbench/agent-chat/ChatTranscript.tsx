@@ -4,7 +4,8 @@ import { orcaRpc } from '@/rpc'
 import { resolveWorktreeSelector, useUiStore } from '@/state'
 import { ImageGallery } from './transcript/ImageGallery'
 import { closeGalleryOf } from './transcript/galleryStore'
-import { OutlineRail, outlineLayout, useWideTier } from './transcript/OutlineRail'
+import { OutlineRail, outlineLayout } from './transcript/OutlineRail'
+import { readingPositions, type ReadingPosition } from './transcript/readingPosition'
 import {
   activeOutlineId,
   buildOutline,
@@ -37,6 +38,7 @@ import type { PaneTab } from '@/state'
 interface ChatTranscriptProps {
   session: AgentChatSession
   tab: PaneTab
+  wideTier?: boolean
   bookmarkIds?: ReadonlySet<string>
   onToggleBookmark?: (id: string) => void
   revealRequest?: { itemId: string; sessionId: string | null; nonce: number } | null
@@ -52,7 +54,7 @@ function rowKey(row: TranscriptRow): string {
 }
 
 /** Scroll container with timeline, load-earlier, streaming indicator and the jump-to-latest pill. */
-export function ChatTranscript({ session, tab, bookmarkIds, onToggleBookmark, revealRequest }: ChatTranscriptProps) {
+export function ChatTranscript({ session, tab, wideTier = false, bookmarkIds, onToggleBookmark, revealRequest }: ChatTranscriptProps) {
   const chatMatchTerminal = useUiStore((s) => s.appearanceSettings.chatMatchTerminal)
   const [showJumpToLatest, setShowJumpToLatest] = useState(false)
   const [unreadBelowCount, setUnreadBelowCount] = useState(0)
@@ -214,6 +216,15 @@ export function ChatTranscript({ session, tab, bookmarkIds, onToggleBookmark, re
   const touchActiveRef = useRef(false)
   const anchorRef = useRef<{ id: string; top: number } | null>(null)
   const prevKeysRef = useRef<string[]>([])
+  const readingKey = sessionId ? `${tab.id}:${sessionId}` : null
+  const restoreRef = useRef<{ key: string | null; done: boolean; position: ReadingPosition | null }>({
+    key: readingKey, done: false, position: readingPositions.read(readingKey)
+  })
+  if (restoreRef.current.key !== readingKey) {
+    restoreRef.current = { key: readingKey, done: false, position: readingPositions.read(readingKey) }
+    anchorRef.current = null
+    prevKeysRef.current = []
+  }
   /** A row kept mounted whatever the scroll position (the reveal target of search or the outline). */
   const [pinnedKey, setPinnedKey] = useState<string | null>(null)
   /** Index of the first top-level row in view, for the outline's active tick. */
@@ -263,7 +274,11 @@ export function ChatTranscript({ session, tab, bookmarkIds, onToggleBookmark, re
     stickToBottomRef.current = stick
     setShowJumpToLatest(shouldShowJumpToLatest(stick, distance, projection.items.length > 0))
     recordAnchor()
-  }, [scrollRef, stickToBottomRef, projection.items.length, recordAnchor])
+    if (restoreRef.current.done && readingKey) {
+      if (byReader && stick) readingPositions.remember(readingKey, null)
+      else if (!stick && anchorRef.current) readingPositions.remember(readingKey, anchorRef.current)
+    }
+  }, [scrollRef, stickToBottomRef, projection.items.length, recordAnchor, readingKey])
 
   // Older history prepended: keep the reader's row where it was. Otherwise keep the bottom pinned.
   useLayoutEffect(() => {
@@ -271,6 +286,24 @@ export function ChatTranscript({ session, tab, bookmarkIds, onToggleBookmark, re
     const prev = prevKeysRef.current
     prevKeysRef.current = rowKeys
     if (!el) return
+    const restore = restoreRef.current
+    if (!restore.done && !loading && rowKeys.length > 0) {
+      restore.done = true
+      const saved = restore.position
+      const index = saved ? rowKeys.indexOf(saved.id) : -1
+      if (saved && index >= 0) {
+        stickToBottomRef.current = false
+        setPinnedKey(saved.id)
+        if (virtual) scrollToIndex(index, -saved.top)
+        const node = Array.from(el.querySelectorAll<HTMLElement>('[data-top-row]')).find((n) => n.dataset.rowId === saved.id)
+        if (node) el.scrollTop += anchorScrollDelta(saved.top, node.getBoundingClientRect().top - el.getBoundingClientRect().top)
+        syncView()
+        recordAnchor()
+        setShowJumpToLatest(shouldShowJumpToLatest(false, distanceFromBottom(el), true))
+        return
+      }
+      // A saved anchor may be outside the fetched history window. Fall back to the live tail.
+    }
     if (wasPrepended(prev, rowKeys) && anchorRef.current) {
       const anchorEl = [...el.querySelectorAll<HTMLElement>('[data-top-row]')].find(
         (n) => n.dataset.rowId === anchorRef.current?.id
@@ -289,7 +322,7 @@ export function ChatTranscript({ session, tab, bookmarkIds, onToggleBookmark, re
     syncView()
     recordAnchor()
     // `rows` re-pins a streaming tail whose content grew without a key change.
-  }, [rows, rowKeys, scrollRef, stickToBottomRef, recordAnchor, syncView])
+  }, [rows, rowKeys, scrollRef, stickToBottomRef, recordAnchor, syncView, loading, readingKey, virtual, scrollToIndex])
 
   // Bring an item into view, mounting its row first when the transcript is windowed: the outline's
   // jump and the active search match both land here. Detaches from the live tail so streaming
@@ -339,8 +372,6 @@ export function ChatTranscript({ session, tab, bookmarkIds, onToggleBookmark, re
     outlineRef.current = next
     return next
   }, [rows])
-  const wrapRef = useRef<HTMLDivElement>(null)
-  const wideTier = useWideTier(wrapRef)
   const outlineSpace = outlineLayout({ count: outline.length, wide: wideTier })
   const jumpToOutline = useCallback((item: OutlineItem) => {
     revealRef.current(item.id, 'start', true)
@@ -385,13 +416,14 @@ export function ChatTranscript({ session, tab, bookmarkIds, onToggleBookmark, re
   return (
     // The transcript's own positioning context: the jump pill and outline controls sit inside it,
     // never over the header or the composer, whatever height those take.
-    <div ref={wrapRef} className="relative flex min-h-0 flex-1 flex-col">
+    <div className="relative flex min-h-0 flex-1 flex-col">
       {/* Message Timeline */}
       <div
         ref={scrollRef}
         tabIndex={0}
         onScroll={handleScroll}
         onWheel={markGesture}
+        onPointerDown={(e) => { if (e.pointerType === 'mouse') markGesture() }}
         onTouchStart={() => {
           touchActiveRef.current = true
         }}
@@ -403,7 +435,7 @@ export function ChatTranscript({ session, tab, bookmarkIds, onToggleBookmark, re
           touchActiveRef.current = false
         }}
         onKeyDown={(e) => {
-          if (e.key === 'PageUp' || e.key === 'Home' || e.key === 'ArrowUp') markGesture()
+          if (['PageUp', 'PageDown', 'Home', 'End', 'ArrowUp', 'ArrowDown'].includes(e.key)) markGesture()
         }}
         // The window owns row anchoring when virtualized; the browser's own would fight it.
         style={{
@@ -503,6 +535,7 @@ export function ChatTranscript({ session, tab, bookmarkIds, onToggleBookmark, re
           type="button"
           onClick={() => {
             stickToBottomRef.current = true
+            readingPositions.remember(readingKey, null)
             setShowJumpToLatest(false)
             setUnreadBelowCount(0)
             scrollToBottom(true)

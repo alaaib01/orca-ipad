@@ -23,7 +23,7 @@ export function outlineLayout(input: { count: number; wide: boolean }): {
   toggleRow: boolean
   reservePx: number
 } {
-  const shown = input.count >= 2
+  const shown = input.count >= 1
   return {
     rail: shown && input.wide,
     toggleRow: shown && !input.wide,
@@ -32,8 +32,8 @@ export function outlineLayout(input: { count: number; wide: boolean }): {
 }
 
 /**
- * Measure the transcript itself, not the outer window. Both the rail and reserved gutter use
- * this one measurement, including split views and resized windows.
+ * Measure the chat pane, not the outer window. The rail and composer share this
+ * measurement, including split views and resized windows.
  */
 export function useWideTier(anchor: React.RefObject<HTMLElement | null>): boolean {
   const [wide, setWide] = useState(false)
@@ -131,7 +131,10 @@ function RailTicks({ items, activeId, onJump }: Props) {
 function OutlinePopover({ items, activeId, onJump, wide = false }: Props & { wide?: boolean }) {
   const [open, setOpen] = useState(false)
   const [query, setQuery] = useState('')
-  const filtered = items.filter((item) => !query.trim() || itemLabel(item).toLowerCase().includes(query.trim().toLowerCase()))
+  const filtered = useMemo(() => {
+    const q = query.trim().toLowerCase()
+    return q ? items.filter((item) => itemLabel(item).toLowerCase().includes(q)) : items
+  }, [items, query])
   const searchRef = useRef<HTMLInputElement>(null)
   const panelRef = useRef<HTMLDivElement>(null)
   const activeRef = useRef<HTMLButtonElement>(null)
@@ -152,7 +155,7 @@ function OutlinePopover({ items, activeId, onJump, wide = false }: Props & { wid
       window.removeEventListener('keydown', onKey)
       if (toggle?.isConnected) toggle.focus({ preventScroll: true })
     }
-  }, [open, items.length])
+  }, [open])
 
   return (
     <>
@@ -249,5 +252,5 @@ function OutlinePopover({ items, activeId, onJump, wide = false }: Props & { wid
 
 /** Outline of the chat's prompts: a slim rail on the wide tier, a toggle and list on narrower ones. */
 export const OutlineRail = memo(function OutlineRail({ wide, ...props }: Props & { wide: boolean }) {
-  return props.items.length < 2 ? null : wide ? <><RailTicks {...props} /><OutlinePopover {...props} wide /></> : <OutlinePopover {...props} />
+  return props.items.length < 1 ? null : wide ? <><RailTicks {...props} /><OutlinePopover {...props} wide /></> : <OutlinePopover {...props} />
 })

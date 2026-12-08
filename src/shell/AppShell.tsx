@@ -24,6 +24,7 @@ import { WorkbenchLayout } from './WorkbenchLayout';
 import { useViewportTier } from './useViewportTier';
 
 // Lazy-loaded Core Pages
+const SessionsPage = lazy(() => import('@/pages/core/SessionsPage').then((m) => ({ default: m.SessionsPage })));
 const TasksPage = lazy(() => import('@/pages/core/TasksPage').then((m) => ({ default: m.TasksPage })));
 const ActivityPage = lazy(() => import('@/pages/core/ActivityPage').then((m) => ({ default: m.ActivityPage })));
 const AutomationsPage = lazy(() => import('@/pages/core/AutomationsPage').then((m) => ({ default: m.AutomationsPage })));
@@ -56,6 +57,8 @@ const SHORTCUT_VIEW_MAP: Record<string, TopLevelViewId> = {
 
 function ActivePageRouter({ viewId }: { viewId: Exclude<TopLevelViewId, 'workbench'> }) {
   switch (viewId) {
+    case 'sessions':
+      return <SessionsPage />;
     case 'tasks':
       return <TasksPage />;
     case 'activity':

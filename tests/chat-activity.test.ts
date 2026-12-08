@@ -21,6 +21,8 @@ describe('session activity', () => {
     expect(sessionActivityLabel(base)).toBe('Working')
     expect(sessionActivityLabel({...base, approvals: 1})).toBe('Approval needed')
     expect(sessionActivityLabel({...base, reconnecting: true})).toBe('Reconnecting')
+    expect(sessionActivityLabel({...base, connected: false})).toBe('Disconnected')
+    expect(sessionActivityLabel({...base, streaming: false, lastTurn: {state: 'failed'}})).toBe('Last turn failed')
   })
 })
 describe('local bookmarks', () => {
