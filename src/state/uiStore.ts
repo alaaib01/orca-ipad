@@ -116,6 +116,7 @@ export const DEFAULT_DESKTOP_PET_SETTINGS: DesktopPetSettings = {
 
 export type TopLevelViewId =
   | 'workbench'
+  | 'sessions'
   | 'tasks'
   | 'activity'
   | 'automations'
