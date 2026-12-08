@@ -155,13 +155,6 @@ export function AgentChatPane({ paneId, tab }: AgentChatPaneProps) {
         sessionId={sessionId}
       />
 
-      <AccountUsageModal
-        open={usageModalOpen}
-        onClose={() => setUsageModalOpen(false)}
-        sessionId={sessionId}
-        providerId={session.agentId}
-      />
-
       <ThreadGoalModal
         open={goalModalOpen}
         onClose={() => setGoalModalOpen(false)}

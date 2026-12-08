@@ -609,7 +609,7 @@ export function AccountUsageModal({ open, onClose, sessionId, providerId, quota,
         <p className="text-xs text-muted-foreground">{String(usage.data?.reason || 'No account usage reported for this session.')}</p>
       ) : (
         <div className="space-y-3.5">
-          {identity && <p className="text-xs text-muted-foreground truncate" title={String(identity)}>{String(identity)}</p>}
+          {typeof identity === 'string' && identity.trim() && <p className="text-xs text-muted-foreground truncate" title={identity}>{identity}</p>}
           {usage.windows.length ? <>
             <div className="flex items-center justify-between gap-2">
               <span className="text-xs text-muted-foreground">Subscription limits</span>
