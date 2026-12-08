@@ -212,8 +212,8 @@ export function ChatHeader({ session, tab, onOpenInspector, inspectorOpen = fals
               status === 'Error' || status === 'Last turn failed' || status === 'Disconnected' ? 'text-destructive' :
                 status.endsWith('needed') || reconnecting || status === 'Interrupted' ? 'text-warning-text' : 'text-muted-foreground')}>
               <span aria-hidden className={cn('h-1.5 w-1.5 rounded-full shrink-0', session.streaming ? 'bg-ai-action animate-pulse motion-reduce:animate-none' : status === 'Ready' ? 'bg-success' : 'bg-current')} />
-              {status !== 'Ready' && <span>{status}</span>}
-              {status === 'Ready' && <span className="sr-only">Ready</span>}
+              {status !== 'Ready' && status !== 'Working' && <span>{status}</span>}
+              {(status === 'Ready' || status === 'Working') && <span className="sr-only">{status}</span>}
             </span>
             <button ref={contextAnchor} type="button"
               aria-label={session.contextIsHistorical && contextPct !== null ? `Last reported context ${contextPct}% used` : contextChipLabel(contextPct)}
@@ -223,7 +223,7 @@ export function ChatHeader({ session, tab, onOpenInspector, inspectorOpen = fals
               className={cn('h-8 px-1.5 rounded-md text-[11px] inline-flex items-center gap-1.5 cursor-pointer hover-surface tabular-nums', TOUCH_BUTTON,
                 session.contextModalOpen && 'bg-surface', contextPct !== null && contextPct >= 85 ? 'text-destructive' : 'text-muted-foreground hover:text-foreground')}>
               <Gauge className="w-3.5 h-3.5 shrink-0" aria-hidden />
-              <span>{session.contextIsHistorical ? 'Last' : 'Context'} {contextPct === null ? '—' : `${contextPct}%`}</span>
+              <span>Context {contextPct === null ? '—' : `${contextPct}%`}</span>
             </button>
             <button ref={usageAnchor} type="button" aria-label={usageLabel} title={quota.windows.length ? quota.windows.map((w) => `${w.label}: ${quotaRemaining(w.window)}% left`).join(' · ') : 'Account usage'}
               aria-haspopup="dialog" aria-expanded={session.usageModalOpen}
@@ -231,7 +231,7 @@ export function ChatHeader({ session, tab, onOpenInspector, inspectorOpen = fals
               className={cn('h-8 px-1.5 rounded-md text-[11px] inline-flex items-center gap-1.5 cursor-pointer hover-surface tabular-nums whitespace-nowrap', TOUCH_BUTTON,
                 session.usageModalOpen && 'bg-surface', remaining !== null && remaining <= 10 ? 'text-destructive' : remaining !== null && remaining <= 30 ? 'text-warning-text' : 'text-muted-foreground hover:text-foreground')}>
               <Activity className="w-3.5 h-3.5 shrink-0" aria-hidden />
-              <span>{remaining === null ? 'Usage' : `${remaining}% left`}</span>
+              <span>{remaining === null ? 'Usage' : `${limited?.key === 'weekly' ? 'Weekly ' : limited?.key === 'session' ? limited.label.replace(/ limit$/, '') + ' ' : ''}${remaining}% left`}</span>
             </button>
             <span className="h-4 w-px bg-border mx-1" aria-hidden />
           </>}
@@ -358,7 +358,7 @@ export function ChatHeader({ session, tab, onOpenInspector, inspectorOpen = fals
         <ContextUsageModal key={sessionId ?? tab.id} open={session.contextModalOpen} onClose={() => setContextModalOpen(false)}
           usage={session.activeContextUsage} canCompact={session.canCompact} onCompact={session.handleCompactFromModal}
           onRefresh={session.connected ? session.handleRefreshContext : undefined}
-          historical={session.contextIsHistorical} anchorRef={contextAnchor}
+          historical={session.contextIsHistorical} capability={session.contextCapability} connected={session.connected} anchorRef={contextAnchor}
           compactBlocked={!session.connected || session.streaming || reconnecting || session.busyAction || session.projection.pendingApprovals.length > 0 || session.projection.pendingQuestions.length > 0}
           supportsInstructions={sessionOpts?.compactInstructions === true} />
         <AccountUsageModal open={session.usageModalOpen} onClose={() => setUsageModalOpen(false)} sessionId={sessionId}

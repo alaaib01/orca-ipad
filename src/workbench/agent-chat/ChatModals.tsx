@@ -33,7 +33,7 @@ import {
   cn
 } from '@/components/ui'
 import { formatAgentName } from './types'
-import { contextPercentage } from './session/chatTelemetry'
+import { contextPercentage, formatContextTokens, readContextUsage, type ContextRefreshResult } from './session/chatTelemetry'
 import { ChatDetailSurface } from './ChatDetailSurface'
 import { quotaRemaining, quotaResetLabel, useChatAccountUsage, type ChatAccountUsage, type ChatQuotaWindow } from './session/useChatAccountUsage'
 
@@ -46,191 +46,110 @@ const MODAL_INPUT_CLASS =
 /* --------------------------- Context Usage Modal -------------------------- */
 
 export function ContextUsageModal({
-  open,
-  onClose,
-  usage,
-  canCompact,
-  onCompact,
-  onRefresh,
-  compactBlocked = false,
-  supportsInstructions = true,
-  historical = false,
-  anchorRef
+  open, onClose, usage: rawUsage, canCompact, onCompact, onRefresh,
+  compactBlocked = false, supportsInstructions = false, historical = false,
+  capability, connected = true, anchorRef
 }: {
   open: boolean
   onClose: () => void
   usage: AgentSessionContextUsage | null
   canCompact: boolean
-  onCompact: (instructions?: string) => void
-  onRefresh?: () => Promise<boolean>
+  onCompact: (instructions?: string) => Promise<boolean> | void
+  onRefresh?: () => Promise<ContextRefreshResult>
   compactBlocked?: boolean
   supportsInstructions?: boolean
   historical?: boolean
+  capability?: boolean
+  connected?: boolean
   anchorRef?: React.RefObject<HTMLButtonElement | null>
 }) {
   const [refreshing, setRefreshing] = useState(false)
-  const [refreshFailed, setRefreshFailed] = useState(false)
+  const [refreshResult, setRefreshResult] = useState<ContextRefreshResult | null>(null)
+  const [compactOpen, setCompactOpen] = useState(false)
+  const [compacting, setCompacting] = useState(false)
+  const [compactFailed, setCompactFailed] = useState(false)
   const [instructions, setInstructions] = useState('')
   useEffect(() => {
-    if (open) {
-      setInstructions('')
-      setRefreshFailed(false)
-    }
+    if (open) { setInstructions(''); setRefreshResult(null); setCompactOpen(false); setCompactFailed(false) }
   }, [open])
-  const used = typeof usage?.usedTokens === 'number' ? usage.usedTokens : null
-  const windowTokens = typeof usage?.windowTokens === 'number' ? usage.windowTokens : null
-  const remainingTokens =
-    used !== null && windowTokens !== null && windowTokens > 0
-      ? Math.max(0, windowTokens - used)
-      : null
-  const usageRaw = usage as Record<string, unknown> | null
-  const inputTokens = typeof usageRaw?.inputTokens === 'number' ? usageRaw.inputTokens : null
-  const outputTokens = typeof usageRaw?.outputTokens === 'number' ? usageRaw.outputTokens : null
-  const cachedTokens =
-    typeof usageRaw?.cachedTokens === 'number'
-      ? usageRaw.cachedTokens
-      : typeof usageRaw?.cacheReadTokens === 'number'
-        ? usageRaw.cacheReadTokens
-        : null
-  const autoCompactAt =
-    typeof usage?.autoCompactAtTokens === 'number' && usage.autoCompactAtTokens > 0
-      ? usage.autoCompactAtTokens
-      : null
+  const usage = readContextUsage(rawUsage)
+  const used = usage?.usedTokens ?? null
+  const capacity = usage?.windowTokens ?? null
+  const remaining = used !== null && capacity !== null ? Math.max(0, capacity - used) : null
   const pct = contextPercentage(usage)
-  const remainingPct = pct === null ? null : 100 - pct
-
+  const threshold = usage?.autoCompactAtTokens
+  const thresholdPct = capacity && threshold ? Math.min(100, 100 * threshold / capacity) : null
+  const stats = [
+    { label: 'Input', value: usage?.inputTokens }, { label: 'Output', value: usage?.outputTokens },
+    { label: 'Cached', value: usage?.cachedTokens ?? usage?.cacheReadTokens }
+  ].filter((entry): entry is { label: string; value: number } => typeof entry.value === 'number')
+  const hasDetails = !!usage && (pct !== null || used !== null || capacity !== null || stats.length > 0 || !!usage.categories?.length || typeof threshold === 'number')
+  const stateLabel = !connected ? 'Remote host offline' : capability === false ? 'Not supported by this host' : 'Not reported yet'
+  const stateHint = !connected ? 'Reconnect to request context statistics.' : capability === false
+    ? 'The provider has not advertised context telemetry support.'
+    : 'The host has not returned context statistics for this session.'
   return (
-    <ChatDetailSurface
-      open={open}
-      onClose={onClose}
-      title="Context window"
-      anchorRef={anchorRef}
-      maxWidthClass="max-w-md"
-      footer={
-        canCompact ? (
-          <Button
-            size="sm"
-            variant="outline"
-            className="pointer-coarse:min-h-11"
-            icon={<Sparkles className="w-3.5 h-3.5" />}
-            disabled={compactBlocked}
-            onClick={() => {
-              onCompact(supportsInstructions ? instructions.trim() || undefined : undefined)
-              setInstructions('')
-              onClose()
-            }}
-          >
-            Compact Context
-          </Button>
-        ) : undefined
-      }
-    >
+    <ChatDetailSurface open={open} onClose={onClose} title="Context window" anchorRef={anchorRef} maxWidthClass="max-w-md">
       <div className="space-y-3">
         <div className="flex items-center justify-between gap-2">
-          <span className="text-xs text-muted-foreground">{historical ? 'Last reported snapshot' : 'Current conversation'}</span>
-          {onRefresh && <Button size="xs" variant="secondary" loading={refreshing} className="pointer-coarse:min-h-11 shrink-0" icon={<RefreshCw className="w-3.5 h-3.5" />} onClick={async () => {
-            setRefreshing(true)
-            setRefreshFailed(false)
-            try { setRefreshFailed(!(await onRefresh())) } catch { setRefreshFailed(true) } finally { setRefreshing(false) }
-          }}>Refresh</Button>}
+          <span className="text-[11px] text-muted-foreground">{hasDetails ? historical || !connected ? 'Last reported · historical' : 'Last reported by host' : 'Conversation context'}</span>
+          {onRefresh && capability !== false && <IconButton label="Refresh context statistics" size="sm" className="pointer-coarse:h-11 pointer-coarse:w-11" disabled={refreshing} onClick={async () => {
+            setRefreshing(true); setRefreshResult(null)
+            try { setRefreshResult(await onRefresh()) } catch { setRefreshResult('failed') } finally { setRefreshing(false) }
+          }}><RefreshCw className={cn('w-3.5 h-3.5', refreshing && 'animate-spin motion-reduce:animate-none')} /></IconButton>}
         </div>
-        {refreshFailed && <p role="status" className="text-xs text-warning-text">Could not refresh remote context. Any visible values are the last reported snapshot.</p>}
-        <div className="space-y-2">
-          <div className="flex items-baseline justify-between gap-2">
-            <span className="text-xs font-medium text-muted-foreground">Window usage</span>
-            <span className="text-base font-semibold tracking-tight text-foreground tabular-nums">
-              {pct === null ? 'Not reported' : `${pct}% used`}
-            </span>
-          </div>
-          {pct === null ? (
-            <p className="text-xs text-muted-foreground">
-              No context statistics received from the remote host. Refresh after a completed turn.
-            </p>
-          ) : (
-            <div className="h-2 rounded-full bg-surface overflow-hidden">
-              <div
-                className={cn(
-                  'h-full rounded-full transition-all',
-                  pct >= 85 ? 'bg-destructive' : pct >= 65 ? 'bg-warning' : 'bg-ai-action'
-                )}
-                style={{ width: `${pct}%` }}
-              />
+        {hasDetails ? <>
+          <div className="space-y-2">
+            <div className="flex items-baseline justify-between gap-2">
+              <span className="text-2xl font-semibold tracking-tight tabular-nums">{pct !== null ? `${pct}%` : used !== null ? formatContextTokens(used) : 'Partial data'}{(pct !== null || used !== null) && <span className="ml-1 text-xs text-muted-foreground font-normal">used</span>}</span>
+              {pct !== null && <span className="text-xs text-muted-foreground tabular-nums">{100 - pct}% free</span>}
             </div>
-          )}
-          {(pct !== null || used !== null || windowTokens !== null) && <div className="flex items-center justify-between gap-2 text-[11px] text-muted-foreground tabular-nums">
-            <span>{used !== null ? `${(used / 1000).toFixed(1)}k tokens used` : remainingPct !== null ? `${remainingPct}% available` : ''}</span>
-            <span>
-              {remainingTokens !== null
-                ? `${(remainingTokens / 1000).toFixed(1)}k free`
-                : ''}
-              {windowTokens !== null && windowTokens > 0
-                ? `${remainingTokens !== null ? ' / ' : ''}${(windowTokens / 1000).toFixed(0)}k window`
-                : ''}
-            </span>
+            {pct !== null && <div role="progressbar" aria-label="Context used" aria-valuemin={0} aria-valuemax={100} aria-valuenow={pct} className="relative h-2 rounded-full bg-surface">
+              <div className={cn('h-full rounded-full', pct >= 85 ? 'bg-destructive' : pct >= 65 ? 'bg-warning' : 'bg-ai-action')} style={{width: `${pct}%`}} />
+              {thresholdPct !== null && thresholdPct < 100 && <span aria-hidden className="absolute -top-0.5 -bottom-0.5 w-0.5 rounded bg-foreground/70" style={{left: `${thresholdPct}%`}} />}
+            </div>}
+            {(used !== null || capacity !== null) && <div className="flex justify-between gap-2 text-[11px] text-muted-foreground tabular-nums">
+              <span>{used !== null ? `${formatContextTokens(used)} tokens used` : ''}{capacity !== null ? `${used !== null ? ' / ' : ''}${formatContextTokens(capacity)} window` : ''}</span>
+              {remaining !== null && <span>{formatContextTokens(remaining)} free</span>}
+            </div>}
+            {typeof threshold === 'number' && <p className="text-[11px] text-muted-foreground">Auto-compaction at {formatContextTokens(threshold)} tokens</p>}
+          </div>
+          {stats.length > 0 && <div className="flex flex-wrap gap-x-5 gap-y-2 py-2 border-t border-border/70">
+            {stats.map((stat) => <div key={stat.label}><p className="text-[11px] text-muted-foreground">{stat.label}</p><p className="text-sm font-medium tabular-nums">{formatContextTokens(stat.value)}</p></div>)}
           </div>}
-          {(inputTokens !== null || outputTokens !== null || cachedTokens !== null) && (
-            <div className="grid grid-cols-3 gap-1.5 pt-1.5 border-t border-border/60 text-[11px] font-mono tabular-nums">
-              {inputTokens !== null && (
-                <div className="rounded-[7px] bg-surface/70 px-2 py-1">
-                  <div className="text-[9.5px] uppercase text-muted-foreground">Input</div>
-                  <div className="text-foreground">{(inputTokens / 1000).toFixed(1)}k</div>
-                </div>
-              )}
-              {outputTokens !== null && (
-                <div className="rounded-[7px] bg-surface/70 px-2 py-1">
-                  <div className="text-[9.5px] uppercase text-muted-foreground">Output</div>
-                  <div className="text-foreground">{(outputTokens / 1000).toFixed(1)}k</div>
-                </div>
-              )}
-              {cachedTokens !== null && (
-                <div className="rounded-[7px] bg-surface/70 px-2 py-1">
-                  <div className="text-[9.5px] uppercase text-muted-foreground">Cached</div>
-                  <div className="text-foreground">{(cachedTokens / 1000).toFixed(1)}k</div>
-                </div>
-              )}
+          {usage?.categories && usage.categories.length > 0 && <details className="border-t border-border/70 pt-2">
+            <summary className="cursor-pointer text-xs font-medium pointer-coarse:min-h-11">Reported breakdown</summary>
+            <div className="space-y-1 mt-2">
+              {usage.categories.map((cat, index) => <div key={`${cat.name}:${index}`} className="flex items-center justify-between gap-2 text-xs py-0.5"><span className="min-w-0 truncate" title={cat.label || cat.name}>{cat.label || cat.name}</span><span className="shrink-0 tabular-nums text-muted-foreground">{formatContextTokens(cat.tokens)}</span></div>)}
             </div>
-          )}
-          {autoCompactAt !== null ? (
-            <div className="text-[11px] text-muted-foreground">
-              Auto-compacts at {(autoCompactAt / 1000).toFixed(0)}k tokens
+          </details>}
+        </> : <div className="rounded-lg bg-surface/70 p-3 space-y-1.5">
+          <div className="flex items-center gap-2 text-xs font-medium"><Gauge className="w-4 h-4 text-muted-foreground shrink-0" /><span>{stateLabel}</span></div>
+          <p className="text-xs text-muted-foreground leading-relaxed">{stateHint}</p>
+        </div>}
+        {refreshResult === 'failed' && <p role="status" className="text-xs text-warning-text">Refresh failed. Existing readings are unchanged.</p>}
+        {refreshResult === 'missing' && <p role="status" className="text-xs text-muted-foreground">Refresh completed; no new statistics were reported.</p>}
+        {canCompact && <div className="pt-2 border-t border-border/70 space-y-2">
+          {!compactOpen ? <button type="button" disabled={compactBlocked || compacting} className="w-full flex items-center gap-2 px-1 py-1.5 rounded-md hover-surface disabled:opacity-50 disabled:cursor-default cursor-pointer text-xs font-medium pointer-coarse:min-h-11" onClick={() => setCompactOpen(true)}>
+            <Sparkles className="w-3.5 h-3.5 text-muted-foreground" />Compact context…<span className="ml-auto text-[11px] text-muted-foreground">Optional</span>
+          </button> : <>
+            <p className="text-xs text-muted-foreground leading-relaxed">Summarize older conversation content to free space. Some detail may be lost.</p>
+            {supportsInstructions && <textarea aria-label="Compaction focus" value={instructions} onChange={(event) => setInstructions(event.target.value)} rows={2} placeholder="What should the agent preserve? (optional)" className="w-full rounded-md border border-border px-2 py-1.5 text-xs bg-card resize-y focus:outline-none focus:ring-2 focus:ring-ring/40" />}
+            {compactFailed && <p role="status" className="text-xs text-warning-text">The host could not start compaction.</p>}
+            <div className="flex justify-end gap-1">
+              <Button size="xs" variant="ghost" className="pointer-coarse:min-h-11" disabled={compacting} onClick={() => setCompactOpen(false)}>Cancel</Button>
+              <Button size="xs" variant="outline" className="pointer-coarse:min-h-11" disabled={compactBlocked} loading={compacting} onClick={async () => {
+                setCompacting(true); setCompactFailed(false)
+                try {
+                  const accepted = await onCompact(supportsInstructions ? instructions.trim() || undefined : undefined)
+                  if (accepted === false) setCompactFailed(true)
+                  else { setCompactOpen(false); setInstructions(''); onClose() }
+                } catch { setCompactFailed(true) } finally { setCompacting(false) }
+              }}>Compact</Button>
             </div>
-          ) : null}
-        </div>
-
-        {usage?.categories && usage.categories.length > 0 && (
-          <div className="space-y-1.5">
-            <div className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
-              Breakdown
-            </div>
-            {usage.categories.map((cat) => (
-              <div
-                key={cat.name}
-                className="flex items-center justify-between px-3 py-1.5 rounded-[8px] bg-surface text-xs"
-              >
-                <span className="text-foreground">{cat.label || cat.name}</span>
-                <span className="font-mono text-muted-foreground">
-                  {(cat.tokens / 1000).toFixed(1)}k{typeof cat.percentage === 'number' && Number.isFinite(cat.percentage) ? ` · ${Math.round(cat.percentage)}%` : ''}
-                </span>
-              </div>
-            ))}
-          </div>
-        )}
-
-        {canCompact && compactBlocked && <p className="text-xs text-muted-foreground">Compaction is available when the host is connected and the agent is idle.</p>}
-        {canCompact && supportsInstructions && (
-          <details className="space-y-1 text-xs">
-            <summary className="cursor-pointer text-muted-foreground py-1 pointer-coarse:min-h-11">Compaction instructions (optional)</summary>
-            <input
-              id="context-compaction-focus"
-              type="text"
-              aria-label="Compaction focus"
-              value={instructions}
-              onChange={(e) => setInstructions(e.target.value)}
-              placeholder="What should the agent preserve?"
-              className={MODAL_INPUT_CLASS}
-            />
-          </details>
-        )}
+          </>}
+          {compactBlocked && <p className="text-[11px] text-muted-foreground">Available when connected and idle.</p>}
+        </div>}
       </div>
     </ChatDetailSurface>
   )

@@ -1,4 +1,5 @@
 import { normalizeQueuedMessage } from '@/rpc'
+import { readContextUsage } from './session/chatTelemetry'
 import type {
   AgentJournalRenderItem,
   AgentJournalResolution,
@@ -612,7 +613,7 @@ export function projectJournalItems(
     // 1. Turn lifecycle item
     if (kind === 'turn') {
       const state = typeof body.state === 'string' ? body.state : 'running'
-      const ctxUsage = asRecord(body.contextUsage) as AgentSessionContextUsage | null
+      const ctxUsage = readContextUsage(body.contextUsage)
       if (ctxUsage) latestContextUsage = ctxUsage
       const turn: ProjectedTurn = {
         kind: 'turn',
@@ -850,7 +851,7 @@ export function projectJournalItems(
       const legacyTurn = asRecord(body.turnLifecycle)
       if (legacyTurn) {
         const state = typeof legacyTurn.state === 'string' ? legacyTurn.state : 'completed'
-        const ctxUsage = asRecord(legacyTurn.contextUsage) as AgentSessionContextUsage | null
+        const ctxUsage = readContextUsage(legacyTurn.contextUsage)
         if (ctxUsage) latestContextUsage = ctxUsage
         if (state === 'running') anyRunningItem = true
         const turn: ProjectedTurn = {
@@ -877,6 +878,7 @@ export function projectJournalItems(
       }
 
       let dividerKind: ProjectedStatus['dividerKind']
+      if (body.contextClear || body.harnessSwitch) latestContextUsage = null
       if (body.contextClear) dividerKind = 'context-clear'
       else if (body.compaction) dividerKind = 'compaction'
       else if (body.forkedFrom) dividerKind = 'forked-from'

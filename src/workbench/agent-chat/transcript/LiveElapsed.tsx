@@ -1,7 +1,6 @@
 import { memo, useEffect, useRef, useState } from 'react'
-import { Clock } from 'lucide-react'
 import { StatusDot } from '@/components/ui'
-import { liveTurnStart } from './turns'
+import { formatElapsedSeconds, liveTurnStart } from './turns'
 
 /** Wall clock that ticks once a second while `active`; only the component calling it re-renders. */
 export function useNow(active: boolean): number {
@@ -62,9 +61,11 @@ export function WorkingAnnouncer({
 /** The live "agent is working" line; owns the per-second timer so the rest of the pane stays still. */
 export const WorkingStatusLine = memo(function WorkingStatusLine({
   label,
-  startedAt
+  startedAt,
+  waiting = false
 }: {
   label: string
+  waiting?: boolean
   /** Start of the running turn (ms); no clock is shown without it. */
   startedAt: number | null
 }) {
@@ -74,14 +75,11 @@ export const WorkingStatusLine = memo(function WorkingStatusLine({
   // Not a live region: the ticking seconds must not be read out. State changes are announced by
   // <WorkingAnnouncer> instead.
   return (
-    <div className="flex items-center gap-2 text-xs text-muted-foreground pl-1 py-1">
-      <StatusDot kind="working" pulse size="xs" className="motion-reduce:animate-none" />
-      <span>{label}</span>
-      {seconds !== null && (
-        <span aria-hidden className="font-mono text-[11px] opacity-75 inline-flex items-center gap-0.5">
-          <Clock className="w-3 h-3" />
-          {seconds}s
-        </span>
+    <div className="orca-chat-reading-column flex items-center gap-2 text-xs text-muted-foreground px-1 py-1.5">
+      <StatusDot kind={waiting ? 'question' : 'working'} pulse={!waiting} size="xs" className="motion-reduce:animate-none shrink-0" />
+      <span className="min-w-0 truncate" title={label}>{label.replace(/(?:\.{3}|…)$/, '')}</span>
+      {!waiting && seconds !== null && (
+        <span aria-hidden className="text-[11px] tabular-nums shrink-0 text-muted-foreground">· {formatElapsedSeconds(seconds)}</span>
       )}
     </div>
   )

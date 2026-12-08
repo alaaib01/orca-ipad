@@ -84,7 +84,9 @@ export const TurnBlock = memo(function TurnBlock({
   const finalAnswer = [...row.children].reverse().find((child) => child.kind === 'item' && child.item.kind === 'message' && child.item.role === 'assistant')
   const inlineDuration = !running && !foldable && !activity && turnVerdict(row.turn) === 'worked' && finalAnswer
   const seconds = settledTurnSeconds(row.turn)
-  const hasBarContent = !inlineDuration && (running || foldable || row.children.length > 0)
+  // The transcript owns the single live status at its tail; a turn bar is only
+  // the settled execution summary. Avoid two clocks for the same running turn.
+  const hasBarContent = !running && !inlineDuration && (foldable || row.children.length > 0 || turnVerdict(row.turn) !== 'worked')
 
   return (
     <div className="space-y-3">

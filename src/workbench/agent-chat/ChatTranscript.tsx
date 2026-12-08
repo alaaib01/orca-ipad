@@ -522,7 +522,8 @@ export function ChatTranscript({ session, tab, wideTier = false, bookmarkIds, on
           {/* Live Streaming Activity Indicator */}
           {streaming && (
             <WorkingStatusLine
-              label={activityLabel || `${formatAgentName(agentId)} is working...`}
+              label={projection.pendingApprovals.length ? 'Waiting for approval' : projection.pendingQuestions.length ? 'Waiting for your answer' : activityLabel || `${formatAgentName(agentId)} is working`}
+              waiting={projection.pendingApprovals.length + projection.pendingQuestions.length > 0}
               startedAt={activeTurnStartedAt}
             />
           )}
