@@ -11,12 +11,40 @@ import {
   cn,
 } from '@/components/ui';
 import { PageFrame, extractList } from '../PageShell';
+import { humanizeRrule } from './automations/rrule';
 import {
   AiEffortSlider,
   AiModeDropdown,
   AiProviderModelPicker,
 } from '@/components/AiRunConfigPicker';
-import { getEffortsForModel, useAiCatalog } from '@/state';
+import { deriveEffortState, getEffortsForModel, useAiCatalog } from '@/state';
+
+function PromptBlock({ prompt }: { prompt: string }) {
+  const [expanded, setExpanded] = useState(false);
+  const long = prompt.length > 280 || prompt.split('\n').length > 6;
+  return (
+    <div className="rounded-[10px] bg-surface/80 border border-border p-3 space-y-1.5">
+      <div
+        className={cn(
+          'text-xs text-foreground/90 whitespace-pre-wrap leading-relaxed',
+          !expanded && 'max-h-40 overflow-hidden',
+          expanded && 'max-h-[60vh] overflow-auto orca-scroll'
+        )}
+      >
+        {prompt}
+      </div>
+      {long && (
+        <button
+          type="button"
+          onClick={() => setExpanded((v) => !v)}
+          className="text-[11px] font-medium text-muted-foreground hover:text-foreground cursor-pointer"
+        >
+          {expanded ? 'Show less' : 'Show more'}
+        </button>
+      )}
+    </div>
+  );
+}
 
 export function AutomationsPage() {
   const [items, setItems] = useState<AutomationSummary[]>([]);
@@ -200,8 +228,11 @@ export function AutomationsPage() {
                     </Badge>
                   </div>
                   {(item.rrule || item.schedule) && (
-                    <div className="font-mono text-[10.5px] text-muted-foreground truncate">
-                      {item.rrule || item.schedule}
+                    <div
+                      className="text-[10.5px] text-muted-foreground truncate"
+                      title={item.rrule || item.schedule}
+                    >
+                      {humanizeRrule(item.rrule || item.schedule)}
                     </div>
                   )}
                 </button>
@@ -225,8 +256,11 @@ export function AutomationsPage() {
                       )}
                     </div>
                     {(selected.rrule || selected.schedule) && (
-                      <p className="font-mono text-xs text-muted-foreground">
-                        Schedule: {selected.rrule || selected.schedule}
+                      <p
+                        className="text-xs text-muted-foreground"
+                        title={selected.rrule || selected.schedule}
+                      >
+                        Schedule: {humanizeRrule(selected.rrule || selected.schedule)}
                       </p>
                     )}
                   </div>
@@ -252,9 +286,7 @@ export function AutomationsPage() {
                 </div>
 
                 {selected.prompt && (
-                  <div className="rounded-[10px] bg-surface/80 border border-border p-3 text-xs text-foreground/90 whitespace-pre-wrap leading-relaxed">
-                    {selected.prompt}
-                  </div>
+                  <PromptBlock key={selected.id} prompt={selected.prompt} />
                 )}
               </div>
 
@@ -269,18 +301,28 @@ export function AutomationsPage() {
                     {runs.map((run, idx) => {
                       const runId = String(run.id ?? idx);
                       const status = String(run.status ?? 'completed');
+                      // Host AutomationRun: `title`, and epoch-ms `startedAt` / `scheduledFor`.
+                      const runTitle =
+                        typeof run.title === 'string' && run.title.trim() ? run.title : runId;
+                      const rawTime = run.startedAt ?? run.scheduledFor;
+                      const runTime =
+                        typeof rawTime === 'number' || typeof rawTime === 'string'
+                          ? new Date(rawTime)
+                          : null;
+                      const runTimeLabel =
+                        runTime && !Number.isNaN(runTime.getTime()) ? runTime.toLocaleString() : null;
                       return (
                         <div
                           key={runId}
                           className="flex items-center justify-between gap-2 px-3.5 py-2.5 rounded-[12px] orca-card text-xs"
                         >
                           <div className="min-w-0">
-                            <div className="font-mono text-[11px] text-foreground truncate">
-                              {runId}
+                            <div className="text-[11.5px] font-medium text-foreground truncate" title={runId}>
+                              {runTitle}
                             </div>
-                            {Boolean(run.startedAt) && (
+                            {runTimeLabel && (
                               <div className="text-[10.5px] text-muted-foreground orca-tabular">
-                                {new Date(String(run.startedAt)).toLocaleString()}
+                                {runTimeLabel}
                               </div>
                             )}
                           </div>
@@ -395,6 +437,7 @@ export function AutomationsPage() {
             onChange={setNewEffort}
             includeDefault={true}
             choices={getEffortsForModel(selectedAutomationModel, 'chat')}
+            defaultValue={deriveEffortState(selectedAutomationModel, 'chat').defaultEffort}
           />
           <div className="space-y-1.5">
             <label className="text-xs font-medium text-foreground">

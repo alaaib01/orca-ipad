@@ -55,6 +55,7 @@ export function SpacePage() {
     'items',
     'repos',
   ]);
+  const scanned = entries.length > 0 || typeof scanData?.totalBytes === 'number';
   const totalBytes =
     typeof scanData?.totalBytes === 'number'
       ? scanData.totalBytes
@@ -98,6 +99,8 @@ export function SpacePage() {
           variant="danger"
           icon={<Trash2 className="w-3.5 h-3.5" />}
           loading={cleaning}
+          disabled={!scanned}
+          title={scanned ? undefined : 'Run a scan first'}
           onClick={() => void handleCleanup()}
         >
           Run Cleanup
@@ -113,11 +116,11 @@ export function SpacePage() {
                 Total Tracked Workspace Footprint
               </div>
               <div className="text-2xl sm:text-3xl font-semibold font-mono tracking-tight text-foreground mt-1 orca-tabular">
-                {formatBytes(totalBytes)}
+                {scanned ? formatBytes(totalBytes) : '—'}
               </div>
             </div>
             <Badge variant="outline" className="orca-tabular">
-              {entries.length} items
+              {scanned ? `${entries.length} items` : 'Not scanned yet'}
             </Badge>
           </div>
 
@@ -127,8 +130,12 @@ export function SpacePage() {
             <EmptyState
               compact
               icon={<HardDrive className="w-4 h-4" />}
-              title="No disk breakdown yet"
-              description="Tap refresh to run a workspace disk scan on your remote host."
+              title={scanned ? 'Nothing to clean up' : 'Not scanned yet'}
+              description={
+                scanned
+                  ? 'The last scan found no tracked workspaces.'
+                  : 'Run a workspace disk scan on your remote host to see usage and enable cleanup.'
+              }
               action={
                 <Button
                   size="sm"

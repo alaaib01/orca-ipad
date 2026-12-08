@@ -101,7 +101,10 @@ function ActivePageRouter({ viewId }: { viewId: Exclude<TopLevelViewId, 'workben
 }
 
 export function AppShell() {
-  const { tier } = useViewportTier();
+  const { tier, orientation, width } = useViewportTier();
+  // Compact phones and narrow iPad portrait (< 1024px) get the slide-over drawer so the
+  // workbench keeps its full width; the icon rail stays visible outside compact.
+  const overlaySidebar = tier === 'compact' || (orientation === 'portrait' && width < 1024);
 
   const activeView = useUiStore((s) => s.activeView);
   const sidebarOpen = useUiStore((s) => s.sidebarOpen);
@@ -115,12 +118,12 @@ export function AppShell() {
   // Sync per-worktree open host terminals, agent sessions, and files live in real time
   useHostSessionSync();
 
-  // Auto-collapse sidebar on compact tier transitions so the workbench gets full width
+  // Auto-collapse sidebar when switching to drawer mode so the workbench gets full width
   useEffect(() => {
-    if (tier === 'compact') {
+    if (overlaySidebar) {
       setSidebarOpen(false);
     }
-  }, [tier, setSidebarOpen]);
+  }, [overlaySidebar, setSidebarOpen]);
 
   // Refresh remote workspaces and sync APNs push registration whenever the connection becomes active
   useEffect(() => {
@@ -262,9 +265,9 @@ export function AppShell() {
       {tier !== 'compact' && <IconRail />}
 
       {/* Context Sidebar: Docked on Standard/Large, Slide-over Drawer on Compact */}
-      {tier !== 'compact' && sidebarOpen && <ContextSidebar tier={tier} />}
+      {!overlaySidebar && sidebarOpen && <ContextSidebar tier={tier} />}
 
-      {tier === 'compact' && sidebarOpen && (
+      {overlaySidebar && sidebarOpen && (
         <div
           className="fixed inset-0 z-40 flex bg-black/50 backdrop-blur-[4px] animate-orca-fade"
           onPointerDown={(e) => {

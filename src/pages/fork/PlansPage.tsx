@@ -1398,7 +1398,8 @@ export function PlansPage() {
                       {!isReadOnly && !detail.archived && (
                         <Button
                           size="xs"
-                          variant="danger"
+                          variant="ghost"
+                          className="ml-3 text-destructive hover:text-destructive"
                           onClick={() => setArchiveModalOpen(true)}
                           icon={<Archive className="w-3.5 h-3.5" />}
                         >

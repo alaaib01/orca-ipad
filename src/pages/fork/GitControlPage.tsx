@@ -69,23 +69,23 @@ export function GitControlPage() {
     if (overrideCwd) {
       addOption(overrideCwd, `${pathBasename(overrideCwd)} (inspected)`);
     }
+    const repoNameById = new Map(repos.map((r) => [r.id, r.displayName || r.name]));
+    const wtLabel = (wt: (typeof worktrees)[number]) => {
+      const repoName = repoNameById.get(wt.repoId);
+      const name = wt.displayName || wt.name;
+      const branch = (wt.branch || '').replace(/^refs\/heads\//, '');
+      const tail = branch && branch !== name ? `${name} · ${branch}` : name;
+      return repoName && repoName !== name ? `${repoName} / ${tail}` : tail;
+    };
     if (activeWorktreePath) {
       const matched = worktrees.find(
         (w) => normalizePath(w.path) === normalizePath(activeWorktreePath),
       );
-      addOption(
-        activeWorktreePath,
-        matched
-          ? `${matched.displayName || matched.name}${matched.branch ? ` · ${matched.branch}` : ''}`
-          : pathBasename(activeWorktreePath),
-      );
+      addOption(activeWorktreePath, matched ? wtLabel(matched) : pathBasename(activeWorktreePath));
     }
     for (const wt of worktrees) {
       if (wt.workspaceKind === 'folder-workspace' || wt.isArchived) continue;
-      addOption(
-        wt.path,
-        `${wt.displayName || wt.name}${wt.branch ? ` · ${wt.branch}` : ''}`,
-      );
+      addOption(wt.path, wtLabel(wt));
     }
     for (const r of repos) {
       if (r.kind === 'folder') continue;

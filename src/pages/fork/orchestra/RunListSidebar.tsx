@@ -103,6 +103,7 @@ export function RunListSidebar({
   const [query, setQuery] = useState('');
   const [confirmClear, setConfirmClear] = useState(false);
   const [manualCoord, setManualCoord] = useState(false);
+  const [coordOpen, setCoordOpen] = useState(false);
 
   const counts = useMemo(() => {
     let active = 0;
@@ -338,11 +339,17 @@ export function RunListSidebar({
       {/* Footer: Coordinator Terminal Picker */}
       <div className="p-3 border-t border-border bg-card/70 space-y-2 shrink-0">
         <div className="flex items-center justify-between gap-2">
-          <div className="flex items-center gap-1.5 text-[11px] font-semibold text-foreground">
+          <button
+            type="button"
+            onClick={() => setCoordOpen((v) => !v)}
+            aria-expanded={coordOpen}
+            className="flex items-center gap-1.5 text-[11px] font-semibold text-foreground cursor-pointer min-w-0"
+          >
             <Terminal className="w-3.5 h-3.5 text-muted-foreground" />
-            <span>Coordinator Terminal</span>
-          </div>
-          <div className="flex items-center gap-1">
+            <span className="truncate">Coordinator Terminal</span>
+            <span className="text-muted-foreground">{coordOpen ? '▾' : '▸'}</span>
+          </button>
+          {coordOpen && <div className="flex items-center gap-1">
             <button
               type="button"
               onClick={() => setManualCoord((v) => !v)}
@@ -358,17 +365,17 @@ export function RunListSidebar({
             >
               <RefreshCw className={cn('w-3 h-3', loadingTerminals && 'animate-spin')} />
             </IconButton>
-          </div>
+          </div>}
         </div>
 
-        {manualCoord ? (
+        {coordOpen && manualCoord ? (
           <input
             value={coordinator}
             onChange={(e) => onCoordinatorChange(e.target.value)}
             placeholder="Exact terminal handle (or empty for auto)…"
             className="w-full rounded-lg bg-input border border-border px-2.5 py-1.5 text-xs font-mono text-foreground placeholder:text-muted-foreground focus:outline-none focus:ring-2 focus:ring-ring/35"
           />
-        ) : (
+        ) : !coordOpen ? null : (
           <select
             value={coordinator}
             onChange={(e) => onCoordinatorChange(e.target.value)}
@@ -387,11 +394,11 @@ export function RunListSidebar({
           </select>
         )}
 
-        <p className="text-[10.5px] text-muted-foreground leading-snug">
+        {coordOpen && <p className="text-[10.5px] text-muted-foreground leading-snug">
           {coordinator
             ? `Server writes authorized as ${coordinator}`
             : 'Pick a live terminal handle to enable server write mutations.'}
-        </p>
+        </p>}
       </div>
     </aside>
   );

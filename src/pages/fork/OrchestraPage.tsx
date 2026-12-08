@@ -706,10 +706,13 @@ export function OrchestraPage() {
               <>
                 {/* Run Header Card */}
                 <div className="orca-card p-4 space-y-3">
-                  <div className="flex flex-wrap items-start justify-between gap-3">
-                    <div className="min-w-0 flex-1 space-y-1">
-                      <div className="flex flex-wrap items-center gap-2">
-                        <h2 className="text-sm font-semibold text-foreground truncate">
+                  <div className="flex flex-col gap-3">
+                    <div className="min-w-0 space-y-1">
+                      <div className="flex flex-wrap items-center gap-2 min-w-0">
+                        <h2
+                          className="text-sm font-semibold text-foreground min-w-0 max-w-full break-words"
+                          title={selectedEntry.title}
+                        >
                           {selectedEntry.title}
                         </h2>
                         {selectedEntry.workflow && (
@@ -729,14 +732,14 @@ export function OrchestraPage() {
                         )}
                         {readOnly && <Badge variant="outline">Legacy Read-Only</Badge>}
                         {observing && (
-                          <span className="inline-flex items-center gap-1 text-[10.5px] text-success font-medium">
+                          <span className="inline-flex items-center gap-1 text-[10.5px] text-success font-medium whitespace-nowrap">
                             <StatusDot kind="connected" pulse size="xs" /> Live 3s
                           </span>
                         )}
                       </div>
                       {selectedEntry.objective &&
                         selectedEntry.objective !== selectedEntry.title && (
-                          <p className="text-xs text-muted-foreground leading-relaxed">
+                          <p className="text-xs text-muted-foreground leading-relaxed break-words whitespace-pre-wrap">
                             {selectedEntry.objective}
                           </p>
                         )}

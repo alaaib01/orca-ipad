@@ -129,13 +129,14 @@ export function SettingsPage() {
       hostSettings,
       agentLaunch,
       loading,
-      saving,
+      // Host controls are read-only while the host is unreachable (an edit would only fail).
+      saving: saving || connStatus !== 'connected',
       hostLabel,
       updateHostSettings,
       mutateAgentLaunch,
       refreshAll,
     }),
-    [hostSettings, agentLaunch, loading, saving, hostLabel, updateHostSettings, mutateAgentLaunch, refreshAll]
+    [hostSettings, agentLaunch, loading, saving, connStatus, hostLabel, updateHostSettings, mutateAgentLaunch, refreshAll]
   );
 
   const filteredSections = useMemo(() => {
@@ -184,7 +185,10 @@ export function SettingsPage() {
           </span>
           <div className="min-w-0">
             <div className="text-xs font-medium truncate">{s.label}</div>
-            <div className="hidden md:block text-[10.5px] text-muted-foreground truncate">
+            <div
+              className="hidden md:block text-[10.5px] text-muted-foreground line-clamp-2"
+              title={s.shortDesc}
+            >
               {s.shortDesc}
             </div>
           </div>

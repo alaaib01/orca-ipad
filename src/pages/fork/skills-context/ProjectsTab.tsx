@@ -420,7 +420,7 @@ export function ProjectsTab({
                   {groupNames.length === 0 ? (
                     <EmptyState compact title="No skill groups in catalog" />
                   ) : (
-                    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
+                    <div className="grid grid-cols-1 sm:grid-cols-2 2xl:grid-cols-3 gap-2.5">
                       {groupNames.map((gName) => {
                         const group = groups[gName]!;
                         const checked = Boolean(selectedEntry?.groups?.includes(gName));
@@ -452,7 +452,10 @@ export function ProjectsTab({
                                 >
                                   {checked && <Check className="w-3 h-3 stroke-[2.5]" />}
                                 </span>
-                                <span className="text-xs font-semibold text-foreground truncate">
+                                <span
+                                  className="text-xs font-semibold text-foreground line-clamp-2 break-words"
+                                  title={gName}
+                                >
                                   {gName}
                                 </span>
                               </div>

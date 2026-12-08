@@ -278,7 +278,7 @@ export function CommandPalette() {
         const Icon = nav.icon;
         items.push({
           id: `view:${nav.id}`,
-          section: 'Private Fork Studio',
+          section: 'Pages',
           label: nav.label,
           subtitle: nav.description,
           badge: group.label,
@@ -380,7 +380,7 @@ export function CommandPalette() {
                 execute(filtered[selectedIdx]);
               }
             }}
-            placeholder="Jump to worktree, Fork Studio page, terminal, AI agent…"
+            placeholder="Jump to worktree, page, terminal, AI agent…"
             className="flex-1 bg-transparent text-[14.5px] text-foreground placeholder:text-muted-foreground focus:outline-none"
           />
           <kbd className="hidden sm:inline-flex items-center px-1.5 py-0.5 text-[10px] font-mono text-muted-foreground bg-surface border border-border rounded-md">
@@ -402,7 +402,7 @@ export function CommandPalette() {
               const prevSection = idx > 0 ? filtered[idx - 1].section : null;
               const showSection = prevSection !== item.section;
               const isSelected = idx === selectedIdx;
-              const isForkSection = item.section === 'Private Fork Studio';
+              const isForkSection = item.section === 'Pages';
               return (
                 <React.Fragment key={item.id}>
                   {showSection && (

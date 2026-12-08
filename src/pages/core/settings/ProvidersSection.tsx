@@ -138,6 +138,14 @@ function parseAccountsSnapshot(raw: unknown): ParsedAccounts {
 
 export function ProvidersSection({ ctrl }: { ctrl: HostSettingsController }) {
   const { hostSettings, saving, hostLabel, updateHostSettings } = ctrl;
+  const minimaxEndpoint =
+    hostSettings.minimaxEndpoint === 'cn' || hostSettings.minimaxEndpoint === 'overseas'
+      ? hostSettings.minimaxEndpoint
+      : '';
+  const zcodePlanSite =
+    hostSettings.zcodePlanSite === 'zai' || hostSettings.zcodePlanSite === 'bigmodel'
+      ? hostSettings.zcodePlanSite
+      : '';
   const setActiveView = useUiStore((s) => s.setActiveView);
 
   const [loading, setLoading] = useState(true);
@@ -420,6 +428,50 @@ export function ProvidersSection({ ctrl }: { ctrl: HostSettingsController }) {
               }
               label="Share Codex history across accounts"
             />
+          }
+        />
+      </SettingCard>
+
+      <SettingCard
+        title="Usage Tracking Regions"
+        description="Which provider site the host queries for quota and plan usage."
+      >
+        <SettingRow
+          title="MiniMax endpoint"
+          description="Pick the host that matches your account. Both overseas (platform.minimax.io) and China (platform.minimaxi.com) accept either a session cookie or an API key."
+          control={
+            <select
+              aria-label="MiniMax endpoint"
+              value={minimaxEndpoint}
+              disabled={saving}
+              onChange={(e) =>
+                void updateHostSettings({ minimaxEndpoint: e.target.value }, 'MiniMax endpoint')
+              }
+              className="h-8 px-2.5 rounded-[8px] bg-surface border border-border text-xs text-foreground focus:outline-none focus:ring-2 focus:ring-ring/40"
+            >
+              {minimaxEndpoint === '' && <option value="">Not set</option>}
+              <option value="overseas">Overseas (platform.minimax.io)</option>
+              <option value="cn">China (platform.minimaxi.com)</option>
+            </select>
+          }
+        />
+        <SettingRow
+          title="Plan site"
+          description="Pick the console your Coding Plan belongs to: Z.AI for the international site, Zhipu BigModel for the mainland site."
+          control={
+            <select
+              aria-label="GLM Coding Plan site"
+              value={zcodePlanSite}
+              disabled={saving}
+              onChange={(e) =>
+                void updateHostSettings({ zcodePlanSite: e.target.value }, 'GLM plan site')
+              }
+              className="h-8 px-2.5 rounded-[8px] bg-surface border border-border text-xs text-foreground focus:outline-none focus:ring-2 focus:ring-ring/40"
+            >
+              {zcodePlanSite === '' && <option value="">Not set</option>}
+              <option value="zai">Z.AI (z.ai)</option>
+              <option value="bigmodel">Zhipu · BigModel (open.bigmodel.cn)</option>
+            </select>
           }
         />
       </SettingCard>

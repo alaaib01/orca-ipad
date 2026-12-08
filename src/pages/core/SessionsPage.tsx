@@ -370,7 +370,7 @@ export function SessionsPage() {
         </Button>
       }
     >
-      <div className="space-y-4 pb-8">
+      <div className="h-full overflow-y-auto orca-scroll overscroll-contain px-4 sm:px-5 pt-3 space-y-4 pb-8">
         {error && <ErrorBanner message={error} onDismiss={() => setError(null)} />}
 
         {/* Summary KPI Strip */}
@@ -538,7 +538,8 @@ export function SessionsPage() {
                           </Button>
                           <Button
                             size="xs"
-                            variant="danger"
+                            variant="ghost"
+                            className="hover:text-destructive hover:bg-destructive/10"
                             disabled={isKilling}
                             icon={
                               isKilling ? (

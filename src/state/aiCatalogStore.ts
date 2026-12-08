@@ -6,7 +6,6 @@ import {
   orcaRpc,
   settingsApi,
   type AgentSessionModelOption,
-  type AgentSessionOptionChoice,
   type RegisteredStructuredAgent
 } from '@/rpc'
 import { useConnectionStore } from './connectionStore'
@@ -162,37 +161,8 @@ export function providerSupportsInteractionMode(agentId: string): boolean {
  * - For `chat`: `[...(model.efforts ?? []), ...(model.chatEfforts ?? [])]` deduplicated.
  * - For `terminal`: `model.efforts ?? []` ONLY (never `chatEfforts`, per `orca-new`).
  */
-export function getEffortsForModel(
-  model: AgentSessionModelOption | undefined | null,
-  surface: 'chat' | 'terminal' = 'chat'
-): Array<{ id: string; label: string }> {
-  if (!model) return []
-  const rawList: AgentSessionOptionChoice[] =
-    surface === 'chat'
-      ? [...(Array.isArray(model.efforts) ? model.efforts : []), ...(Array.isArray(model.chatEfforts) ? model.chatEfforts : [])]
-      : Array.isArray(model.efforts)
-        ? model.efforts
-        : []
-
-  const seen = new Set<string>()
-  const result: Array<{ id: string; label: string }> = []
-  for (const e of rawList) {
-    if (!e || typeof e !== 'object') continue
-    const val =
-      typeof e.value === 'string' && e.value.trim()
-        ? e.value.trim()
-        : typeof e.id === 'string' && e.id.trim()
-          ? e.id.trim()
-          : ''
-    if (!val || seen.has(val)) continue
-    seen.add(val)
-    result.push({
-      id: val,
-      label: typeof e.label === 'string' && e.label.trim() ? e.label.trim() : val
-    })
-  }
-  return result
-}
+import { mergeHostModelCatalogs } from './effortDerivation'
+export { getEffortsForModel, deriveEffortState } from './effortDerivation'
 
 export function getProviderMeta(id: string): ProviderMeta {
   const key = id.trim().toLowerCase()
@@ -628,6 +598,27 @@ export const useAiCatalogStore = create<AiCatalogStoreState>((set, get) => ({
               parsed = secondParsed
             }
           }
+        }
+
+        // A session-scoped read serves only that session's catalog (often just the live model,
+        // without efforts). Also read the host's full session-less catalog and merge the two.
+        let fullModels: AgentSessionModelOption[] = []
+        if (opts?.sessionId) {
+          const fullRaw = await agentApi
+            .modelCatalog(id, undefined, opts?.worktreeSelector, {
+              waitForListing: true,
+              ...(opts?.selectedModel ? { selectedModel: opts.selectedModel } : {})
+            })
+            .catch(() => null)
+          if (fullRaw) fullModels = parseModelCatalogResult(fullRaw).models
+        }
+        parsed = {
+          ...parsed,
+          models: mergeHostModelCatalogs(
+            id,
+            opts?.sessionId ? fullModels : parsed.models,
+            opts?.sessionId ? parsed.models : []
+          )
         }
 
         set((s) => ({

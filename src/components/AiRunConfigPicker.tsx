@@ -22,6 +22,7 @@ import {
 import type { AgentSessionModelOption } from '@/rpc'
 import {
   getChatPermissionChoicesForProvider,
+  deriveEffortState,
   getEffortsForModel,
   getProviderMeta,
   getTerminalPermissionChoicesForProvider,
@@ -193,8 +194,8 @@ export function AiProviderModelPicker({
 
   const rawProviders = providersOverride ?? catalog.providers
   const providers = useMemo(() => {
-    const activeOnly = rawProviders.filter((p) => !p.disabled)
-    const filtered = filterProviders ? activeOnly.filter(filterProviders) : activeOnly
+    // Disabled providers stay listed (greyed, with a reason) so users see why they are missing.
+    const filtered = filterProviders ? rawProviders.filter(filterProviders) : rawProviders
     if (providerId && !filtered.some((p) => p.id === providerId)) {
       const meta = getProviderMeta(providerId)
       return [
@@ -252,19 +253,32 @@ export function AiProviderModelPicker({
     [rawModels, model]
   )
 
-  const resolvedEffortChoices = useMemo<AiEffortChoice[]>(() => {
-    if (effortChoices !== undefined) return effortChoices
-    return getEffortsForModel(selectedModelObj, surface)
-  }, [effortChoices, selectedModelObj, surface])
+  const effortState = useMemo(
+    () => deriveEffortState(selectedModelObj, surface),
+    [selectedModelObj, surface]
+  )
+  const resolvedEffortChoices = useMemo<AiEffortChoice[]>(
+    () => (effortChoices !== undefined ? effortChoices : effortState.choices),
+    [effortChoices, effortState]
+  )
+
+  // Keyboard navigation over the (filtered) model rows; index 0 may be the host-default row.
+  const [activeIdx, setActiveIdx] = useState(0)
+  const showHostDefaultRow = allowHostDefaultModel && !modelSearch.trim()
+  const rowCount = availableModels.length + (showHostDefaultRow ? 1 : 0)
+  useEffect(() => {
+    const selIdx = availableModels.findIndex((m) => m.id === model)
+    setActiveIdx(selIdx >= 0 ? selIdx + (showHostDefaultRow ? 1 : 0) : 0)
+  }, [availableModels, model, showHostDefaultRow, open])
 
   const effortShortBadge = useMemo(() => {
     if (!onEffortChange) return ''
     if (resolvedEffortChoices.length === 0) return ''
     const matched = resolvedEffortChoices.find((c) => c.id === effort)
-    const key = matched?.id ?? effort ?? ''
+    const key = matched?.id ?? effort ?? effortState.defaultEffort ?? ''
     if (!key) return includeDefaultEffort ? 'Auto' : ''
     return SHORT_EFFORT_LABELS[key] ?? matched?.label ?? key
-  }, [onEffortChange, resolvedEffortChoices, effort, includeDefaultEffort])
+  }, [onEffortChange, resolvedEffortChoices, effort, includeDefaultEffort, effortState])
 
   const connectedCount = useMemo(
     () => providers.filter((p) => (p.connected || p.installed) && !p.disabled).length,
@@ -292,7 +306,11 @@ export function AiProviderModelPicker({
   }, [open, providerId, worktreeSelector, sessionId, providersOverride])
 
   const triggerHeight =
-    variant === 'compact' ? 'h-6 px-2 text-[10.5px]' : variant === 'field' ? 'h-9 px-3 text-xs w-full' : 'h-7 px-2.5 text-xs'
+    variant === 'compact'
+      ? 'h-9 px-2 text-[10.5px]'
+      : variant === 'field'
+        ? 'h-10 px-3 text-xs w-full'
+        : 'h-9 px-2.5 text-xs'
 
   const modelDisplayLabel = selectedModelObj?.label || model || (showModelPicker ? hostDefaultModelLabel : '')
 
@@ -338,7 +356,7 @@ export function AiProviderModelPicker({
             </span>
           )}
           {showProviderList && showModelPicker && (
-            <span className="text-muted-foreground/60 shrink-0">/</span>
+            <span className="text-muted-foreground/60 shrink-0">·</span>
           )}
           {showModelPicker && (
             <span className="font-mono text-[11px] text-muted-foreground truncate max-w-[165px]">
@@ -478,7 +496,7 @@ export function AiProviderModelPicker({
                           if (!showModelPicker) setOpen(false)
                         }}
                         className={cn(
-                          'w-full flex items-center gap-2 px-2 py-1.5 rounded-[9px] text-left transition-all border',
+                          'w-full min-h-[44px] flex items-center gap-2 px-2 py-1.5 rounded-[9px] text-left transition-all border',
                           isSelected
                             ? 'bg-card border-foreground/35 text-foreground shadow-xs'
                             : 'border-transparent text-foreground/90 hover:bg-surface/90 cursor-pointer',
@@ -511,14 +529,16 @@ export function AiProviderModelPicker({
                           </div>
                           <div className="text-[10px] text-muted-foreground truncate">
                             {p.disabled
-                              ? 'Disabled on host'
-                              : p.accountLabel
-                                ? p.accountLabel
-                                : p.connected
-                                  ? 'Connected'
-                                  : p.installed
-                                    ? 'Installed CLI'
-                                    : 'Available'}
+                              ? 'Disabled in host settings'
+                              : isLockedOut
+                                ? 'Locked for this thread'
+                                : p.accountLabel
+                                  ? p.accountLabel
+                                  : p.connected
+                                    ? 'Connected'
+                                    : p.installed
+                                      ? 'Installed CLI'
+                                      : 'Not detected on host'}
                           </div>
                         </div>
                         {isSelected && <Check className="w-3.5 h-3.5 text-ai-action shrink-0" />}
@@ -539,14 +559,44 @@ export function AiProviderModelPicker({
                         type="text"
                         value={modelSearch}
                         onChange={(e) => setModelSearch(e.target.value)}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Escape') {
+                            e.preventDefault()
+                            setOpen(false)
+                            anchorRef.current?.focus()
+                          } else if (e.key === 'ArrowDown' && rowCount > 0) {
+                            e.preventDefault()
+                            setActiveIdx((i) => (i + 1) % rowCount)
+                          } else if (e.key === 'ArrowUp' && rowCount > 0) {
+                            e.preventDefault()
+                            setActiveIdx((i) => (i - 1 + rowCount) % rowCount)
+                          } else if (e.key === 'Enter') {
+                            e.preventDefault()
+                            const modelIdx = activeIdx - (showHostDefaultRow ? 1 : 0)
+                            if (showHostDefaultRow && activeIdx === 0) {
+                              onModelChange?.('')
+                              setOpen(false)
+                            } else if (availableModels[modelIdx]) {
+                              onModelChange?.(availableModels[modelIdx].id)
+                              if (!onEffortChange) setOpen(false)
+                            } else if (modelSearch.trim()) {
+                              onModelChange?.(modelSearch.trim())
+                              setOpen(false)
+                            }
+                          }
+                        }}
+                        role="combobox"
+                        aria-expanded
+                        aria-controls="orca-model-list"
                         placeholder={`Search ${activeProvider?.label ?? activeMeta.label} models…`}
-                        className="w-full h-7 pl-7 pr-7 rounded-[8px] bg-surface border border-border text-xs text-foreground placeholder:text-muted-foreground focus:outline-none focus:ring-2 focus:ring-ring/35"
+                        className="w-full h-9 pl-7 pr-9 rounded-[8px] bg-surface border border-border text-xs text-foreground placeholder:text-muted-foreground focus:outline-none focus:ring-2 focus:ring-ring/35"
                       />
                       {modelSearch && (
                         <button
                           type="button"
                           onClick={() => setModelSearch('')}
-                          className="absolute right-2 text-muted-foreground hover:text-foreground cursor-pointer"
+                          aria-label="Clear search"
+                          className="absolute right-0 w-9 h-9 flex items-center justify-center text-muted-foreground hover:text-foreground cursor-pointer"
                         >
                           <X className="w-3 h-3" />
                         </button>
@@ -554,8 +604,12 @@ export function AiProviderModelPicker({
                     </div>
                   </div>
 
-                  <div className="flex-1 overflow-y-auto orca-scroll p-2 space-y-1">
-                    {allowHostDefaultModel && !modelSearch.trim() && (
+                  <div
+                    id="orca-model-list"
+                    role="listbox"
+                    className="flex-1 overflow-y-auto orca-scroll p-2 space-y-1"
+                  >
+                    {showHostDefaultRow && (
                       <button
                         type="button"
                         onClick={() => {
@@ -564,11 +618,14 @@ export function AiProviderModelPicker({
                           setOpen(false)
                         }}
                         className={cn(
-                          'w-full flex items-center justify-between gap-2 px-2.5 py-2 rounded-[9px] text-left transition-colors cursor-pointer border',
+                          'w-full min-h-[44px] flex items-center justify-between gap-2 px-2.5 py-2 rounded-[9px] text-left transition-colors cursor-pointer border',
                           !model
                             ? 'bg-ai-action/12 border-ai-action/35 text-foreground'
-                            : 'border-transparent hover:bg-surface/90 text-foreground'
+                            : 'border-transparent hover:bg-surface/90 text-foreground',
+                          activeIdx === 0 && !!model && 'bg-surface'
                         )}
+                        role="option"
+                        aria-selected={!model}
                       >
                         <div className="min-w-0">
                           <div className="text-xs font-medium">{hostDefaultModelLabel}</div>
@@ -596,27 +653,51 @@ export function AiProviderModelPicker({
                         <div className="text-xs text-muted-foreground">
                           {modelSearch.trim()
                             ? `No catalog model matches "${modelSearch.trim()}"`
-                            : 'No models returned by host catalog — click Refresh or type a model ID above.'}
+                            : providerCatalogState?.unavailableReason
+                              ? 'Model catalog unavailable for this provider.'
+                              : 'The host returned no models for this provider.'}
                         </div>
+                        {!modelSearch.trim() && !providersOverride && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              void catalog.ensureModels(providerId, {
+                                worktreeSelector,
+                                sessionId,
+                                force: true
+                              })
+                            }
+                            className="min-h-[36px] px-3 rounded-[8px] border border-border text-xs hover-surface cursor-pointer"
+                          >
+                            Retry
+                          </button>
+                        )}
                       </div>
                     ) : (
-                      availableModels.map((m) => {
+                      availableModels.map((m, mi) => {
                         const isSelected = model === m.id
                         const efforts = getEffortsForModel(m, surface)
+                        const isActive = activeIdx === mi + (showHostDefaultRow ? 1 : 0)
                         return (
                           <button
                             key={m.id}
                             type="button"
+                            role="option"
+                            aria-selected={isSelected}
+                            ref={(el) => {
+                              if (el && isActive) el.scrollIntoView({ block: 'nearest' })
+                            }}
                             onClick={() => {
                               nativeBridge.haptic('light')
                               onModelChange?.(m.id)
                               if (!onEffortChange) setOpen(false)
                             }}
                             className={cn(
-                              'w-full flex items-start justify-between gap-2 px-2.5 py-2 rounded-[9px] text-left transition-colors cursor-pointer border',
+                              'w-full min-h-[44px] flex items-start justify-between gap-2 px-2.5 py-2 rounded-[9px] text-left transition-colors cursor-pointer border',
                               isSelected
                                 ? 'bg-ai-action/12 border-ai-action/35 text-foreground'
-                                : 'border-transparent hover:bg-surface/90 text-foreground'
+                                : 'border-transparent hover:bg-surface/90 text-foreground',
+                              isActive && !isSelected && 'bg-surface'
                             )}
                           >
                             <div className="min-w-0 flex-1">
@@ -630,13 +711,16 @@ export function AiProviderModelPicker({
                                   </span>
                                 )}
                               </div>
-                              <div className="text-[10.5px] font-mono text-muted-foreground truncate">
-                                {m.id}
-                              </div>
-                              {(m.description || efforts.length > 0) && (
+                              {m.label && m.label !== m.id && (
+                                <div className="text-[10.5px] font-mono text-muted-foreground truncate">
+                                  {m.id}
+                                </div>
+                              )}
+                              {((m.description && m.description !== m.id) || efforts.length > 0) && (
                                 <div className="text-[10px] text-muted-foreground/85 mt-0.5 line-clamp-1">
-                                  {m.description ||
-                                    `Effort: ${efforts.map((e) => e.label).join(' · ')}`}
+                                  {m.description && m.description !== m.id
+                                    ? m.description
+                                    : `Effort: ${efforts.map((e) => e.label).join(' · ')}`}
                                 </div>
                               )}
                             </div>
@@ -679,13 +763,23 @@ export function AiProviderModelPicker({
             {/* Integrated Reasoning Effort Slider Footer inside Popover */}
             {onEffortChange && (
               <div className="p-2.5 border-t border-border/80 bg-sidebar/75">
-                <AiEffortSlider
-                  variant="inline"
-                  value={effort ?? ''}
-                  onChange={onEffortChange}
-                  choices={resolvedEffortChoices}
-                  includeDefault={includeDefaultEffort}
-                />
+                {resolvedEffortChoices.length > 0 ? (
+                  <AiEffortSlider
+                    variant="inline"
+                    value={effort ?? ''}
+                    onChange={onEffortChange}
+                    choices={resolvedEffortChoices}
+                    includeDefault={includeDefaultEffort}
+                    defaultValue={effortState.defaultEffort}
+                  />
+                ) : (
+                  <div className="text-[11px] text-muted-foreground flex items-center gap-1.5">
+                    <Gauge className="w-3.5 h-3.5 shrink-0" />
+                    {effortState.known
+                      ? 'This model has no adjustable effort.'
+                      : 'Host has not reported effort levels for this model.'}
+                  </div>
+                )}
               </div>
             )}
           </div>,
@@ -704,13 +798,6 @@ export interface AiEffortChoice {
   label?: string
 }
 
-const DEFAULT_EFFORT_CHOICES: AiEffortChoice[] = [
-  { id: 'low', label: 'Low' },
-  { id: 'medium', label: 'Medium' },
-  { id: 'high', label: 'High' },
-  { id: 'max', label: 'Max' }
-]
-
 const SHORT_EFFORT_LABELS: Record<string, string> = {
   '': 'Auto',
   none: 'Off',
@@ -727,6 +814,8 @@ export interface AiEffortSliderProps {
   onChange: (effort: string) => void
   choices?: AiEffortChoice[]
   includeDefault?: boolean
+  /** Host default effort for the selected model; used when `value` is not one of the stops. */
+  defaultValue?: string
   variant?: 'toolbar' | 'inline' | 'compact'
   disabled?: boolean
   label?: string
@@ -738,15 +827,15 @@ export function AiEffortSlider({
   onChange,
   choices,
   includeDefault = false,
+  defaultValue,
   variant = 'inline',
   disabled = false,
   label = 'Reasoning Effort',
   className
 }: AiEffortSliderProps) {
   const stops = useMemo<AiEffortChoice[]>(() => {
-    // When caller explicitly passes [] (e.g. an orca-new model with no effort choices),
-    // do NOT fabricate fake effort stops!
-    const base = choices !== undefined ? choices : DEFAULT_EFFORT_CHOICES
+    // Effort levels come only from the host model's `efforts`; never fabricate stops.
+    const base = choices ?? []
     const deduped: AiEffortChoice[] = []
     if (includeDefault && base.length > 0 && !base.some((c) => c.id === '')) {
       deduped.push({ id: '', label: 'Auto' })
@@ -765,10 +854,10 @@ export function AiEffortSlider({
     if (stops.length === 0) return 0
     const idx = stops.findIndex((s) => s.id === value)
     if (idx >= 0) return idx
-    // Fallback to medium or first stop
-    const medIdx = stops.findIndex((s) => s.id === 'medium')
-    return medIdx >= 0 ? medIdx : 0
-  }, [stops, value])
+    // Fall back to the host default effort, else the first stop
+    const defIdx = defaultValue ? stops.findIndex((s) => s.id === defaultValue) : -1
+    return defIdx >= 0 ? defIdx : 0
+  }, [stops, value, defaultValue])
 
   if (stops.length === 0) {
     if (variant === 'toolbar' || variant === 'compact') {
@@ -944,14 +1033,16 @@ export function AiEffortSlider({
               key={s.id || 'auto'}
               type="button"
               onClick={() => handleStep(idx)}
+              title={s.id && s.id === defaultValue ? `${s.label ?? s.id} (default)` : s.label ?? s.id}
               className={cn(
-                'text-[10px] px-1.5 py-0.5 rounded-[5px] transition-colors cursor-pointer',
+                'text-[10px] px-2 min-h-[36px] rounded-[5px] transition-colors cursor-pointer',
                 isCurrent
                   ? 'text-foreground font-semibold bg-surface'
                   : 'text-muted-foreground hover:text-foreground'
               )}
             >
               {SHORT_EFFORT_LABELS[s.id] ?? s.label ?? s.id}
+              {s.id && s.id === defaultValue ? '*' : ''}
             </button>
           )
         })}

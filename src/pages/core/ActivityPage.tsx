@@ -144,9 +144,11 @@ export function ActivityPage() {
                   <div className="flex items-center justify-between gap-2">
                     <div className="flex items-center gap-1.5 min-w-0">
                       {unread && <StatusDot kind="unread" size="xs" />}
-                      <Badge variant="outline" className="text-[10px]">
-                        {item.type || 'event'}
-                      </Badge>
+                      {item.type && item.type !== 'notification' && (
+                        <Badge variant="outline" className="text-[10px]">
+                          {item.type}
+                        </Badge>
+                      )}
                     </div>
                     <span className="text-[10.5px] text-muted-foreground shrink-0 orca-tabular">
                       {item.createdAt
@@ -158,8 +160,9 @@ export function ActivityPage() {
                     </span>
                   </div>
                   <div
+                    title={item.title}
                     className={cn(
-                      'text-xs truncate',
+                      'text-xs line-clamp-2 leading-snug',
                       unread
                         ? 'font-semibold text-foreground'
                         : 'text-foreground/85'

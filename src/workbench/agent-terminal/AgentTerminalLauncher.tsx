@@ -8,7 +8,7 @@ import {
   Sparkles,
   Terminal as TerminalIcon
 } from 'lucide-react'
-import { getEffortsForModel, useAiCatalog, useUiStore } from '@/state'
+import { deriveEffortState, getEffortsForModel, useAiCatalog, useUiStore } from '@/state'
 import { nativeBridge } from '@/native/bridge'
 import { Badge, Button, IconButton, Modal, cn } from '@/components/ui'
 import {
@@ -283,6 +283,7 @@ export function AgentTerminalLauncher({
           value={effort}
           onChange={setEffort}
           choices={effortChoices}
+          defaultValue={deriveEffortState(selectedModelObj, 'terminal').defaultEffort}
           includeDefault={true}
         />
 

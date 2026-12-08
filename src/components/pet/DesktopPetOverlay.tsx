@@ -93,6 +93,34 @@ export function DesktopPetOverlay() {
     });
   }, [attentionItems]);
 
+  // Auto-dismiss non-question notification bubbles after 8s; questions/approvals stay until answered.
+  // Keyed on a stable id string (not the per-render bubble array) so re-renders don't restart the timer.
+  const bubblesVisible = petSettings.showBubbles && !hubOpen && !petSettings.peekMinimized;
+  const autoDismissKey = useMemo(
+    () =>
+      bubblesVisible
+        ? attentionItems
+            .filter((i) => !dismissedIds.has(i.id))
+            .slice(0, 2)
+            .filter((i) => i.kind !== 'waiting')
+            .map((i) => i.id)
+            .join('\n')
+        : '',
+    [bubblesVisible, attentionItems, dismissedIds]
+  );
+  useEffect(() => {
+    if (!autoDismissKey) return;
+    const ids = autoDismissKey.split('\n');
+    const timer = setTimeout(() => {
+      setDismissedIds((prev) => {
+        const next = new Set(prev);
+        for (const id of ids) next.add(id);
+        return next.size === prev.size ? prev : next;
+      });
+    }, 8_000);
+    return () => clearTimeout(timer);
+  }, [autoDismissKey]);
+
   // When native macOS Floating Desktop Pet NSPanel is active, only render there (no duplicate pet!)
   if (!petSettings.enabled || usingNativeFloatingWindow) {
     return null;
@@ -100,7 +128,8 @@ export function DesktopPetOverlay() {
 
   const size = Math.min(148, Math.max(64, petSettings.size || 92));
   const defaultX = Math.max(16, viewport.w - size - 24);
-  const defaultY = Math.max(64, viewport.h - size - 24);
+  // Default above the chat composer + status bar so the pet never covers the Send button.
+  const defaultY = Math.max(64, viewport.h - size - 168);
   const posX = Math.min(
     Math.max(12, petSettings.position?.x ?? defaultX),
     Math.max(12, viewport.w - size - 12)
@@ -127,31 +156,9 @@ export function DesktopPetOverlay() {
             ? 'sleeping'
             : 'idle';
 
-  const visibleBubbles =
-    petSettings.showBubbles && !hubOpen && !petSettings.peekMinimized
-      ? attentionItems.filter((i) => !dismissedIds.has(i.id)).slice(0, 2)
-      : [];
-
-  // Auto-dismiss non-question notification bubbles after 8s; questions/approvals stay until answered
-  useEffect(() => {
-    const timers: ReturnType<typeof setTimeout>[] = [];
-    for (const item of visibleBubbles) {
-      if (item.kind === 'waiting') continue;
-      timers.push(
-        setTimeout(() => {
-          setDismissedIds((prev) => {
-            if (prev.has(item.id)) return prev;
-            const next = new Set(prev);
-            next.add(item.id);
-            return next;
-          });
-        }, 8_000)
-      );
-    }
-    return () => {
-      for (const t of timers) clearTimeout(t);
-    };
-  }, [visibleBubbles]);
+  const visibleBubbles = bubblesVisible
+    ? attentionItems.filter((i) => !dismissedIds.has(i.id)).slice(0, 2)
+    : [];
 
   if (petSettings.peekMinimized) {
     return (

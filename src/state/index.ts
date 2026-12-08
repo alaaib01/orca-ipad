@@ -35,6 +35,7 @@ export {
   getTerminalPermissionChoicesForProvider,
   providerSupportsInteractionMode,
   getEffortsForModel,
+  deriveEffortState,
   type AiProviderInfo,
   type ProviderModelCatalogState,
   type OrcaPermissionChoice,

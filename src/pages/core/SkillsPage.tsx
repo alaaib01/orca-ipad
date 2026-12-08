@@ -5,6 +5,13 @@ import { MarkdownView } from '@/components/MarkdownView';
 import { Badge, EmptyState, LoadingState, cn } from '@/components/ui';
 import { PageFrame, extractList } from '../PageShell';
 
+/** Same skill from discovery and managed lists: prefer path, else name+source. */
+function dedupeKey(s: SkillSummary): string {
+  const path = typeof s.path === 'string' && s.path ? s.path : '';
+  if (path) return `path:${path}`;
+  return `name:${s.name || s.id}|${s.source ?? ''}`;
+}
+
 export function SkillsPage() {
   const [skills, setSkills] = useState<SkillSummary[]>([]);
   const [query, setQuery] = useState('');
@@ -28,7 +35,7 @@ export function SkillsPage() {
           'skills',
           'items',
         ])) {
-          map.set(s.id || s.name, s);
+          map.set(dedupeKey(s), s);
         }
       } else {
         errors.push(
@@ -44,8 +51,9 @@ export function SkillsPage() {
           'items',
           'installs',
         ])) {
-          map.set(s.id || s.name, {
-            ...map.get(s.id || s.name),
+          const key = dedupeKey(s);
+          map.set(key, {
+            ...map.get(key),
             ...s,
             installed: true,
           });
@@ -85,6 +93,12 @@ export function SkillsPage() {
         .includes(q)
     );
   }, [skills, query]);
+
+  const duplicateNames = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const s of skills) counts.set(s.name, (counts.get(s.name) ?? 0) + 1);
+    return counts;
+  }, [skills]);
 
   const selected =
     filtered.find((s) => (s.id || s.name) === selectedId) ??
@@ -146,6 +160,11 @@ export function SkillsPage() {
                   <div className="flex items-center justify-between gap-2">
                     <span className="text-xs font-medium text-foreground truncate">
                       {s.name}
+                      {s.source && (duplicateNames.get(s.name) ?? 0) > 1 && (
+                        <span className="ml-1.5 font-normal text-muted-foreground">
+                          · {s.source}
+                        </span>
+                      )}
                     </span>
                     {s.installed && <Badge variant="success">Installed</Badge>}
                   </div>

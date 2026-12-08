@@ -501,7 +501,7 @@ export function ReportsPage() {
           </div>
 
           {/* Row 2: Kind Filter Pills across all 8 FORK_RECORD_KINDS + All */}
-          <div className="flex items-center gap-1.5 overflow-x-auto orca-scroll pb-0.5">
+          <div className="flex flex-wrap items-center gap-1.5">
             {(['all', ...FORK_RECORD_KINDS] as const).map((kind) => {
               const active = kindFilter === kind;
               const count = kindCounts[kind] ?? 0;
@@ -598,7 +598,10 @@ export function ReportsPage() {
                         )}
                       >
                         <div className="flex items-start justify-between gap-2">
-                          <span className="text-xs font-semibold text-foreground line-clamp-2 leading-snug">
+                          <span
+                            className="text-xs font-semibold text-foreground line-clamp-2 leading-snug"
+                            title={rec.title}
+                          >
                             {rec.title}
                           </span>
                           <Badge

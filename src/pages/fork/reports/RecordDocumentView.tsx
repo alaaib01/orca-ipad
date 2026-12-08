@@ -362,7 +362,8 @@ export function RecordDocumentView({
                   </Button>
                   <Button
                     size="xs"
-                    variant={record.archived ? 'outline' : 'danger'}
+                    variant="ghost"
+                    className={cn('ml-3', !record.archived && 'text-destructive hover:text-destructive')}
                     disabled={busy}
                     onClick={() => void onToggleArchive(record)}
                     icon={

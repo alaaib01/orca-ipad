@@ -209,9 +209,9 @@ export function PlanOverviewTab({
                   {task.phase && <span>{task.phase}</span>}
                   <span className="orca-tabular">{formatUpdatedAt(task.updatedAt)}</span>
                 </div>
-                {task.status === 'blocked' && (
+                {task.status === 'blocked' && blocker && (
                   <p className="text-xs text-destructive pl-4 whitespace-pre-wrap break-words">
-                    {blocker ?? 'Blocked — no reason recorded'}
+                    {blocker}
                   </p>
                 )}
                 {lastEvidence && (

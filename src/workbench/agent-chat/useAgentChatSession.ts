@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { mergeHostModelCatalogs } from '@/state/effortDerivation'
 import {
   getChatPermissionChoicesForProvider,
   getEffortsForModel,
@@ -1020,14 +1021,15 @@ export function useAgentChatSession({ paneId, tab }: UseAgentChatSessionArgs) {
 
   // Available models from orca-new (filtering out fast-mode model variants)
   const availableModels = useMemo(() => {
-    const list = sessionOpts?.models && sessionOpts.models.length > 0 ? sessionOpts.models : catalogModels
+    // Session options usually list only the live model; merge with the host's full catalog.
+    const list = mergeHostModelCatalogs(agentId, catalogModels, sessionOpts?.models ?? [])
     return list.filter(
       (m) =>
         m?.id &&
         !/(^|[-_:\s/])fast($|[\s)\]])/i.test(m.id) &&
         !/\bfast\b/i.test(m.label || '')
     )
-  }, [sessionOpts?.models, catalogModels])
+  }, [agentId, sessionOpts?.models, catalogModels])
 
   const selectedModelObj = useMemo(
     () => availableModels.find((m) => m.id === model),

@@ -32,7 +32,7 @@ import {
 import { nativeBridge } from '@/native/bridge';
 import { Badge, Button, IconButton, StatusDot, cn } from '@/components/ui';
 import type { StatusDotKind } from '@/components/ui';
-import { FORK_NAV_GROUPS, getNavItem } from './navigation';
+import { RAIL_NAV_GROUPS, getNavItem } from './navigation';
 import type { ViewportTier } from './useViewportTier';
 
 export interface TopBarProps {
@@ -133,9 +133,8 @@ export function TopBar({ tier }: TopBarProps) {
   }, [hostMenuOpen, scopeInfoOpen, launchMenu]);
 
   const navItem = getNavItem(activeView);
-  const forkGroup = activeView.startsWith('fork:')
-    ? FORK_NAV_GROUPS.find((g) => g.items.some((i) => i.id === activeView))
-    : undefined;
+  // Crumb group mirrors the rail group the page actually lives in.
+  const forkGroup = RAIL_NAV_GROUPS.find((g) => g.itemIds.includes(activeView));
 
   const conn = getConnectionDisplay(status);
   const hostLabel =

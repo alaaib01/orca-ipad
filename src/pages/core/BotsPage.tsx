@@ -10,6 +10,10 @@ import {
 } from '@/components/ui';
 import { PageFrame, extractList } from '../PageShell';
 
+const NO_BOT_CONTEXT = /--bot|bot's chat|no bot|bot (is )?required|missing bot/i;
+const FRIENDLY_ERROR =
+  "Couldn't load bots from the host. Check the connection and try again.";
+
 export function BotsPage() {
   const [chats, setChats] = useState<Array<Record<string, unknown>>>([]);
   const [connectors, setConnectors] = useState<Array<Record<string, unknown>>>([]);
@@ -61,11 +65,18 @@ export function BotsPage() {
         );
       }
 
-      if (errors.length === 2) {
-        setError(errors.join(' · '));
+      // "No bot context" responses mean there is simply nothing to list.
+      const real = errors.filter((m) => !NO_BOT_CONTEXT.test(m));
+      if (errors.length === 2 && real.length > 0) {
+        console.debug('[bots] load failed:', real.join(' · '));
+        setError(FRIENDLY_ERROR);
       }
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to load bots');
+      const raw = err instanceof Error ? err.message : '';
+      if (!NO_BOT_CONTEXT.test(raw)) {
+        console.debug('[bots] load failed:', raw);
+        setError(FRIENDLY_ERROR);
+      }
     } finally {
       setLoading(false);
     }
@@ -144,7 +155,7 @@ export function BotsPage() {
               compact
               icon={<Bot className="w-4 h-4" />}
               title="No bot rooms yet"
-              description="Configured Telegram, Slack, or Discord bots on your host appear here."
+              description="No bots are configured on this host yet. Set up a Telegram, Slack, or Discord bot on the host and its rooms will appear here."
             />
           ) : (
             chats.map((c, idx) => {

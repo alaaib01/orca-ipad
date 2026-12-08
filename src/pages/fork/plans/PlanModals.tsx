@@ -13,6 +13,7 @@ import {
 import type { RepoSummary } from '@/rpc';
 import { Badge, Button, Modal, SegmentedControl, cn } from '@/components/ui';
 import { MarkdownEditor } from '@/components/MarkdownEditor';
+import { deriveEffortState, useAiCatalog } from '@/state';
 import {
   AiEffortSlider,
   AiModeDropdown,
@@ -980,6 +981,13 @@ export function RunPlanModal({
   const [surface, setSurface] = useState<RunSurface>('agent-session');
   const [prompt, setPrompt] = useState<string>('');
 
+  const runCatalog = useAiCatalog({ activeProvider: agent, selectedModel: model || undefined });
+  const runModels = runCatalog.modelsByProvider[agent];
+  const runEffort = useMemo(() => {
+    const m = (runModels ?? []).find((x) => x.id === model) ?? (runModels ?? []).find((x) => x.isDefault);
+    return deriveEffortState(m, surface === 'terminal' ? 'terminal' : 'chat');
+  }, [runModels, model, surface]);
+
   const interpolateFor = (selectedPreset: ForkAgentPreset | undefined): string => {
     if (!plan) return '';
     if (selectedPreset?.promptTemplate?.trim()) {
@@ -1043,7 +1051,7 @@ export function RunPlanModal({
               void onLaunch({
                 agent: agent.trim() || 'claude',
                 model: sanitizeModelForCeiling(model),
-                ...(effort ? { effort } : {}),
+                ...(effort && runEffort.choices.some((c) => c.id === effort) ? { effort } : {}),
                 ...(mode ? { mode } : {}),
                 presetId: presetId || null,
                 prompt: prompt.trim(),
@@ -1157,11 +1165,15 @@ export function RunPlanModal({
         </div>
         </div>
 
-        <AiEffortSlider
-          variant="inline"
-          value={effort}
-          onChange={setEffort}
-        />
+        {runEffort.choices.length > 0 && (
+          <AiEffortSlider
+            variant="inline"
+            value={effort}
+            onChange={setEffort}
+            choices={runEffort.choices}
+            defaultValue={runEffort.defaultEffort}
+          />
+        )}
 
         <div>
           <div className="flex items-center justify-between mb-1">

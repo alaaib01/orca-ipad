@@ -41,7 +41,7 @@ export const SETTINGS_SECTIONS: SettingsSectionMeta[] = [
     label: 'General & Host',
     shortDesc: 'Connection, machine name, branch defaults & cleanup',
     keywords:
-      'host connection machine name branch prefix worktree nest pr auto refresh bots notifications cleanup reconnect unpair',
+      'host connection machine name branch prefix worktree nest pr auto refresh bots notifications cleanup reconnect unpair gitea server url',
     icon: <Server className="w-4 h-4" />,
   },
   {
@@ -59,7 +59,7 @@ export const SETTINGS_SECTIONS: SettingsSectionMeta[] = [
     label: 'Agents & Permissions',
     shortDesc: 'Default agent, permission modes, CLI args & chat behavior',
     keywords:
-      'agents claude codex gemini opencode cursor permission ask auto yolo full access accept edits surface chat terminal cli args env hooks subagent',
+      'agents claude codex gemini opencode cursor permission ask auto yolo full access accept edits surface chat terminal cli args env hooks subagent idle stop timeout memory ci result lines antigravity chat titles naming queue follow-ups shell environment variables',
     icon: <Bot className="w-4 h-4" />,
   },
   {
@@ -68,7 +68,7 @@ export const SETTINGS_SECTIONS: SettingsSectionMeta[] = [
     label: 'AI Providers',
     shortDesc: 'Switch Claude, Codex & Antigravity accounts on host',
     keywords:
-      'providers accounts claude codex antigravity copilot gemini deepseek kimi minimax switch subscription quota share history',
+      'providers accounts claude codex antigravity copilot gemini deepseek kimi minimax switch subscription quota share history endpoint region overseas china glm zai z.ai zhipu bigmodel coding plan site usage',
     icon: <Cpu className="w-4 h-4" />,
   },
   {

@@ -322,6 +322,80 @@ function AgentConfigRow({
   );
 }
 
+// Same choices and default as orca-new (shared/native-chat/settings/native-chat-idle-stop.ts); 0 = never.
+export const IDLE_STOP_CHOICES: readonly number[] = [15, 30, 60, 120, 240, 480, 1440, 0];
+export const IDLE_STOP_DEFAULT_MINUTES = 30;
+
+export function formatIdleStop(minutes: number): string {
+  if (minutes === 0) return 'Never';
+  if (minutes % 1440 === 0) return `${minutes / 1440} day${minutes === 1440 ? '' : 's'}`;
+  if (minutes % 60 === 0) return `${minutes / 60} hour${minutes === 60 ? '' : 's'}`;
+  return `${minutes} minutes`;
+}
+
+function ShellEnvNames({
+  names,
+  disabled,
+  onChange,
+}: {
+  names: string[];
+  disabled: boolean;
+  onChange: (next: string[]) => void;
+}) {
+  const [draft, setDraft] = useState('');
+  const add = () => {
+    const name = draft.trim();
+    if (!name || names.includes(name)) {
+      setDraft('');
+      return;
+    }
+    onChange([...names, name]);
+    setDraft('');
+  };
+  return (
+    <div className="space-y-2 pt-1">
+      <div className="flex items-center gap-2">
+        <input
+          type="text"
+          aria-label="Shell variable name"
+          value={draft}
+          disabled={disabled}
+          onChange={(e) => setDraft(e.target.value)}
+          onKeyDown={(e) => {
+            if (e.key !== 'Enter') return;
+            e.preventDefault();
+            add();
+          }}
+          placeholder="Variable name"
+          className="h-8 w-48 px-2.5 rounded-[8px] bg-surface border border-border text-xs font-mono text-foreground placeholder:text-muted-foreground focus:outline-none focus:ring-2 focus:ring-ring/40"
+        />
+        <Button size="xs" variant="secondary" disabled={disabled || !draft.trim()} onClick={add}>
+          Add
+        </Button>
+      </div>
+      {names.length === 0 ? (
+        <p className="text-[11px] text-muted-foreground">No variables added yet.</p>
+      ) : (
+        <div className="flex flex-wrap gap-1.5">
+          {names.map((name) => (
+            <button
+              key={name}
+              type="button"
+              disabled={disabled}
+              aria-label={`Remove ${name}`}
+              onClick={() => onChange(names.filter((n) => n !== name))}
+              className="inline-flex items-center gap-1 h-7 px-2 rounded-[8px] bg-surface border border-border text-[11px] font-mono text-foreground hover-surface cursor-pointer"
+            >
+              {name}
+              <span aria-hidden="true">×</span>
+            </button>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
+
 export function AgentsSection({ ctrl }: { ctrl: HostSettingsController }) {
   const { hostSettings, agentLaunch, saving, hostLabel, updateHostSettings, mutateAgentLaunch } = ctrl;
   const localDefaultAgent = useUiStore((s) => s.defaultAgent);
@@ -329,6 +403,21 @@ export function AgentsSection({ ctrl }: { ctrl: HostSettingsController }) {
 
   const [installedAgents, setInstalledAgents] = useState<string[]>([]);
   const [detecting, setDetecting] = useState(false);
+
+  const idleStopMinutes =
+    typeof hostSettings.nativeChatIdleStopMinutes === 'number' &&
+    Number.isFinite(hostSettings.nativeChatIdleStopMinutes) &&
+    hostSettings.nativeChatIdleStopMinutes >= 0
+      ? hostSettings.nativeChatIdleStopMinutes
+      : IDLE_STOP_DEFAULT_MINUTES;
+  const idleStopOptions = IDLE_STOP_CHOICES.includes(idleStopMinutes)
+    ? IDLE_STOP_CHOICES
+    : [idleStopMinutes, ...IDLE_STOP_CHOICES];
+  const shellEnvNames = Array.isArray(hostSettings.nativeChatShellEnvironmentVariables)
+    ? (hostSettings.nativeChatShellEnvironmentVariables as unknown[]).filter(
+        (n): n is string => typeof n === 'string'
+      )
+    : [];
 
   const loadInstalled = async (refresh = false) => {
     setDetecting(true);
@@ -523,8 +612,8 @@ export function AgentsSection({ ctrl }: { ctrl: HostSettingsController }) {
           }
         />
         <SettingRow
-          title="Queue Follow-Up Messages"
-          description="Allow queuing follow-up prompts while an agent turn is still running."
+          title="Queue follow-ups"
+          description="Messages sent while the agent works wait as cards until the turn ends, instead of going into the running turn. Cmd/Ctrl+Enter does the opposite for one message, and with nothing typed steers the first waiting card into the running turn. Messages with images wait as cards too."
           control={
             <ToggleSwitch
               checked={hostSettings.nativeChatQueueFollowUps !== false}
@@ -583,6 +672,58 @@ export function AgentsSection({ ctrl }: { ctrl: HostSettingsController }) {
           }
         />
         <SettingRow
+          title="Stop idle agents after"
+          description="Ends a chat's agent once the chat has been idle this long, to free memory. The chat stays, and your next message starts the agent again. Choose Never for agents that keep working in the background between turns."
+          control={
+            <select
+              aria-label="Stop idle agents after"
+              value={String(idleStopMinutes)}
+              disabled={saving}
+              onChange={(e) =>
+                void updateHostSettings(
+                  { nativeChatIdleStopMinutes: Number(e.target.value) },
+                  'Idle agent timeout'
+                )
+              }
+              className="h-8 px-2.5 rounded-[8px] bg-surface border border-border text-xs text-foreground focus:outline-none focus:ring-2 focus:ring-ring/40"
+            >
+              {idleStopOptions.map((m) => (
+                <option key={m} value={String(m)}>
+                  {formatIdleStop(m)}
+                </option>
+              ))}
+            </select>
+          }
+        />
+        <SettingRow
+          title="CI result lines"
+          description="A line in the chat when CI finishes on a pull request the agent opened or pushed to."
+          control={
+            <ToggleSwitch
+              checked={hostSettings.nativeChatCiResultLines !== false}
+              disabled={saving}
+              onChange={(next) =>
+                void updateHostSettings({ nativeChatCiResultLines: next }, 'CI result lines')
+              }
+              label="CI result lines"
+            />
+          }
+        />
+        <SettingRow
+          title="Generate chat titles with Antigravity"
+          description="Sends each chat's first message to Antigravity to name it, which uses your Antigravity quota on your Google account."
+          control={
+            <ToggleSwitch
+              checked={hostSettings.antigravityChatNaming === true}
+              disabled={saving}
+              onChange={(next) =>
+                void updateHostSettings({ antigravityChatNaming: next }, 'Antigravity chat titles')
+              }
+              label="Generate chat titles with Antigravity"
+            />
+          }
+        />
+        <SettingRow
           title="Inherit Login Shell Environment"
           description="Pass your host shell PATH and environment into structured agent chats."
           control={
@@ -599,6 +740,23 @@ export function AgentsSection({ ctrl }: { ctrl: HostSettingsController }) {
             />
           }
         />
+        {hostSettings.nativeChatInheritShellEnvironment !== false && (
+          <SettingRow
+            title="Variables to pass from your shell"
+            description="PATH, locale, and SSH_AUTH_SOCK are always passed. Applies the next time a chat starts or resumes."
+          >
+            <ShellEnvNames
+              names={shellEnvNames}
+              disabled={saving}
+              onChange={(next) =>
+                void updateHostSettings(
+                  { nativeChatShellEnvironmentVariables: next },
+                  'Shell environment variables'
+                )
+              }
+            />
+          </SettingRow>
+        )}
         <SettingRow
           title="Agent Status Hooks"
           description="Report live working / needs-input / unread status badges from TUI agents."

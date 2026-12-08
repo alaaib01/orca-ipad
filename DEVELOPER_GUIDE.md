@@ -119,6 +119,7 @@ Always resolve worktree selectors via `resolveWorktreeSelector({ worktreeId, cwd
 - **Skills & Context (`fork.skills-context.call`)**: Write ops (`saveConfig`, `apply`, `group`) use a two-step `confirm_required` / `confirmToken` flow — handle `ForkRpcError` with `err.code === 'confirm_required'`.
 - **AI Usage**: Live quotas, accounts, plans, credits, and reset timers come from `accounts.list({ refreshUsage: true })` + `accounts.subscribe`. `usage.call` is **only** for token/cost analytics on 4 prefixes (`claudeUsage`, `codexUsage`, `openCodeUsage`, `museUsage`) and requires `{ scope, range }`.
 - **Memory Maintenance (`fork.memoryMaintenance.*`)**: Passes `hostId: 'local'` and enforces model ceiling (`<= claude-sonnet-5-5`, effort `low`/`medium`).
+- **Provider/Model/Effort picker (`AiRunConfigPicker`)**: Models come from `agentSession.modelCatalog`; effort stops come only from the selected model's `efforts` (+ `chatEfforts` on chat) via `deriveEffortState` (`src/state/effortDerivation.ts`). Never hardcode effort levels; `effortsKnown: false` or an empty list hides the control, and `defaultEffort`/`declaredDefaultEffort` is used when the current value is not a valid stop.
 - **Primitive-safe React rendering**: Always normalize nested provider objects (e.g., Linear `state`/`assignee`/`team`, GitHub `assignees`) into strings/primitives in `src/rpc/index.ts` before storing in React state to prevent React Error #31 crashes.
 - **No Graphify**: Graphify was intentionally removed from `orca-ipad` (9 fork pages total). Do not re-add it.
 

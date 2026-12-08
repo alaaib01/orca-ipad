@@ -7,7 +7,7 @@ import {
   Unlink,
 } from 'lucide-react';
 import { useConnectionStore } from '@/state';
-import { Badge, Button, SegmentedControl, StatusDot } from '@/components/ui';
+import { Badge, Button, Modal, SegmentedControl, StatusDot } from '@/components/ui';
 import {
   SectionHeader,
   SettingCard,
@@ -15,6 +15,17 @@ import {
   ToggleSwitch,
   type HostSettingsController,
 } from './types';
+
+/** http(s) origin + path without a trailing slash, or null when unusable (mirrors orca-new's Gitea form). */
+export function normalizeGiteaServerInput(raw: string): string | null {
+  try {
+    const parsed = new URL(raw);
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return null;
+    return `${parsed.origin}${parsed.pathname.replace(/\/+$/, '')}`;
+  } catch {
+    return null;
+  }
+}
 
 export function HostGeneralSection({ ctrl }: { ctrl: HostSettingsController }) {
   const { hostSettings, saving, hostLabel, updateHostSettings } = ctrl;
@@ -37,6 +48,16 @@ export function HostGeneralSection({ ctrl }: { ctrl: HostSettingsController }) {
   const remoteCustomPrefix =
     typeof hostSettings.branchPrefixCustom === 'string' ? hostSettings.branchPrefixCustom : '';
   const [customPrefixDraft, setCustomPrefixDraft] = useState(remoteCustomPrefix);
+
+  const remoteGiteaUrl =
+    typeof hostSettings.giteaApiBaseUrl === 'string' ? hostSettings.giteaApiBaseUrl : '';
+  const [giteaDraft, setGiteaDraft] = useState(remoteGiteaUrl);
+  const [giteaError, setGiteaError] = useState<string | null>(null);
+  const [confirmUnpair, setConfirmUnpair] = useState(false);
+
+  useEffect(() => {
+    setGiteaDraft(remoteGiteaUrl);
+  }, [remoteGiteaUrl]);
 
   useEffect(() => {
     setMachineNameDraft(remoteMachineName);
@@ -68,7 +89,7 @@ export function HostGeneralSection({ ctrl }: { ctrl: HostSettingsController }) {
         title="Connection"
         description="Single remote Orca host (E2EE v2 encrypted WebSocket)"
         actions={
-          <div className="flex items-center gap-1.5">
+          <div className="flex flex-wrap items-center gap-1.5">
             <Button
               size="xs"
               variant="primary"
@@ -88,8 +109,9 @@ export function HostGeneralSection({ ctrl }: { ctrl: HostSettingsController }) {
             <Button
               size="xs"
               variant="danger"
+              className="ml-3"
               icon={<Unlink className="w-3 h-3" />}
-              onClick={() => void unpair()}
+              onClick={() => setConfirmUnpair(true)}
             >
               Unpair
             </Button>
@@ -116,13 +138,27 @@ export function HostGeneralSection({ ctrl }: { ctrl: HostSettingsController }) {
           </div>
           <div className="space-y-1">
             <div className="text-[10.5px] text-muted-foreground">Scope</div>
-            <Badge variant={pairing?.scope === 'mobile' ? 'warning' : 'ai'}>
+            <Badge
+              variant={pairing?.scope === 'mobile' ? 'warning' : 'ai'}
+              title={
+                pairing?.scope === 'mobile'
+                  ? 'Mobile access: limited to mobile-safe actions'
+                  : 'Full runtime access'
+              }
+            >
               {pairing?.scope ?? 'runtime'}
             </Badge>
           </div>
           <div className="space-y-1">
             <div className="text-[10.5px] text-muted-foreground">Security</div>
-            <Badge variant="success">
+            <Badge
+              variant="success"
+              title={
+                pairing?.publicKeyB64
+                  ? 'End-to-end encrypted connection'
+                  : 'Direct WebSocket connection (not end-to-end encrypted)'
+              }
+            >
               <ShieldCheck className="w-3 h-3" />
               {pairing?.publicKeyB64 ? 'E2EE v2' : 'Direct WS'}
             </Badge>
@@ -271,6 +307,43 @@ export function HostGeneralSection({ ctrl }: { ctrl: HostSettingsController }) {
             </select>
           }
         />
+
+        <SettingRow
+          title="Gitea server URL"
+          description="Base URL of your Gitea server, used for Gitea pull requests and issues. Leave empty to clear."
+        >
+          <div className="flex items-center gap-2 pt-1">
+            <input
+              type="text"
+              aria-label="Gitea server URL"
+              value={giteaDraft}
+              disabled={saving}
+              onChange={(e) => {
+                setGiteaDraft(e.target.value);
+                setGiteaError(null);
+              }}
+              placeholder="https://git.company.com"
+              className="h-8 w-64 px-2.5 rounded-[8px] bg-surface border border-border text-xs font-mono text-foreground placeholder:text-muted-foreground focus:outline-none focus:ring-2 focus:ring-ring/40"
+            />
+            <Button
+              size="xs"
+              variant="secondary"
+              disabled={saving || giteaDraft.trim() === remoteGiteaUrl}
+              onClick={() => {
+                const trimmed = giteaDraft.trim();
+                const next = trimmed ? normalizeGiteaServerInput(trimmed) : null;
+                if (trimmed && !next) {
+                  setGiteaError('Enter a valid http:// or https:// Gitea server URL.');
+                  return;
+                }
+                void updateHostSettings({ giteaApiBaseUrl: next }, 'Gitea server URL');
+              }}
+            >
+              Save
+            </Button>
+          </div>
+          {giteaError && <p className="text-[11px] text-destructive">{giteaError}</p>}
+        </SettingRow>
       </SettingCard>
 
       {/* Host Notifications & Features */}
@@ -411,6 +484,35 @@ export function HostGeneralSection({ ctrl }: { ctrl: HostSettingsController }) {
           }
         />
       </SettingCard>
+
+      <Modal
+        open={confirmUnpair}
+        onClose={() => setConfirmUnpair(false)}
+        title="Unpair from this host?"
+        maxWidthClass="max-w-sm"
+        footer={
+          <>
+            <Button size="sm" variant="ghost" onClick={() => setConfirmUnpair(false)}>
+              Cancel
+            </Button>
+            <Button
+              size="sm"
+              variant="danger"
+              onClick={() => {
+                setConfirmUnpair(false);
+                void unpair();
+              }}
+            >
+              Unpair
+            </Button>
+          </>
+        }
+      >
+        <p className="text-xs text-muted-foreground leading-relaxed">
+          This removes the saved pairing from this device. You will need to scan or enter a new
+          pairing code to reconnect.
+        </p>
+      </Modal>
     </div>
   );
 }
