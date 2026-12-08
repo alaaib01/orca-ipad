@@ -1,16 +1,18 @@
+import { useEffect, useRef, useState } from 'react'
 import { Check } from 'lucide-react'
+import { SessionInspector } from './agent-chat/SessionInspector'
+import { useSessionBookmarks } from './agent-chat/session/bookmarks'
+import { outlineLayout, useWideTier } from './agent-chat/transcript/OutlineRail'
 import { type PaneTab } from '@/state'
 import { Button, ErrorBanner, Modal } from '@/components/ui'
 import { RecoveryCards } from './agent-chat/RecoveryCards'
 import {
-  AccountUsageModal,
   BackgroundTasksDock,
   ChangedFilesDock,
   ChatComposer,
   ChatHeader,
   ChatTranscript,
   ChatVaultModal,
-  ContextUsageModal,
   McpServersModal,
   QueuedMessagesRail,
   RewindConfirmModal,
@@ -72,18 +74,38 @@ export function AgentChatPane({ paneId, tab }: AgentChatPaneProps) {
     handleImportCliSession,
     handleRenameChat
   } = session
+  const paneRef = useRef<HTMLDivElement>(null)
+  const chatRef = useRef<HTMLDivElement>(null)
+  const dockedInspector = useWideTier(paneRef, 1120)
+  const wideTier = useWideTier(chatRef)
+  const promptCount = projection.items.filter((item) => item.kind === 'message' && item.role === 'user' && !item.failed && Boolean(item.text.trim() || item.images?.length)).length
+  const reserveRight = outlineLayout({ count: promptCount, wide: wideTier }).reservePx
+  const bookmarks = useSessionBookmarks(sessionId)
+  const [inspectorOpen, setInspectorOpen] = useState(false)
+  const [revealRequest, setRevealRequest] = useState<{ itemId: string; sessionId: string | null; nonce: number } | null>(null)
+  useEffect(() => {
+    setInspectorOpen(false)
+    setRevealRequest(null)
+  }, [sessionId])
+  const jumpToItem = (itemId: string) => {
+    if (!dockedInspector) setInspectorOpen(false)
+    session.setSearchOpen(false)
+    session.setSearchQuery('')
+    setRevealRequest((prev) => ({ itemId, sessionId, nonce: (prev?.nonce ?? 0) + 1 }))
+  }
 
   return (
-    <div className="flex flex-col h-full w-full min-h-0 bg-editor-surface overflow-hidden relative">
-      <ChatHeader session={session} tab={tab} />
-
+    <div ref={paneRef} className="flex flex-col h-full w-full min-h-0 bg-editor-surface overflow-hidden relative">
+      <ChatHeader session={session} tab={tab} inspectorOpen={inspectorOpen} onOpenInspector={() => setInspectorOpen((value) => !value)} />
+      <div className="flex flex-1 min-h-0 min-w-0">
+      <div ref={chatRef} className="relative flex flex-1 min-h-0 min-w-0 flex-col">
       {error && (
         <div className="px-3 pt-2 shrink-0">
           <ErrorBanner message={error} onDismiss={() => setError(null)} />
         </div>
       )}
 
-      <ChatTranscript session={session} tab={tab} />
+      <ChatTranscript session={session} tab={tab} wideTier={wideTier} bookmarkIds={bookmarks.idSet} onToggleBookmark={bookmarks.toggle} revealRequest={revealRequest} />
 
       {/* Live Plan / Todo Checklist Dock */}
       <TodoPlanChecklistDock todos={projection.todos} />
@@ -114,26 +136,22 @@ export function AgentChatPane({ paneId, tab }: AgentChatPaneProps) {
 
       <RecoveryCards recovery={session.recovery} />
 
-      <ChatComposer session={session} tab={tab} />
-
-      {/* Modals */}
-      <ContextUsageModal
-        open={contextModalOpen}
-        onClose={() => setContextModalOpen(false)}
-        usage={activeContextUsage}
-        canCompact={canCompact}
-        onCompact={handleCompactFromModal}
+      <ChatComposer session={session} tab={tab} reserveRight={reserveRight} />
+      </div>
+      <SessionInspector docked={dockedInspector}
+        open={inspectorOpen}
+        onClose={() => setInspectorOpen(false)}
+        session={session}
+        bookmarkIds={bookmarks.ids}
+        onToggleBookmark={bookmarks.toggle}
+        onJump={jumpToItem}
       />
+      </div>
 
+      {/* Other session dialogs retain the shared modal interaction. */}
       <McpServersModal
         open={mcpModalOpen}
         onClose={() => setMcpModalOpen(false)}
-        sessionId={sessionId}
-      />
-
-      <AccountUsageModal
-        open={usageModalOpen}
-        onClose={() => setUsageModalOpen(false)}
         sessionId={sessionId}
       />
 

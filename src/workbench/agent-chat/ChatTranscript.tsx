@@ -4,7 +4,8 @@ import { orcaRpc } from '@/rpc'
 import { resolveWorktreeSelector, useUiStore } from '@/state'
 import { ImageGallery } from './transcript/ImageGallery'
 import { closeGalleryOf } from './transcript/galleryStore'
-import { OutlineRail, outlineLayout, useWideTier } from './transcript/OutlineRail'
+import { OutlineRail, outlineLayout } from './transcript/OutlineRail'
+import { readingPositions, type ReadingPosition } from './transcript/readingPosition'
 import {
   activeOutlineId,
   buildOutline,
@@ -37,6 +38,10 @@ import type { PaneTab } from '@/state'
 interface ChatTranscriptProps {
   session: AgentChatSession
   tab: PaneTab
+  wideTier?: boolean
+  bookmarkIds?: ReadonlySet<string>
+  onToggleBookmark?: (id: string) => void
+  revealRequest?: { itemId: string; sessionId: string | null; nonce: number } | null
 }
 
 /** How long after a wheel/touch/key gesture a scroll still counts as the reader's own. */
@@ -49,11 +54,11 @@ function rowKey(row: TranscriptRow): string {
 }
 
 /** Scroll container with timeline, load-earlier, streaming indicator and the jump-to-latest pill. */
-export function ChatTranscript({ session, tab }: ChatTranscriptProps) {
+export function ChatTranscript({ session, tab, wideTier = false, bookmarkIds, onToggleBookmark, revealRequest }: ChatTranscriptProps) {
   const chatMatchTerminal = useUiStore((s) => s.appearanceSettings.chatMatchTerminal)
   const [showJumpToLatest, setShowJumpToLatest] = useState(false)
   const [unreadBelowCount, setUnreadBelowCount] = useState(0)
-  const seenRowsWhenDetachedRef = useRef(0)
+  const seenLiveWhenPinnedRef = useRef<{ sessionId: string | null; count: number }>({ sessionId: null, count: 0 })
   const {
     agentId,
     sessionId,
@@ -98,15 +103,6 @@ export function ChatTranscript({ session, tab }: ChatTranscriptProps) {
     return next
   }, [projection.items])
 
-  useEffect(() => {
-    if (!showJumpToLatest) {
-      seenRowsWhenDetachedRef.current = rows.length
-      setUnreadBelowCount(0)
-    } else if (rows.length > seenRowsWhenDetachedRef.current) {
-      setUnreadBelowCount(rows.length - seenRowsWhenDetachedRef.current)
-    }
-  }, [showJumpToLatest, rows.length])
-
   // Items that arrived after the opening history load: only those may announce failures to screen
   // readers. Decided once per id, so the memoized rows never see it change.
   const liveRef = useRef<{ sessionId: string | null; tracker: LiveTracker }>({
@@ -129,6 +125,17 @@ export function ChatTranscript({ session, tab }: ChatTranscriptProps) {
     )
   }, [projection.items, loading, sessionId])
   const isLive = useCallback((itemId: string) => liveRef.current.tracker.live.has(itemId), [])
+  // Count journal events rather than top-level rows: a turn can grow without adding a row,
+  // and loading older history must not increase the unread counter.
+  const liveEventCount = liveRef.current.tracker.live.size
+  useEffect(() => {
+    if (!showJumpToLatest || seenLiveWhenPinnedRef.current.sessionId !== sessionId) {
+      seenLiveWhenPinnedRef.current = { sessionId, count: liveEventCount }
+      setUnreadBelowCount(0)
+    } else {
+      setUnreadBelowCount(Math.max(0, liveEventCount - seenLiveWhenPinnedRef.current.count))
+    }
+  }, [sessionId, showJumpToLatest, liveEventCount])
 
   const worktreeSelector = useMemo(
     () => resolveWorktreeSelector({ worktreeId: tab.worktreeId, cwd: tab.cwd }),
@@ -152,6 +159,8 @@ export function ChatTranscript({ session, tab }: ChatTranscriptProps) {
       supportsSkipAsync,
       worktreeRoot,
       isLive,
+      bookmarkIds,
+      onToggleBookmark,
       imageOwner,
       worktreeSelector,
       handleLoadFullOutput,
@@ -173,6 +182,8 @@ export function ChatTranscript({ session, tab }: ChatTranscriptProps) {
       worktreeSelector,
       worktreeRoot,
       isLive,
+      bookmarkIds,
+      onToggleBookmark,
       sessionId,
       busyAction,
       activeProviderMeta.label,
@@ -205,6 +216,15 @@ export function ChatTranscript({ session, tab }: ChatTranscriptProps) {
   const touchActiveRef = useRef(false)
   const anchorRef = useRef<{ id: string; top: number } | null>(null)
   const prevKeysRef = useRef<string[]>([])
+  const readingKey = sessionId ? `${tab.id}:${sessionId}` : null
+  const restoreRef = useRef<{ key: string | null; done: boolean; position: ReadingPosition | null }>({
+    key: readingKey, done: false, position: readingPositions.read(readingKey)
+  })
+  if (restoreRef.current.key !== readingKey) {
+    restoreRef.current = { key: readingKey, done: false, position: readingPositions.read(readingKey) }
+    anchorRef.current = null
+    prevKeysRef.current = []
+  }
   /** A row kept mounted whatever the scroll position (the reveal target of search or the outline). */
   const [pinnedKey, setPinnedKey] = useState<string | null>(null)
   /** Index of the first top-level row in view, for the outline's active tick. */
@@ -254,7 +274,11 @@ export function ChatTranscript({ session, tab }: ChatTranscriptProps) {
     stickToBottomRef.current = stick
     setShowJumpToLatest(shouldShowJumpToLatest(stick, distance, projection.items.length > 0))
     recordAnchor()
-  }, [scrollRef, stickToBottomRef, projection.items.length, recordAnchor])
+    if (restoreRef.current.done && readingKey) {
+      if (byReader && stick) readingPositions.remember(readingKey, null)
+      else if (!stick && anchorRef.current) readingPositions.remember(readingKey, anchorRef.current)
+    }
+  }, [scrollRef, stickToBottomRef, projection.items.length, recordAnchor, readingKey])
 
   // Older history prepended: keep the reader's row where it was. Otherwise keep the bottom pinned.
   useLayoutEffect(() => {
@@ -262,6 +286,24 @@ export function ChatTranscript({ session, tab }: ChatTranscriptProps) {
     const prev = prevKeysRef.current
     prevKeysRef.current = rowKeys
     if (!el) return
+    const restore = restoreRef.current
+    if (!restore.done && !loading && rowKeys.length > 0) {
+      restore.done = true
+      const saved = restore.position
+      const index = saved ? rowKeys.indexOf(saved.id) : -1
+      if (saved && index >= 0) {
+        stickToBottomRef.current = false
+        setPinnedKey(saved.id)
+        if (virtual) scrollToIndex(index, -saved.top)
+        const node = Array.from(el.querySelectorAll<HTMLElement>('[data-top-row]')).find((n) => n.dataset.rowId === saved.id)
+        if (node) el.scrollTop += anchorScrollDelta(saved.top, node.getBoundingClientRect().top - el.getBoundingClientRect().top)
+        syncView()
+        recordAnchor()
+        setShowJumpToLatest(shouldShowJumpToLatest(false, distanceFromBottom(el), true))
+        return
+      }
+      // A saved anchor may be outside the fetched history window. Fall back to the live tail.
+    }
     if (wasPrepended(prev, rowKeys) && anchorRef.current) {
       const anchorEl = [...el.querySelectorAll<HTMLElement>('[data-top-row]')].find(
         (n) => n.dataset.rowId === anchorRef.current?.id
@@ -280,7 +322,7 @@ export function ChatTranscript({ session, tab }: ChatTranscriptProps) {
     syncView()
     recordAnchor()
     // `rows` re-pins a streaming tail whose content grew without a key change.
-  }, [rows, rowKeys, scrollRef, stickToBottomRef, recordAnchor, syncView])
+  }, [rows, rowKeys, scrollRef, stickToBottomRef, recordAnchor, syncView, loading, readingKey, virtual, scrollToIndex])
 
   // Bring an item into view, mounting its row first when the transcript is windowed: the outline's
   // jump and the active search match both land here. Detaches from the live tail so streaming
@@ -294,8 +336,8 @@ export function ChatTranscript({ session, tab }: ChatTranscriptProps) {
       setPinnedKey(rows[index].key)
       if (virtual) scrollToIndex(index)
       const land = () =>
-        document
-          .getElementById(`chat-item-${itemId}`)
+        scrollRef.current
+          ?.querySelector<HTMLElement>(`#${CSS.escape(`chat-item-${itemId}`)}`)
           ?.scrollIntoView({ behavior: smooth ? 'smooth' : 'auto', block })
       // The row mounts (and a fold expands) after this render; correct once it has real geometry.
       const first = window.setTimeout(land, 60)
@@ -305,7 +347,7 @@ export function ChatTranscript({ session, tab }: ChatTranscriptProps) {
         window.clearTimeout(second)
       }
     },
-    [rows, virtual, scrollToIndex, stickToBottomRef, markGesture]
+    [rows, virtual, scrollToIndex, stickToBottomRef, markGesture, scrollRef]
   )
 
   // The active search match scrolls into view even when its row is not mounted.
@@ -315,6 +357,12 @@ export function ChatTranscript({ session, tab }: ChatTranscriptProps) {
     if (!activeSearchMatchId) return
     return revealRef.current(activeSearchMatchId, 'center', true)
   }, [activeSearchMatchId])
+  const inspectorRevealId = revealRequest?.sessionId === sessionId ? revealRequest?.itemId ?? null : null
+  useEffect(() => {
+    if (!inspectorRevealId) return
+    return revealRef.current(inspectorRevealId, 'center', true)
+  }, [inspectorRevealId, revealRequest?.nonce])
+  const highlightedId = activeSearchMatchId ?? inspectorRevealId
 
   // The outline keeps its identity until a prompt or its row changes, not on every streamed token.
   const outlineRef = useRef<OutlineItem[]>([])
@@ -324,8 +372,6 @@ export function ChatTranscript({ session, tab }: ChatTranscriptProps) {
     outlineRef.current = next
     return next
   }, [rows])
-  const wrapRef = useRef<HTMLDivElement>(null)
-  const wideTier = useWideTier(wrapRef)
   const outlineSpace = outlineLayout({ count: outline.length, wide: wideTier })
   const jumpToOutline = useCallback((item: OutlineItem) => {
     revealRef.current(item.id, 'start', true)
@@ -358,25 +404,26 @@ export function ChatTranscript({ session, tab }: ChatTranscriptProps) {
         row={row}
         ctx={ctx}
         revealKey={
-          row.children.some((c) => childActiveId(c, activeSearchMatchId) !== null)
-            ? activeSearchMatchId
+          row.children.some((c) => childActiveId(c, highlightedId) !== null)
+            ? highlightedId
             : null
         }
       />
     ) : (
-      <TranscriptChild child={row} ctx={ctx} activeId={childActiveId(row, activeSearchMatchId)} />
+      <TranscriptChild child={row} ctx={ctx} activeId={childActiveId(row, highlightedId)} />
     )
 
   return (
     // The transcript's own positioning context: the jump pill and outline controls sit inside it,
     // never over the header or the composer, whatever height those take.
-    <div ref={wrapRef} className="relative flex min-h-0 flex-1 flex-col">
+    <div className="relative isolate z-0 flex min-h-0 flex-1 flex-col">
       {/* Message Timeline */}
       <div
         ref={scrollRef}
         tabIndex={0}
         onScroll={handleScroll}
         onWheel={markGesture}
+        onPointerDown={(e) => { if (e.pointerType === 'mouse') markGesture() }}
         onTouchStart={() => {
           touchActiveRef.current = true
         }}
@@ -388,7 +435,7 @@ export function ChatTranscript({ session, tab }: ChatTranscriptProps) {
           touchActiveRef.current = false
         }}
         onKeyDown={(e) => {
-          if (e.key === 'PageUp' || e.key === 'Home' || e.key === 'ArrowUp') markGesture()
+          if (['PageUp', 'PageDown', 'Home', 'End', 'ArrowUp', 'ArrowDown'].includes(e.key)) markGesture()
         }}
         // The window owns row anchoring when virtualized; the browser's own would fight it.
         style={{
@@ -403,7 +450,7 @@ export function ChatTranscript({ session, tab }: ChatTranscriptProps) {
       >
         <div
           ref={contentRef}
-          className={cn('orca-chat-stream mx-auto space-y-3.5', chatMatchTerminal && 'font-mono')}
+          className={cn('orca-chat-stream mx-auto space-y-3', chatMatchTerminal && 'font-mono')}
         >
           {hasOlder && (
             <div className="flex justify-center">
@@ -427,7 +474,7 @@ export function ChatTranscript({ session, tab }: ChatTranscriptProps) {
           ) : empty && !streaming ? (
             <ChatSetupCard session={session} tab={tab} />
           ) : (
-            <div ref={stackRef} className={win.slice ? undefined : 'space-y-3.5'}>
+            <div ref={stackRef} className={win.slice ? undefined : 'space-y-3'}>
               {win.slice ? (
                 <>
                   <div aria-hidden style={{ height: win.slice.topSpace }} />
@@ -475,7 +522,8 @@ export function ChatTranscript({ session, tab }: ChatTranscriptProps) {
           {/* Live Streaming Activity Indicator */}
           {streaming && (
             <WorkingStatusLine
-              label={activityLabel || `${formatAgentName(agentId)} is working...`}
+              label={projection.pendingApprovals.length ? 'Waiting for approval' : projection.pendingQuestions.length ? 'Waiting for your answer' : activityLabel || `${formatAgentName(agentId)} is working`}
+              waiting={projection.pendingApprovals.length + projection.pendingQuestions.length > 0}
               startedAt={activeTurnStartedAt}
             />
           )}
@@ -488,6 +536,7 @@ export function ChatTranscript({ session, tab }: ChatTranscriptProps) {
           type="button"
           onClick={() => {
             stickToBottomRef.current = true
+            readingPositions.remember(readingKey, null)
             setShowJumpToLatest(false)
             setUnreadBelowCount(0)
             scrollToBottom(true)
@@ -503,13 +552,13 @@ export function ChatTranscript({ session, tab }: ChatTranscriptProps) {
             {streaming
               ? 'Working · Latest'
               : unreadBelowCount > 0
-                ? `${unreadBelowCount} new · Latest`
+                ? `${unreadBelowCount} new events · Latest`
                 : 'Latest'}
           </span>
         </button>
       )}
 
-      <OutlineRail items={outline} activeId={activeOutline} onJump={jumpToOutline} />
+      <OutlineRail items={outline} activeId={activeOutline} onJump={jumpToOutline} wide={wideTier} />
       <ImageGallery owner={imageOwner} />
     </div>
   )

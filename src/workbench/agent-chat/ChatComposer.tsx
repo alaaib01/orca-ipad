@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
-import { AtSign, ImagePlus, Loader2, Slash, Sparkles, Wand2, X } from 'lucide-react'
+import { AtSign, Bookmark, ImagePlus, Loader2, Slash, Sparkles, Wand2, X } from 'lucide-react'
 import type { PaneTab } from '@/state'
 import type { AgentSessionSlashCommand } from '@/rpc'
-import { IconButton, cn } from '@/components/ui'
+import { Button, IconButton, cn } from '@/components/ui'
 import { formatAgentName } from './types'
 import { ReplyStrip } from './composer/ReplyStrip'
 import { clearReplyTarget, getReplyTarget, setReplyTarget, useReplyTarget } from './composer/replyStore'
@@ -11,6 +11,8 @@ import { makeRefusedRestorer } from './composer/refusedSend'
 import { stashStaleRestore } from './session/staleRefusal'
 import { useFollowUpDefault } from './composer/followUpPref'
 import { SendControl } from './composer/SendControl'
+import { ComposerLibraryModal } from './composer/ComposerLibraryModal'
+import { insertSavedPrompt } from './composer/promptLibrary'
 import {
   decideChord,
   resolveSendIntent,
@@ -48,9 +50,10 @@ import { DictationButton, DictationStrip } from './composer/dictation/DictationC
 interface ChatComposerProps {
   session: AgentChatSession
   tab: PaneTab
+  reserveRight?: number
 }
 
-const DEFAULT_PLACEHOLDER = 'Ask anything, @ to mention files, / for commands'
+const DEFAULT_PLACEHOLDER = 'Ask, build, review or debug…'
 const MAX_LINES = 8
 
 /** IME safety: a key event during composition must never trigger composer shortcuts. */
@@ -71,8 +74,9 @@ function useCoarsePointer(): boolean {
 }
 
 /** Prompt suggestion, slash/@ popovers, refiner, attachment chips, textarea and Send/Queue/Stop. */
-export function ChatComposer({ session, tab }: ChatComposerProps) {
+export function ChatComposer({ session, tab, reserveRight = 0 }: ChatComposerProps) {
   const [dragOverComposer, setDragOverComposer] = useState(false)
+  const [libraryOpen, setLibraryOpen] = useState(false)
   const [caret, setCaret] = useState(0)
   const [activeIndex, setActiveIndex] = useState(0)
   const dismissedRef = useRef<PickerToken | null>(null)
@@ -357,6 +361,7 @@ export function ChatComposer({ session, tab }: ChatComposerProps) {
 
   /** One send: a reply's quote goes into the body and the reply is spent; steer skips the queue. */
   const performSend = (action: SendAction) => {
+    if (!session.connected) return
     const options = action === 'steer' ? { steer: true } : undefined
     const text = input.trim()
     if (reply && sendCarriesReply(text, attachedImages.length)) {
@@ -420,7 +425,7 @@ export function ChatComposer({ session, tab }: ChatComposerProps) {
       }
       if (streaming && !e.repeat) {
         e.preventDefault()
-        void handleCancel()
+        if (session.connected) void handleCancel()
       }
       return
     }
@@ -485,7 +490,7 @@ export function ChatComposer({ session, tab }: ChatComposerProps) {
     })
     if (chord.kind === 'ignore' || chord.kind === 'steer-head') {
       e.preventDefault()
-      if (chord.kind === 'steer-head' && headCard) session.handleQueuedSendNow(headCard.messageId)
+      if (chord.kind === 'steer-head' && headCard && session.connected) session.handleQueuedSendNow(headCard.messageId)
       return
     }
 
@@ -506,25 +511,43 @@ export function ChatComposer({ session, tab }: ChatComposerProps) {
   }
 
   const btnSize = coarse ? 'touch' : 'xs'
-  const placeholder = streaming
-    ? sessionId
-      ? 'Queue a follow-up for after the current turn…'
-      : 'Starting chat…'
-    : promptSuggestion?.text || DEFAULT_PLACEHOLDER
+  const placeholder = !session.connected
+    ? 'Remote host disconnected — your draft is kept locally'
+    : streaming
+      ? sessionId
+        ? intent.primary === 'steer' ? 'Steer the running agent…' : 'Queue a follow-up for after the current turn…'
+        : 'Starting chat…'
+      : DEFAULT_PLACEHOLDER
   const activeOption =
     pickerKind && pickerCount > 0 ? optionId(listId, safeActive) : undefined
 
   return (
     <div
       ref={rootRef}
+      style={reserveRight > 0 ? { paddingRight: reserveRight } : undefined}
       className={cn(
         'bg-editor-surface px-3 sm:px-5 pt-2 shrink-0 relative',
         composerBottomPadClass(keyboardOverlap)
       )}
     >
-      {/* Prompt suggestion chip (touch: tap inserts it; keyboard: Tab / ArrowRight) */}
+      {libraryOpen && <ComposerLibraryModal
+        open={libraryOpen}
+        onClose={() => setLibraryOpen(false)}
+        draft={input}
+        commands={slashCommands}
+        selectedSkills={attachedSkills}
+        onToggleSkill={(skill) => setAttachedSkills((prev) => prev.some((s) => s.path === skill.path) ? prev.filter((s) => s.path !== skill.path) : [...prev, skill])}
+        onInsert={(text) => {
+          const next = insertSavedPrompt(input, currentCaret(), text)
+          applyEdit(next.text, next.caret)
+          setLibraryOpen(false)
+        }}
+        returnFocusRef={composerRef}
+      />}
+      <div className="orca-chat-reading-column relative">
+      {/* Show the suggestion once. Inserting it never sends it. */}
       {promptSuggestion && !streaming && !input && (
-        <div className="max-w-3xl mx-auto mb-2 flex items-center gap-1.5">
+        <div className="orca-chat-stream mx-auto mb-2 flex items-center gap-1.5">
           <button
             type="button"
             title="Insert suggestion (Tab)"
@@ -532,10 +555,11 @@ export function ChatComposer({ session, tab }: ChatComposerProps) {
               applyEdit(promptSuggestion.text, promptSuggestion.text.length)
               composerRef.current?.focus()
             }}
-            className="inline-flex items-center gap-1.5 px-3 py-1 min-h-[32px] pointer-coarse:min-h-[44px] rounded-full border border-ai-action/35 bg-ai-action/10 text-xs text-ai-action hover:bg-ai-action/18 cursor-pointer max-w-full truncate"
+            className="inline-flex items-center gap-2 px-1.5 py-1 min-h-7 pointer-coarse:min-h-11 rounded-md text-xs text-muted-foreground hover-surface cursor-pointer max-w-full text-left"
           >
-            <Sparkles className="w-3 h-3 shrink-0" />
+            <Sparkles className="w-3.5 h-3.5 shrink-0 text-ai-action" />
             <span className="truncate">{promptSuggestion.text}</span>
+            <span className="shrink-0 text-ai-action">Insert</span>
           </button>
         </div>
       )}
@@ -691,7 +715,7 @@ export function ChatComposer({ session, tab }: ChatComposerProps) {
             }
           }}
           className={cn(
-            'rounded-[18px] border bg-card/95 shadow-[0_6px_24px_rgba(0,0,0,0.2)] focus-within:ring-2 focus-within:ring-ai-action/25 focus-within:border-border-strong transition-[border-color,box-shadow] motion-reduce:transition-none flex flex-col',
+            'rounded-xl border bg-card focus-within:ring-1 focus-within:ring-ai-action/25 focus-within:border-border-strong transition-[border-color,box-shadow] motion-reduce:transition-none flex flex-col',
             dragOverComposer ? 'border-ai-action ring-2 ring-ai-action/40' : 'border-border/80'
           )}
         >
@@ -740,18 +764,14 @@ export function ChatComposer({ session, tab }: ChatComposerProps) {
             enterKeyHint={enterKeyHintFor(softwareKeyboard)}
             rows={1}
             placeholder={placeholder}
-            className="w-full bg-transparent px-4 pt-3 pb-2 pointer-coarse:min-h-11 text-sm leading-5 text-foreground placeholder:text-muted-foreground focus:outline-none resize-none orca-scroll"
+            className="w-full bg-transparent px-3.5 pt-3 pb-1 pointer-coarse:min-h-11 text-sm leading-5 text-foreground placeholder:text-muted-foreground focus:outline-none resize-none orca-scroll"
           />
-          <div className="flex items-center justify-between gap-2 px-2 pb-2 pt-0.5">
-            <div className="flex items-center gap-1">
-              <IconButton
-                label="Slash commands (/)"
-                size={btnSize}
-                active={slashOpen}
-                onClick={() => toggleFromButton('/')}
-              >
-                <Slash className="w-3.5 h-3.5" />
-              </IconButton>
+          <div className="flex flex-wrap items-center justify-between gap-1.5 px-2 pb-2 pt-0.5">
+            <div className="flex flex-wrap items-center gap-1 min-w-0">
+              <Button variant="ghost" size={btnSize} aria-label="Slash commands (/)" aria-expanded={slashOpen} title="Commands (/)"
+                icon={<Slash className="w-3.5 h-3.5" />} onClick={() => toggleFromButton('/')} className={cn(slashOpen && 'bg-surface')}>
+                <span className="hidden md:inline">Commands</span>
+              </Button>
               <IconButton
                 label="Mention workspace file (@)"
                 size={btnSize}
@@ -782,9 +802,13 @@ export function ChatComposer({ session, tab }: ChatComposerProps) {
                   <ImagePlus className="w-3.5 h-3.5" />
                 )}
               </IconButton>
+              <Button variant="ghost" size={btnSize} aria-label="Skills and saved prompts" title="Skills and saved prompts"
+                icon={<Bookmark className="w-3.5 h-3.5" />} onClick={() => { closePickers(); setRefinerOpen(false); setLibraryOpen(true) }}>
+                <span className="hidden md:inline">Skills</span>
+              </Button>
               {dictation.available && <DictationButton state={dictation} size={btnSize} />}
               <IconButton
-                label="Refine prompt & copy to clipboard"
+                label="Refine prompt"
                 size={btnSize}
                 active={refinerOpen}
                 onClick={() => {
@@ -806,15 +830,17 @@ export function ChatComposer({ session, tab }: ChatComposerProps) {
 
             <SendControl
               intent={intent}
-              canSend={canSend && !attachments.busy}
+              canSend={canSend && !attachments.busy && session.connected}
+              connected={session.connected}
               streaming={streaming}
               coarse={coarse}
               chordPreview={chordPreview}
               softwareKeyboard={softwareKeyboard}
               disabledHint={
-                attachments.busy
-                  ? 'Waiting for attachments to finish uploading'
-                  : 'Type a message or attach an image to send'
+                !session.connected ? 'Remote host disconnected — draft preserved'
+                  : attachments.busy
+                    ? 'Waiting for attachments to finish uploading'
+                    : 'Type a message or attach an image to send'
               }
               onSend={performSend}
               onStop={() => void handleCancel()}
@@ -822,6 +848,7 @@ export function ChatComposer({ session, tab }: ChatComposerProps) {
             />
           </div>
         </div>
+      </div>
       </div>
     </div>
   )

@@ -53,6 +53,7 @@ import {
   type CurrentRequestsController
 } from './session/currentRequestsController'
 import { useHostFind } from './session/useHostFind'
+import { chooseContextReport, contextPercentage, readContextUsage, type ContextRefreshResult } from './session/chatTelemetry'
 import { applyRefusedSend, requireAccepted } from './session/sendRefusal'
 import { mergeRestoredImages, stashStaleRestore, takeStaleRestore } from './session/staleRefusal'
 import { draftKey } from './composer/draftStorage'
@@ -244,7 +245,9 @@ export function useAgentChatSession({ paneId, tab }: UseAgentChatSessionArgs) {
   const [queuedMessages, setQueuedMessages] = useState<AgentSessionQueuedMessage[]>([])
   const [queuePause, setQueuePause] = useState<AgentSessionQueuePause | null>(null)
   const [backgroundTasks, setBackgroundTasks] = useState<AgentSessionBackgroundTask[]>([])
-  const [liveContextUsage, setLiveContextUsage] = useState<AgentSessionContextUsage | null>(null)
+  const [liveContextUsage, setLiveContextUsage] = useState<AgentSessionContextUsage | null | undefined>(undefined)
+  const contextEventRevision = useRef(0)
+  const [historyContextReport, setHistoryContextReport] = useState<{ observedAt: number; usage: AgentSessionContextUsage } | null>(null)
   const [promptSuggestion, setPromptSuggestion] = useState<{ id: string; text: string } | null>(
     null
   )
@@ -332,6 +335,7 @@ export function useAgentChatSession({ paneId, tab }: UseAgentChatSessionArgs) {
   const scrollToBottom = useCallback((force = false) => {
     if (!force && !stickToBottomRef.current) return
     requestAnimationFrame(() => {
+      if (!force && !stickToBottomRef.current) return
       const el = scrollRef.current
       if (el) {
         el.scrollTop = el.scrollHeight
@@ -395,10 +399,11 @@ export function useAgentChatSession({ paneId, tab }: UseAgentChatSessionArgs) {
             Array.isArray(page.backgroundTasks?.tasks) ? page.backgroundTasks!.tasks! : []
           )
         }
-        const latestTurnState = (page as Record<string, unknown>).latestTurn as
-          | { turn?: { state?: string } }
-          | null
-          | undefined
+        const latestTurnState = page.latestTurn
+        if (latestTurnState !== undefined || mode === 'replace') {
+          const usage = readContextUsage(latestTurnState?.turn?.contextUsage)
+          setHistoryContextReport(usage && latestTurnState ? { observedAt: latestTurnState.observedAt, usage } : null)
+        }
         if (typeof page.working === 'boolean') {
           setServerWorking(page.working)
         } else if (latestTurnState?.turn?.state) {
@@ -411,24 +416,43 @@ export function useAgentChatSession({ paneId, tab }: UseAgentChatSessionArgs) {
     [scrollToBottom, applySubmissions, noteCursor]
   )
 
-  const refreshOptions = useCallback(async (sid: string) => {
+  const refreshOptions = useCallback(async (sid: string): Promise<boolean> => {
+    const contextRevision = contextEventRevision.current
     try {
       const opts = await agentApi.options(sid)
-      if (sessionIdRef.current !== sid) return
+      if (sessionIdRef.current !== sid) return false
       setSessionOpts(opts)
       if (opts.current?.model) setModel(opts.current.model)
       if (opts.current?.effort) setEffort(opts.current.effort)
       if (opts.current?.interactionMode) setInteractionMode(opts.current.interactionMode)
       if (opts.current?.permissionMode) setPermissionMode(opts.current.permissionMode)
       if (typeof opts.current?.fastMode === 'boolean') setFastMode(opts.current.fastMode)
-      if (opts.contextUsage?.current) setLiveContextUsage(opts.contextUsage.current)
+      const context = readContextUsage(opts.contextUsage)
+      if (context && contextRevision === contextEventRevision.current) setLiveContextUsage(context)
       if (opts.threadGoal !== undefined) {
         setThreadGoal(opts.threadGoal.current ?? null)
       } else if (opts.reportedThreadGoal !== undefined) {
         setThreadGoal(opts.reportedThreadGoal ?? null)
       }
+      return true
     } catch {
       // Optional live options refresh
+      return false
+    }
+  }, [])
+
+  const handleRefreshContext = useCallback(async (): Promise<ContextRefreshResult> => {
+    const sid = sessionIdRef.current
+    if (!sid) return 'failed'
+    const contextRevision = contextEventRevision.current
+    try {
+      const options = await agentApi.options(sid)
+      if (sessionIdRef.current !== sid) return 'failed'
+      const usage = readContextUsage(options.contextUsage)
+      if (contextRevision === contextEventRevision.current) setLiveContextUsage(usage)
+      return usage ? 'reported' : 'missing'
+    } catch {
+      return 'failed'
     }
   }, [])
 
@@ -503,7 +527,26 @@ export function useAgentChatSession({ paneId, tab }: UseAgentChatSessionArgs) {
   }, [journalVersion, serverWorking, optimisticMessages, sessionId])
 
   const streaming = projection.streaming
-  const activeContextUsage = liveContextUsage ?? projection.latestContextUsage
+  const previousContextTurn = useRef({ sessionId, streaming })
+  useEffect(() => {
+    const previous = previousContextTurn.current
+    previousContextTurn.current = { sessionId, streaming }
+    if (sessionId && previous.sessionId === sessionId && previous.streaming && !streaming && connStatus === 'connected') {
+      void handleRefreshContext()
+    }
+  }, [sessionId, streaming, connStatus, handleRefreshContext])
+  // A history page may expose the latest turn outside its loaded item window.
+  // Never prefer an older page snapshot over a newer journal report or reset.
+  const latestContextBoundary = useMemo(() => {
+    for (let n = projection.items.length - 1; n >= 0; n--) {
+      const item = projection.items[n]
+      if ((item.kind === 'status' && (item.dividerKind === 'context-clear' || item.dividerKind === 'harness-switch')) ||
+          (item.kind === 'turn' && item.contextUsage)) return item.observedAt
+    }
+    return 0
+  }, [projection.items])
+  const pageContext = historyContextReport && historyContextReport.observedAt > latestContextBoundary ? historyContextReport.usage : null
+  const { usage: activeContextUsage, historical: contextIsHistorical } = chooseContextReport(liveContextUsage, pageContext, projection.latestContextUsage)
 
   /** Drops every per-session value so nothing from the previous session shows or leaks forward. */
   const resetSessionState = useCallback(() => {
@@ -525,7 +568,9 @@ export function useAgentChatSession({ paneId, tab }: UseAgentChatSessionArgs) {
     setBackgroundTasks([])
     setThreadGoal(null)
     setPromptSuggestion(null)
-    setLiveContextUsage(null)
+    contextEventRevision.current += 1
+    setLiveContextUsage(undefined)
+    setHistoryContextReport(null)
     setActivityLabel(null)
     setHasOlder(false)
     setOldestCursor(null)
@@ -871,7 +916,8 @@ export function useAgentChatSession({ paneId, tab }: UseAgentChatSessionArgs) {
               )
             }
             if (e.contextUsage !== undefined) {
-              setLiveContextUsage((e.contextUsage as AgentSessionContextUsage | null) ?? null)
+              contextEventRevision.current += 1
+              setLiveContextUsage(readContextUsage(e.contextUsage))
             }
             if (e.activity !== undefined) {
               const act = e.activity as Record<string, unknown> | null
@@ -1314,6 +1360,10 @@ export function useAgentChatSession({ paneId, tab }: UseAgentChatSessionArgs) {
     options?: { steer?: boolean; restoreInput?: boolean; onRefused?: (stale?: boolean) => void }
   ) => {
     const text = (overrideText ?? input).trim()
+    if (connStatus !== 'connected') {
+      setError('Remote host disconnected. Reconnect before sending; your draft is preserved.')
+      return
+    }
     if (!text && attachedImages.length === 0) return
 
     setSlashOpen(false)
@@ -1915,20 +1965,15 @@ export function useAgentChatSession({ paneId, tab }: UseAgentChatSessionArgs) {
   /** Start of the running turn; the working line counts up from it in its own component. */
   const activeTurnStartedAt = projection.activeTurn?.startedAt ?? null
 
-  const contextPct =
-    typeof activeContextUsage?.percentage === 'number'
-      ? Math.min(100, Math.round(activeContextUsage.percentage))
-      : activeContextUsage?.usedTokens && activeContextUsage?.windowTokens
-        ? Math.min(100, Math.round((activeContextUsage.usedTokens / activeContextUsage.windowTokens) * 100))
-        : null
+  const contextPct = contextPercentage(activeContextUsage)
 
   const canRewind = Boolean(sessionId && sessionOpts?.rewind?.supported)
   const canFork = Boolean(sessionId && sessionOpts?.forkSupport !== 'unsupported')
-  const canCompact = Boolean(
-    sessionId &&
-      (!sessionOpts?.conversationCommands ||
-        sessionOpts.conversationCommands.includes('compact'))
-  )
+  const structuredCapabilities = aiCatalog.providers.find((provider) => provider.id === agentId)?.structuredCapabilities
+  const contextCapability = structuredCapabilities?.contextUsage
+  const canCompact = Boolean(sessionId && (sessionOpts?.conversationCommands
+    ? sessionOpts.conversationCommands.includes('compact')
+    : structuredCapabilities?.compact === true))
 
   /* ----------------- Dock, modal and queued-message actions ----------------- */
 
@@ -2096,20 +2141,28 @@ export function useAgentChatSession({ paneId, tab }: UseAgentChatSessionArgs) {
     ).catch(() => {})
   }
 
-  const handleCompactFromModal = (instructions?: string) => {
+  const handleCompactFromModal = async (instructions?: string): Promise<boolean> => {
     const sid = sessionIdRef.current
-    if (!sid) return
-    void runMutation(
-      sid,
-      () =>
-        agentApi.conversationCommand({
+    if (!sid || !canCompact || connStatus !== 'connected' || streaming || busyAction || projection.pendingApprovals.length || projection.pendingQuestions.length) return false
+    setBusyAction(true)
+    try {
+      await runMutation(
+        sid,
+        () => agentApi.conversationCommand({
           sessionId: sid,
           command: 'compact',
           instructions,
           expectedRuntimeFence: fenceRef.current
         }),
-      'Compact failed'
-    ).catch(() => {})
+        'Compact failed'
+      )
+      if (sessionIdRef.current === sid) void handleRefreshContext()
+      return true
+    } catch {
+      return false
+    } finally {
+      if (sessionIdRef.current === sid) setBusyAction(false)
+    }
   }
 
   const handleSaveThreadGoal = async (
@@ -2229,6 +2282,8 @@ export function useAgentChatSession({ paneId, tab }: UseAgentChatSessionArgs) {
     activeProviderMeta,
     canSwitchProviderLive,
     // journal & live state
+    connected: connStatus === 'connected',
+    handleRefreshContext,
     projection,
     visibleTimelineItems,
     streaming,
@@ -2242,6 +2297,8 @@ export function useAgentChatSession({ paneId, tab }: UseAgentChatSessionArgs) {
     queuePause,
     backgroundTasks,
     activeContextUsage,
+    contextIsHistorical,
+    contextCapability,
     contextPct,
     promptSuggestion,
     threadGoal,

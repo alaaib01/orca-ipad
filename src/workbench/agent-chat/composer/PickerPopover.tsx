@@ -42,7 +42,7 @@ export function SlashPickerPopover({
   return (
     <div
       ref={menuRef}
-      className="absolute left-4 bottom-full mb-2 w-72 max-w-[calc(100%-2rem)] max-h-64 overflow-y-auto orca-scroll rounded-[12px] orca-popover p-1.5 z-30 animate-orca-in"
+      className="absolute left-4 bottom-full mb-2 w-72 max-w-[calc(100%-2rem)] max-h-64 overflow-y-auto orca-scroll rounded-[12px] bg-card border border-border shadow-lg p-1.5 z-30 animate-orca-in"
     >
       <div id={listId} role="listbox" aria-label="Commands and skills" className="space-y-0.5">
         {items.length === 0 && (
@@ -103,7 +103,7 @@ export function MentionPickerPopover({
   return (
     <div
       ref={menuRef}
-      className="absolute left-4 bottom-full mb-2 w-80 max-w-[calc(100%-2rem)] max-h-60 overflow-y-auto orca-scroll rounded-[12px] orca-popover p-1.5 z-30 animate-orca-in"
+      className="absolute left-4 bottom-full mb-2 w-80 max-w-[calc(100%-2rem)] max-h-60 overflow-y-auto orca-scroll rounded-[12px] bg-card border border-border shadow-lg p-1.5 z-30 animate-orca-in"
     >
       <div className="px-2.5 py-1 text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
         Workspace Files {query ? `· "${query}"` : ''}

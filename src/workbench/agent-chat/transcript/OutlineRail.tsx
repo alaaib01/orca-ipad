@@ -3,8 +3,8 @@ import { Image as ImageIcon, ListTree, X } from 'lucide-react'
 import { cn } from '@/components/ui'
 import { sampleTicks, type OutlineItem } from './outline'
 
-/** The wide tier (>= 1200px of pane) shows the slim rail; narrower panes get a toggle and a popover list. */
-export const WIDE_TIER_MIN_PX = 1200
+/** The wide tier (>= 800px of pane) shows the slim rail; narrower panes get a toggle and a popover list. */
+export const WIDE_TIER_MIN_PX = 800
 
 /** Whether a pane of this width gets the slim rail. */
 export function isWidePane(width: number): boolean {
@@ -32,21 +32,21 @@ export function outlineLayout(input: { count: number; wide: boolean }): {
 }
 
 /**
- * The tier of the pane the rail sits in (its parent), not of the window: a split-view pane on a
- * wide screen is narrow. `anchor` is any element inside that pane.
+ * Measure the chat pane, not the outer window. The rail and composer share this
+ * measurement, including split views and resized windows.
  */
-export function useWideTier(anchor: React.RefObject<HTMLElement | null>): boolean {
+export function useWideTier(anchor: React.RefObject<HTMLElement | null>, minimumWidth = WIDE_TIER_MIN_PX): boolean {
   const [wide, setWide] = useState(false)
   useEffect(() => {
-    const pane = anchor.current?.parentElement
+    const pane = anchor.current
     if (!pane) return
-    const read = () => setWide(isWidePane(pane.clientWidth))
+    const read = () => setWide(pane.clientWidth >= minimumWidth)
     read()
     if (typeof ResizeObserver === 'undefined') return
     const ro = new ResizeObserver(read)
     ro.observe(pane)
     return () => ro.disconnect()
-  }, [anchor])
+  }, [anchor, minimumWidth])
   return wide
 }
 
@@ -82,7 +82,7 @@ function RailTicks({ items, activeId, onJump }: Props) {
     // The tip is a sibling of the scrolling nav: inside it the nav's overflow would clip it.
     <div
       ref={wrapRef}
-      className="absolute right-1 top-1/2 -translate-y-1/2 z-10 max-h-[70%] flex flex-col"
+      className="absolute right-1 top-14 bottom-2 z-10 flex flex-col justify-center"
       onMouseLeave={() => setHover(null)}
     >
       <nav aria-label="Message outline" className="min-h-0 overflow-y-auto orca-scroll flex flex-col items-end">
@@ -98,12 +98,12 @@ function RailTicks({ items, activeId, onJump }: Props) {
               onMouseEnter={(e) => hoverAt(item.id, e.currentTarget)}
               onFocus={(e) => hoverAt(item.id, e.currentTarget)}
               onBlur={() => setHover(null)}
-              className="group h-6 pointer-coarse:h-11 w-8 pointer-coarse:w-11 flex items-center justify-end pr-1.5 cursor-pointer"
+              className="group shrink-0 h-6 pointer-coarse:h-11 w-8 pointer-coarse:w-11 flex items-center justify-end pr-1.5 cursor-pointer"
             >
               <span
                 className={cn(
                   'block h-[3px] rounded-full transition-all motion-reduce:transition-none',
-                  active ? 'w-5 bg-ai-action' : 'w-3 bg-muted-foreground/45 group-hover:bg-foreground/70'
+                  active ? 'w-4 bg-ai-action' : 'w-2.5 bg-muted-foreground/45 group-hover:bg-foreground'
                 )}
               />
             </button>
@@ -128,8 +128,14 @@ function RailTicks({ items, activeId, onJump }: Props) {
 }
 
 /** The narrow-tier toggle and the list it opens. */
-function OutlinePopover({ items, activeId, onJump }: Props) {
+function OutlinePopover({ items, activeId, onJump, wide = false }: Props & { wide?: boolean }) {
   const [open, setOpen] = useState(false)
+  const [query, setQuery] = useState('')
+  const filtered = useMemo(() => {
+    const q = query.trim().toLowerCase()
+    return q ? items.filter((item) => itemLabel(item).toLowerCase().includes(q)) : items
+  }, [items, query])
+  const searchRef = useRef<HTMLInputElement>(null)
   const panelRef = useRef<HTMLDivElement>(null)
   const activeRef = useRef<HTMLButtonElement>(null)
   const toggleRef = useRef<HTMLButtonElement>(null)
@@ -138,7 +144,7 @@ function OutlinePopover({ items, activeId, onJump }: Props) {
     if (!open) return
     activeRef.current?.scrollIntoView({ block: 'center' })
     // Focus moves into the list on open and back to the toggle on close.
-    const target = activeRef.current ?? panelRef.current
+    const target = items.length > 8 ? searchRef.current ?? activeRef.current ?? panelRef.current : activeRef.current ?? panelRef.current
     target?.focus({ preventScroll: true })
     const toggle = toggleRef.current
     const onKey = (e: KeyboardEvent) => {
@@ -154,17 +160,19 @@ function OutlinePopover({ items, activeId, onJump }: Props) {
   return (
     <>
       {/* Its own row above the transcript (the parent is a column): the toggle never floats over a message's actions. */}
-      <div className="order-first shrink-0 flex justify-end px-3 pt-1.5">
+      <div className={wide ? 'absolute top-2 right-1 z-20' : 'order-first shrink-0 flex justify-end px-3 pt-1.5'}>
         <button
           ref={toggleRef}
           type="button"
           aria-label="Message outline"
           aria-expanded={open}
           aria-haspopup="dialog"
-          onClick={() => setOpen((o) => !o)}
-          className="h-9 w-9 pointer-coarse:h-11 pointer-coarse:w-11 rounded-full orca-popover border border-border text-muted-foreground inline-flex items-center justify-center cursor-pointer shadow-sm hover:text-foreground"
+          onClick={() => { setQuery(''); setOpen((o) => !o) }}
+          title={`Browse all ${items.length} messages`}
+          className={cn('h-8 gap-1.5 pointer-coarse:h-11 rounded-[8px] bg-card border border-border text-muted-foreground inline-flex items-center justify-center cursor-pointer hover:text-foreground', wide ? 'w-8 pointer-coarse:w-11' : 'px-2.5')}
         >
           <ListTree className="w-4 h-4" aria-hidden />
+          <span className={wide ? 'sr-only' : 'text-xs'}>Messages · {items.length}</span>
         </button>
       </div>
       {open && (
@@ -175,7 +183,7 @@ function OutlinePopover({ items, activeId, onJump }: Props) {
             role="dialog"
             tabIndex={-1}
             aria-label="Message outline"
-            className="absolute right-3 top-14 z-30 w-[min(22rem,calc(100%-1.5rem))] max-h-[60%] flex flex-col rounded-[12px] orca-popover border border-border shadow-lg overflow-hidden"
+            className="absolute right-3 top-14 z-30 w-[min(22rem,calc(100%-1.5rem))] max-h-[60%] flex flex-col rounded-[12px] bg-card border border-border shadow-lg overflow-hidden"
           >
             <div className="flex items-center justify-between px-3 h-10 border-b border-border text-xs font-semibold text-foreground">
               <span>Outline · {items.length} prompts</span>
@@ -188,8 +196,12 @@ function OutlinePopover({ items, activeId, onJump }: Props) {
                 <X className="w-4 h-4" aria-hidden />
               </button>
             </div>
+            {items.length > 6 && <div className="px-2 py-1.5 border-b border-border">
+              <input ref={searchRef} value={query} onChange={(e) => setQuery(e.target.value)} aria-label="Filter message outline" placeholder="Find a prompt…" className="w-full h-8 pointer-coarse:h-11 px-2 rounded-md border border-border bg-surface text-xs text-foreground focus:outline-none focus:ring-2 focus:ring-ring" />
+            </div>}
             <ul className="overflow-y-auto orca-scroll py-1">
-              {items.map((item) => {
+              {filtered.length === 0 && <li className="p-3 text-xs text-muted-foreground">No matching prompts.</li>}
+              {filtered.map((item) => {
                 const active = item.id === activeId
                 return (
                   <li key={item.id}>
@@ -239,14 +251,6 @@ function OutlinePopover({ items, activeId, onJump }: Props) {
 }
 
 /** Outline of the chat's prompts: a slim rail on the wide tier, a toggle and list on narrower ones. */
-export const OutlineRail = memo(function OutlineRail(props: Props) {
-  const anchor = useRef<HTMLSpanElement>(null)
-  const wide = useWideTier(anchor)
-  return (
-    <>
-      {/* Measures the pane the rail sits in. */}
-      <span ref={anchor} hidden />
-      {props.items.length < 2 ? null : wide ? <RailTicks {...props} /> : <OutlinePopover {...props} />}
-    </>
-  )
+export const OutlineRail = memo(function OutlineRail({ wide, ...props }: Props & { wide: boolean }) {
+  return props.items.length < 2 ? null : wide ? <><RailTicks {...props} /><OutlinePopover {...props} wide /></> : <OutlinePopover {...props} />
 })

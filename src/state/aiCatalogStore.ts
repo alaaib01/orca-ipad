@@ -6,7 +6,8 @@ import {
   orcaRpc,
   settingsApi,
   type AgentSessionModelOption,
-  type AgentSessionOptionChoice
+  type AgentSessionOptionChoice,
+  type RegisteredStructuredAgent
 } from '@/rpc'
 import { useConnectionStore } from './connectionStore'
 
@@ -18,6 +19,7 @@ export interface AiProviderInfo {
   connected: boolean
   installed: boolean
   chatSupported: boolean
+  structuredCapabilities?: RegisteredStructuredAgent['capabilities']
   disabled: boolean
   accountLabel?: string
   plan?: string
@@ -501,9 +503,13 @@ export const useAiCatalogStore = create<AiCatalogStoreState>((set, get) => ({
       }
 
       const chatSupportedSet = new Set<string>()
+      const structuredCapabilities = new Map<string, RegisteredStructuredAgent['capabilities']>()
       if (chatAgentsRes.status === 'fulfilled' && Array.isArray(chatAgentsRes.value)) {
         for (const a of chatAgentsRes.value) {
-          if (a?.agent) chatSupportedSet.add(a.agent)
+          if (a?.agent) {
+            chatSupportedSet.add(a.agent)
+            if (a.capabilities) structuredCapabilities.set(normalizeProviderId(a.agent), a.capabilities)
+          }
         }
       }
 
@@ -535,6 +541,7 @@ export const useAiCatalogStore = create<AiCatalogStoreState>((set, get) => ({
             connected: Boolean(acc?.connected),
             installed,
             chatSupported,
+            structuredCapabilities: structuredCapabilities.get(norm),
             disabled,
             ...(acc?.accountLabel ? { accountLabel: acc.accountLabel } : {}),
             ...(acc?.plan ? { plan: acc.plan } : {})

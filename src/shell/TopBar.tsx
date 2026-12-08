@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
   AlertTriangle,
+  ArrowLeft,
   Bot,
   ChevronDown,
   ChevronRight,
@@ -10,6 +11,7 @@ import {
   PanelLeft,
   PanelRight,
   PlugZap,
+  Plus,
   PowerOff,
   RefreshCw,
   Search,
@@ -44,7 +46,7 @@ function getConnectionDisplay(status: string): {
 } {
   switch (status) {
     case 'connected':
-      return { label: 'Connected', dot: 'connected', pulse: true };
+      return { label: 'Connected', dot: 'connected', pulse: false };
     case 'connecting':
       return { label: 'Connecting…', dot: 'working', pulse: true };
     case 'authenticating':
@@ -91,7 +93,7 @@ export function TopBar({ tier }: TopBarProps) {
 
   const [hostMenuOpen, setHostMenuOpen] = useState(false);
   const [scopeInfoOpen, setScopeInfoOpen] = useState(false);
-  const [launchMenu, setLaunchMenu] = useState<'tui' | 'chat' | null>(null);
+  const [launchMenu, setLaunchMenu] = useState<'root' | 'tui' | 'chat' | null>(null);
   const popoverRef = useRef<HTMLDivElement>(null);
   const scopeRef = useRef<HTMLDivElement>(null);
   const launchMenuRef = useRef<HTMLDivElement>(null);
@@ -148,6 +150,7 @@ export function TopBar({ tier }: TopBarProps) {
 
   const handleNewTerminal = () => {
     nativeBridge.haptic('light');
+    setLaunchMenu(null);
     setActiveView('workbench');
     openTab({
       kind: 'terminal',
@@ -188,13 +191,15 @@ export function TopBar({ tier }: TopBarProps) {
   };
 
   return (
-    <header className="h-12 min-h-[48px] orca-glass border-b border-border px-3 flex items-center justify-between gap-2 shrink-0 select-none z-20">
+    <header className="relative z-[35] h-12 min-h-12 bg-sidebar border-b border-border/70 px-2.5 flex items-center justify-between gap-2 shrink-0 select-none">
       {/* Left: Sidebar toggle + Breadcrumb Hierarchy */}
-      <div className="flex items-center gap-2 min-w-0">
+      <div className="flex flex-1 items-center gap-2 min-w-0">
         <IconButton
           label={sidebarOpen ? 'Hide sidebar (⌘B)' : 'Show sidebar (⌘B)'}
           size="sm"
           active={sidebarOpen && tier === 'compact'}
+          aria-expanded={sidebarOpen}
+          className="pointer-coarse:h-11 pointer-coarse:w-11"
           onClick={() => {
             nativeBridge.haptic('light');
             toggleSidebar();
@@ -205,23 +210,12 @@ export function TopBar({ tier }: TopBarProps) {
 
         <nav
           aria-label="Breadcrumb"
-          className="flex items-center gap-1.5 min-w-0 text-[13px]"
+          className="flex items-center gap-1.5 min-w-0 flex-1 text-[13px]"
         >
-          {tier !== 'compact' && (
-            <>
-              <button
-                type="button"
-                onClick={() => {
-                  nativeBridge.haptic('light');
-                  setActiveView('workbench');
-                }}
-                className="text-muted-foreground hover-text-fg font-medium cursor-pointer transition-colors shrink-0"
-              >
-                Nexora
-              </button>
-              <ChevronRight className="w-3.5 h-3.5 text-muted-foreground/55 shrink-0" />
-            </>
-          )}
+          {activeView !== 'workbench' && tier === 'large' && <>
+            <button type="button" onClick={() => { nativeBridge.haptic('light'); setActiveView('workbench'); }} className="text-muted-foreground hover-text-fg font-medium cursor-pointer shrink-0">Workbench</button>
+            <ChevronRight className="w-3.5 h-3.5 text-muted-foreground/55 shrink-0" />
+          </>}
 
           {activeView === 'workbench' ? (
             <div className="flex items-center gap-1.5 min-w-0">
@@ -243,13 +237,10 @@ export function TopBar({ tier }: TopBarProps) {
                   {tier !== 'compact' && (
                     <ChevronRight className="w-3.5 h-3.5 text-muted-foreground/55 shrink-0" />
                   )}
-                  <Badge
-                    variant="neutral"
-                    className="font-mono text-[11px] max-w-[190px] truncate py-0.5"
-                  >
-                    <GitBranch className="w-3 h-3 shrink-0 opacity-75" />
+                  <span title={activeWorktree.branch} className="inline-flex items-center gap-1 min-w-0 max-w-[12rem] text-[11px] text-muted-foreground">
+                    <GitBranch className="w-3.5 h-3.5 shrink-0" />
                     <span className="truncate">{activeWorktree.branch}</span>
-                  </Badge>
+                  </span>
                 </>
               )}
             </div>
@@ -276,7 +267,7 @@ export function TopBar({ tier }: TopBarProps) {
       </div>
 
       {/* Right: Scope warning + Live Host Pill + Grouped Action Pill + ⌘K + Inspector */}
-      <div className="flex items-center gap-2 shrink-0">
+      <div className="flex items-center gap-1 shrink-0">
         {/* Scope Warning Badge when paired with read-limited mobile scope */}
         {isMobileScope && (
           <div className="relative" ref={scopeRef}>
@@ -287,11 +278,11 @@ export function TopBar({ tier }: TopBarProps) {
                 setScopeInfoOpen((o) => !o);
                 setHostMenuOpen(false);
               }}
-              className="h-8 px-2.5 rounded-[9px] bg-warning/12 border border-warning/30 text-warning flex items-center gap-1.5 text-[11.5px] font-medium cursor-pointer hover:bg-warning/20 transition-colors"
+              className="h-8 pointer-coarse:h-11 pointer-coarse:min-w-11 px-1.5 rounded-md text-warning-text flex items-center justify-center gap-1.5 text-[11.5px] font-medium cursor-pointer hover-surface"
               title="Limited mobile scope — runtime pairing unlocks all Fork Studio pages & write actions"
             >
               <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
-              {tier !== 'compact' && <span>Mobile Scope</span>}
+              {tier === 'large' && <span>Limited access</span>}
             </button>
 
             {scopeInfoOpen && (
@@ -326,34 +317,26 @@ export function TopBar({ tier }: TopBarProps) {
               nativeBridge.haptic('light');
               setHostMenuOpen((o) => !o);
               setScopeInfoOpen(false);
+              setLaunchMenu(null);
             }}
+            aria-label={`Remote host · ${conn.label}`}
+            aria-expanded={hostMenuOpen}
+            aria-haspopup="dialog"
+            title={`${hostLabel} · ${conn.label}${latencyMs !== null && status === 'connected' ? ` · ${latencyMs} ms` : ''}`}
             className={cn(
-              'h-8 px-2.5 rounded-[9px] border bg-card/90 [box-shadow:var(--shadow-button),var(--highlight-rim)] flex items-center gap-2 text-xs cursor-pointer hover:bg-surface active:scale-[0.985] transition-all',
-              status === 'error'
-                ? 'border-destructive/40 bg-destructive/10'
-                : 'border-border'
+              'h-8 pointer-coarse:h-11 pointer-coarse:min-w-11 px-1.5 rounded-md flex items-center justify-center gap-1.5 text-xs cursor-pointer hover-surface transition-colors whitespace-nowrap',
+              hostMenuOpen && 'bg-surface',
+              status === 'error' ? 'text-destructive' : 'text-muted-foreground'
             )}
           >
             <StatusDot kind={conn.dot} pulse={conn.pulse} size="xs" />
-            <span className="font-medium text-foreground max-w-[110px] sm:max-w-[150px] truncate">
-              {hostLabel}
-            </span>
-            {status === 'connected' && latencyMs !== null && tier !== 'compact' && (
-              <span className="font-mono text-[10.5px] text-muted-foreground orca-tabular">
-                {latencyMs}ms
-              </span>
-            )}
-            {isE2ee && tier !== 'compact' && (
-              <Lock
-                className="w-3 h-3 text-success shrink-0"
-                aria-label="End-to-end encrypted"
-              />
-            )}
+            {tier !== 'compact' && <span>{status === 'connected' ? 'Remote' : conn.label}</span>}
+            {tier === 'large' && isE2ee && <Lock className="w-3 h-3 text-muted-foreground shrink-0" aria-label="End-to-end encrypted" />}
             <ChevronDown className="w-3 h-3 text-muted-foreground shrink-0" />
           </button>
 
           {hostMenuOpen && (
-            <div className="absolute right-0 mt-2 w-80 rounded-2xl orca-popover p-3.5 space-y-3 z-50 animate-orca-in">
+            <div role="dialog" aria-label="Remote host details" className="absolute right-0 mt-2 w-[min(20rem,calc(100vw-1rem))] max-h-[70vh] overflow-y-auto rounded-xl bg-card border border-border shadow-lg p-3.5 space-y-3 z-50">
               <div className="flex items-start gap-3">
                 <div className="w-9 h-9 rounded-[10px] bg-surface border border-border flex items-center justify-center shrink-0">
                   <Server className="w-4 h-4 text-foreground/80" />
@@ -454,149 +437,56 @@ export function TopBar({ tier }: TopBarProps) {
           )}
         </div>
 
-        {/* Upgraded Workbench Launch Pill (Shell | Agent TUI ▾ | Agent Chat ▾) */}
+        <span className="h-5 w-px bg-border/80 mx-1 shrink-0" aria-hidden />
+
+        {/* New chat is an action, not a selected navigation tab. All launch variants remain available. */}
         <div className="relative" ref={launchMenuRef}>
-          <div className="inline-flex items-center h-8 rounded-[10px] bg-card border border-border [box-shadow:var(--shadow-button),var(--highlight-rim)] overflow-hidden divide-x divide-border/80">
-            {/* Shell */}
-            <button
-              type="button"
-              onClick={handleNewTerminal}
-              title="New Shell Terminal (⌘T)"
-              className="h-full px-2.5 inline-flex items-center gap-1.5 text-xs font-medium text-foreground hover-surface active:scale-[0.98] transition-colors cursor-pointer"
-            >
-              <Terminal className="w-3.5 h-3.5 text-muted-foreground" />
-              {tier !== 'compact' && <span>Shell</span>}
+          <div className="inline-flex items-center rounded-lg border border-border bg-card overflow-hidden">
+            <button type="button" onClick={() => handleNewAgent()} aria-label="New agent chat" title="New chat with the default provider"
+              className="h-8 pointer-coarse:h-11 pointer-coarse:min-w-11 px-2 inline-flex items-center justify-center gap-1.5 text-xs font-medium text-foreground hover-surface cursor-pointer whitespace-nowrap">
+              <Plus className="w-4 h-4 text-ai-action" />
+              {tier !== 'compact' && <span>New chat</span>}
             </button>
-
-            {/* Agent TUI + provider picker chevron */}
-            <div className="inline-flex items-center h-full">
-              <button
-                type="button"
-                onClick={() => handleNewAgentTerminal()}
-                title="Launch default Agent TUI in terminal"
-                className="h-full pl-2.5 pr-1.5 inline-flex items-center gap-1.5 text-xs font-medium text-foreground hover-surface active:scale-[0.98] transition-colors cursor-pointer"
-              >
-                <Sparkles className="w-3.5 h-3.5 text-ai-action" />
-                {tier !== 'compact' && <span>Agent TUI</span>}
-              </button>
-              <button
-                type="button"
-                aria-label="Pick provider for Agent TUI"
-                onClick={() => {
-                  nativeBridge.haptic('light');
-                  setHostMenuOpen(false);
-                  setScopeInfoOpen(false);
-                  setLaunchMenu((m) => (m === 'tui' ? null : 'tui'));
-                }}
-                className={cn(
-                  'h-full px-1 inline-flex items-center text-muted-foreground hover:text-foreground hover-surface cursor-pointer transition-colors',
-                  launchMenu === 'tui' && 'bg-surface text-foreground'
-                )}
-              >
-                <ChevronDown className="w-3 h-3" />
-              </button>
-            </div>
-
-            {/* Agent Chat + provider picker chevron */}
-            <div className="inline-flex items-center h-full">
-              <button
-                type="button"
-                onClick={() => handleNewAgent()}
-                title="New Structured AI Agent Chat"
-                className="h-full pl-2.5 pr-1.5 inline-flex items-center gap-1.5 text-xs font-medium text-foreground bg-ai-action/10 hover:bg-ai-action/18 active:scale-[0.98] transition-colors cursor-pointer"
-              >
-                <MessageSquare className="w-3.5 h-3.5 text-ai-action" />
-                {tier !== 'compact' && <span>Agent Chat</span>}
-              </button>
-              <button
-                type="button"
-                aria-label="Pick provider for Agent Chat"
-                onClick={() => {
-                  nativeBridge.haptic('light');
-                  setHostMenuOpen(false);
-                  setScopeInfoOpen(false);
-                  setLaunchMenu((m) => (m === 'chat' ? null : 'chat'));
-                }}
-                className={cn(
-                  'h-full px-1 inline-flex items-center bg-ai-action/10 text-ai-action/80 hover:text-ai-action hover:bg-ai-action/20 cursor-pointer transition-colors',
-                  launchMenu === 'chat' && 'bg-ai-action/20 text-ai-action'
-                )}
-              >
-                <ChevronDown className="w-3 h-3" />
-              </button>
-            </div>
+            <button type="button" aria-label="Choose what to launch" aria-expanded={launchMenu !== null} aria-haspopup="dialog" title="New shell, agent terminal or chat"
+              onClick={() => { nativeBridge.haptic('light'); setHostMenuOpen(false); setScopeInfoOpen(false); setLaunchMenu((menu) => menu ? null : 'root'); }}
+              className={cn('h-8 pointer-coarse:h-11 w-7 pointer-coarse:w-11 border-l border-border/70 inline-flex items-center justify-center text-muted-foreground hover-surface cursor-pointer', launchMenu && 'bg-surface text-foreground')}>
+              <ChevronDown className="w-3.5 h-3.5" />
+            </button>
           </div>
-
-          {/* Connected Provider Quick-Launch Popover */}
-          {launchMenu && (
-            <div className="absolute right-0 mt-2 w-64 rounded-[13px] orca-popover p-1.5 z-50 animate-orca-in space-y-0.5">
-              <div className="flex items-center justify-between px-2.5 py-1">
-                <span className="text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
-                  {launchMenu === 'tui' ? 'Launch Agent TUI' : 'New Agent Chat'}
-                </span>
-                <button
-                  type="button"
-                  onClick={() =>
-                    void aiCatalog.refreshProviders({
-                      forceRefresh: true,
-                      worktreeId: activeWorktreeId ?? undefined,
-                    })
-                  }
-                  className="text-muted-foreground hover:text-foreground cursor-pointer p-0.5"
-                  title="Refresh connected providers"
-                >
-                  <RefreshCw
-                    className={cn('w-3 h-3', aiCatalog.loadingProviders && 'animate-spin')}
-                  />
+          {launchMenu && <div role="dialog" aria-label="Launch workspace item" className="absolute right-0 mt-2 w-[min(17rem,calc(100vw-1rem))] max-h-[70vh] overflow-y-auto bg-card border border-border shadow-lg rounded-xl p-1.5 z-50">
+            {launchMenu === 'root' ? <>
+              <p className="px-2.5 py-1.5 text-[11px] font-medium text-muted-foreground">New workspace item</p>
+              <button type="button" onClick={handleNewTerminal} className="w-full flex items-center gap-2 rounded-md text-xs px-2.5 py-2 pointer-coarse:min-h-11 hover-surface cursor-pointer text-left">
+                <Terminal className="w-4 h-4 text-muted-foreground shrink-0" />
+                <span className="flex-1">Shell terminal</span><kbd className="text-[10px] text-muted-foreground">⌘T</kbd>
+              </button>
+              {(['tui', 'chat'] as const).map((kind) => <div key={kind} className="flex items-center">
+                <button type="button" onClick={() => kind === 'tui' ? handleNewAgentTerminal() : handleNewAgent()} className="min-w-0 flex-1 flex items-center gap-2 rounded-md text-xs px-2.5 py-2 pointer-coarse:min-h-11 hover-surface cursor-pointer text-left">
+                  {kind === 'tui' ? <Sparkles className="w-4 h-4 text-ai-action shrink-0" /> : <MessageSquare className="w-4 h-4 text-ai-action shrink-0" />}
+                  <span>{kind === 'tui' ? 'Agent terminal' : 'Agent chat'}</span>
                 </button>
+                <button type="button" aria-label={`Choose provider for agent ${kind === 'tui' ? 'terminal' : 'chat'}`} title="Choose provider" onClick={() => setLaunchMenu(kind)} className="w-8 h-8 pointer-coarse:h-11 pointer-coarse:w-11 flex items-center justify-center text-muted-foreground hover-surface rounded-md cursor-pointer"><ChevronRight className="w-4 h-4" /></button>
+              </div>)}
+            </> : <>
+              <div className="flex items-center gap-1 px-1 py-1 border-b border-border/70 mb-1">
+                <IconButton label="Back to launch options" size="xs" className="pointer-coarse:h-11 pointer-coarse:w-11" onClick={() => setLaunchMenu('root')}><ArrowLeft className="w-3.5 h-3.5" /></IconButton>
+                <span className="flex-1 text-xs font-medium">{launchMenu === 'tui' ? 'Agent terminal' : 'Agent chat'}</span>
+                <IconButton label="Refresh connected providers" size="xs" className="pointer-coarse:h-11 pointer-coarse:w-11" onClick={() => void aiCatalog.refreshProviders({ forceRefresh: true, worktreeId: activeWorktreeId ?? undefined })}><RefreshCw className={cn('w-3.5 h-3.5', aiCatalog.loadingProviders && 'animate-spin')} /></IconButton>
               </div>
-              {aiCatalog.providers
-                .filter((p) => !p.disabled)
-                .map((p) => (
-                  <button
-                    key={p.id}
-                    type="button"
-                    onClick={() =>
-                      launchMenu === 'tui'
-                        ? handleNewAgentTerminal(p.id)
-                        : handleNewAgent(p.id)
-                    }
-                    className="w-full flex items-center gap-2 px-2.5 py-2 rounded-[9px] text-left hover-surface cursor-pointer transition-colors"
-                  >
-                    <span
-                      className="w-6 h-6 rounded-[7px] border border-border/70 bg-card flex items-center justify-center shrink-0 relative"
-                      style={{ color: p.color }}
-                    >
-                      <Bot className="w-3.5 h-3.5" />
-                      {(p.connected || p.installed) && (
-                        <span
-                          className={cn(
-                            'absolute -right-0.5 -bottom-0.5 w-2 h-2 rounded-full border border-card',
-                            p.connected ? 'bg-success' : 'bg-sky-500'
-                          )}
-                        />
-                      )}
-                    </span>
-                    <div className="min-w-0 flex-1">
-                      <div className="flex items-center gap-1">
-                        <span className="text-xs font-medium text-foreground truncate">
-                          {p.label}
-                        </span>
-                        {p.plan && (
-                          <span className="text-[9px] font-semibold uppercase px-1 rounded bg-surface border border-border text-muted-foreground shrink-0">
-                            {p.plan}
-                          </span>
-                        )}
-                      </div>
-                      <div className="text-[10px] text-muted-foreground truncate">
-                        {p.accountLabel ||
-                          (p.connected ? 'Connected' : p.installed ? 'CLI Ready' : 'Available')}
-                      </div>
-                    </div>
-                  </button>
-                ))}
-            </div>
-          )}
+              <button type="button" onClick={() => launchMenu === 'tui' ? handleNewAgentTerminal() : handleNewAgent()} className="w-full flex items-center gap-2 px-2.5 py-2 pointer-coarse:min-h-11 rounded-md hover-surface cursor-pointer text-xs text-left">
+                <Sparkles className="w-4 h-4 text-ai-action shrink-0" />Use default provider
+              </button>
+              {aiCatalog.providers.filter((provider) => !provider.disabled).map((provider) => (
+                <button key={provider.id} type="button" onClick={() => launchMenu === 'tui' ? handleNewAgentTerminal(provider.id) : handleNewAgent(provider.id)}
+                  className="w-full flex items-center gap-2 px-2.5 py-2 pointer-coarse:min-h-11 rounded-md text-left hover-surface cursor-pointer">
+                  <Bot className="w-4 h-4 shrink-0" style={{color: provider.color}} />
+                  <span className="min-w-0 flex-1"><span className="block text-xs font-medium truncate">{provider.label}</span><span className="block text-[10px] text-muted-foreground truncate">{provider.accountLabel || (provider.connected ? 'Connected' : provider.installed ? 'CLI ready' : 'Available')}</span></span>
+                  {provider.plan && <span className="text-[10px] text-muted-foreground shrink-0">{provider.plan}</span>}
+                </button>
+              ))}
+              {aiCatalog.providers.length === 0 && <p className="px-2.5 py-2 text-xs text-muted-foreground">{aiCatalog.loadingProviders ? 'Loading providers…' : 'No connected providers reported.'}</p>}
+            </>}
+          </div>}
         </div>
 
         {/* Command Palette Trigger */}
@@ -607,7 +497,7 @@ export function TopBar({ tier }: TopBarProps) {
               nativeBridge.haptic('light');
               setCommandPaletteOpen(true);
             }}
-            className="h-8 px-2.5 rounded-[9px] bg-surface/80 border border-border text-xs text-muted-foreground hover-surface hover-text-fg inline-flex items-center gap-1.5 cursor-pointer transition-colors"
+            className="h-8 pointer-coarse:h-11 pointer-coarse:min-w-11 px-1.5 rounded-md text-xs text-muted-foreground hover-surface hover-text-fg inline-flex items-center gap-1.5 cursor-pointer transition-colors"
             title="Command Palette (⌘K)"
           >
             <Search className="w-3.5 h-3.5" />
@@ -617,6 +507,7 @@ export function TopBar({ tier }: TopBarProps) {
           <IconButton
             label="Command Palette (⌘K)"
             size="sm"
+            className="pointer-coarse:h-11 pointer-coarse:w-11"
             onClick={() => {
               nativeBridge.haptic('light');
               setCommandPaletteOpen(true);
@@ -631,6 +522,8 @@ export function TopBar({ tier }: TopBarProps) {
           label={inspectorOpen ? 'Hide Inspector (⌘I)' : 'Show Inspector (⌘I)'}
           size="sm"
           active={inspectorOpen}
+          aria-expanded={inspectorOpen}
+          className="pointer-coarse:h-11 pointer-coarse:w-11"
           onClick={() => {
             nativeBridge.haptic('light');
             toggleInspector();

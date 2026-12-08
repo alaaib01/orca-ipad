@@ -2,7 +2,9 @@ import React, { useEffect, useRef, useState } from 'react'
 import {
   AlertTriangle,
   Bot,
+  Bookmark,
   Brain,
+  MoreHorizontal,
   Check,
   CheckCircle2,
   ChevronDown,
@@ -331,12 +333,15 @@ export function ToolCallItemCard({
 
 export function DiffItemCard({
   diff,
-  onLoadFull
+  onLoadFull,
+  reveal = false
 }: {
   diff: ProjectedDiff
   onLoadFull?: (itemId: string) => Promise<string | null>
+  reveal?: boolean
 }) {
   const [open, setOpen] = useState(true)
+  useEffect(() => { if (reveal) setOpen(true) }, [reveal])
   const [fullPatch, setFullPatch] = useState<string | null>(null)
 
   return (
@@ -577,9 +582,15 @@ export function MessageBubbleItem({
   onEditFailed,
   imageOwner,
   worktreeSelector,
-  sessionId
+  sessionId,
+  bookmarked = false,
+  onToggleBookmark,
+  turnMeta
 }: {
   msg: ProjectedMessage
+  turnMeta?: string
+  bookmarked?: boolean
+  onToggleBookmark?: (id: string) => void
   /** The chat's session: scopes the reply target and the streamed-text memory to it. */
   sessionId?: string | null
   /** Names the chat pane whose full-screen image viewer the message's images open. */
@@ -612,6 +623,7 @@ export function MessageBubbleItem({
 }) {
   const [copied, setCopied] = useState(false)
   const [userExpanded, setUserExpanded] = useState(false)
+  const [moreActions, setMoreActions] = useState(false)
   // Streamed assistant text is revealed word by word; history, settled and user text show whole.
   const shownText = usePacedText(
     pacedMemoryKey(sessionId, msg.itemId),
@@ -619,10 +631,6 @@ export function MessageBubbleItem({
     msg.role === 'assistant' && msg.state === 'running',
     live
   )
-
-  if (msg.role === 'reasoning') {
-    return <ReasoningItemRow msg={msg} />
-  }
 
   const isUser = msg.role === 'user'
   const folds = isUser && userMessageFolds(msg.text)
@@ -634,7 +642,7 @@ export function MessageBubbleItem({
       ? new Date(msg.observedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
       : ''
   const actionBtn =
-    'h-8 [@media(hover:hover)]:h-6 pointer-coarse:h-11 pointer-coarse:min-w-11 pointer-coarse:justify-center px-2 rounded-[6px] text-[10.5px] text-muted-foreground hover:text-foreground hover-surface inline-flex items-center gap-1 cursor-pointer'
+    'h-7 min-w-7 pointer-coarse:h-11 pointer-coarse:min-w-11 justify-center px-1.5 rounded-md text-[11px] text-muted-foreground hover:text-foreground hover-surface inline-flex items-center gap-1.5 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/45'
 
   const copyTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
   useEffect(
@@ -656,20 +664,24 @@ export function MessageBubbleItem({
     }
   }
 
+  if (msg.role === 'reasoning') {
+    return <div id={`chat-item-${msg.itemId}`}><ReasoningItemRow msg={msg} /></div>
+  }
+
   return (
     <div
       id={`chat-item-${msg.itemId}`}
       className={cn(
-        'group flex flex-col gap-1.5',
+        'orca-chat-reading-column group flex flex-col gap-0.5 min-w-0',
         isUser ? 'items-end' : 'items-start',
         searchHighlight && 'ring-2 ring-ai-action/60 rounded-[14px] p-1 -m-1'
       )}
     >
       <div
         className={cn(
-          'text-[14px] leading-[1.6]',
+          'min-w-0 text-inherit leading-[inherit]',
           isUser
-            ? 'max-w-[88%] sm:max-w-[78%] rounded-[18px] px-4 py-2.5 bg-surface/90 border border-border/75 text-foreground shadow-[0_1px_2px_rgba(0,0,0,0.12)]'
+            ? 'max-w-[94%] sm:max-w-[84%] rounded-2xl rounded-tr-md px-3.5 py-2 bg-surface text-foreground'
             : msg.role === 'system'
               ? 'max-w-[92%] rounded-[12px] px-3 py-2 bg-surface/60 border border-border/60 text-muted-foreground text-xs'
               : 'w-full px-0.5 py-0.5 text-foreground'
@@ -678,7 +690,8 @@ export function MessageBubbleItem({
         {!isUser && msg.role === 'assistant' && (
           <div className="flex items-center gap-1.5 mb-1.5 text-[11.5px] text-muted-foreground select-none">
             <Bot className="w-3.5 h-3.5 shrink-0" style={agentColor ? { color: agentColor } : undefined} />
-            <span className="font-medium text-foreground/80">{agentLabel}</span>
+            <span className="font-semibold text-foreground">{agentLabel}</span>
+            {turnMeta && <span className="text-muted-foreground tabular-nums">{turnMeta}</span>}
             {msg.state === 'running' && (
               <span className="inline-flex items-center gap-1 text-[10.5px] text-ai-action">
                 <span className="w-1.5 h-1.5 rounded-full bg-ai-action animate-pulse" />
@@ -705,7 +718,7 @@ export function MessageBubbleItem({
         {msg.text ? (
           isUser ? (
             <div>
-              <div className="whitespace-pre-wrap break-words leading-relaxed">
+              <div className="whitespace-pre-wrap break-words max-w-[85ch]">
                 {folds && !userExpanded ? `${foldedUserMessage(msg.text)}…` : msg.text}
               </div>
               {folds && (
@@ -721,7 +734,7 @@ export function MessageBubbleItem({
             </div>
           ) : (
             <div className="min-w-0">
-              <MarkdownView content={shownText} onOpenFile={onOpenFile} worktreeRoot={worktreeRoot} />
+              <MarkdownView className="orca-chat-message-prose" content={shownText} onOpenFile={onOpenFile} worktreeRoot={worktreeRoot} />
               {msg.state === 'running' && (
                 <span
                   aria-hidden
@@ -806,83 +819,38 @@ export function MessageBubbleItem({
         </div>
       )}
 
-      {/* Always visible on touch; revealed on hover/focus where a hover pointer exists. */}
       {actionsVisible && (
-        <div
-          className="flex items-center flex-wrap gap-0.5 px-1 transition-opacity [@media(hover:hover)]:opacity-0 [@media(hover:hover)]:group-hover:opacity-100 [@media(hover:hover)]:group-focus-within:opacity-100"
-        >
-          {msg.text && (
-            <button type="button" onClick={() => void handleCopy()} className={actionBtn}>
-              {copied ? (
-                <Check aria-hidden className="w-3 h-3 text-success-text" />
-              ) : (
-                <Copy aria-hidden className="w-3 h-3" />
-              )}
-              <span aria-live="polite">{copied ? 'Copied' : 'Copy'}</span>
-            </button>
-          )}
-          {msg.text && onQuote && (
-            <button type="button" onClick={() => onQuote(msg.text)} className={actionBtn}>
-              <CornerUpLeft className="w-3 h-3" />
-              <span>Quote</span>
-            </button>
-          )}
-          {msg.text && (
-            <button
-              type="button"
-              aria-label={isUser ? 'Reply to your message' : `Reply to ${agentLabel}`}
-              onClick={() =>
-                setReplyTarget({
-                  sessionId,
-                  // The image owner is the pane's tab id.
-                  tabId: imageOwner,
-                  itemId: msg.itemId,
-                  text: msg.text,
-                  author: isUser ? 'user' : 'agent'
-                })
-              }
-              className={actionBtn}
-            >
-              <Reply className="w-3 h-3" aria-hidden />
-              <span>Reply</span>
-            </button>
-          )}
-          {isUser && msg.text && onEditResend && (
-            <button
-              type="button"
-              onClick={() => onEditResend(msg.text, msg.itemId)}
-              className={actionBtn}
-            >
-              <Pencil className="w-3 h-3" />
-              <span>Edit</span>
-            </button>
-          )}
-          {!isUser && msg.role === 'assistant' && onRegenerate && (
-            <button type="button" onClick={onRegenerate} className={actionBtn}>
-              <RotateCcw className="w-3 h-3" />
-              <span>Retry</span>
-            </button>
-          )}
-          {canRewind && isUser && onRewind && (
-            <button type="button" onClick={() => onRewind(msg.itemId)} className={actionBtn}>
-              <History className="w-3 h-3" />
-              <span>Rewind</span>
-            </button>
-          )}
-          {canFork && !isUser && msg.role === 'assistant' && onFork && (
-            <button type="button" onClick={() => onFork(msg.itemId)} className={actionBtn}>
-              <GitFork className="w-3 h-3" />
-              <span>Fork</span>
-            </button>
-          )}
-          {timeLabel && (
-            <time
-              dateTime={new Date(msg.observedAt).toISOString()}
-              className="ml-1 text-[10px] pointer-coarse:text-[11px] font-mono text-muted-foreground orca-tabular"
-            >
-              {timeLabel}
-            </time>
-          )}
+        <div className={cn('flex flex-col max-w-full gap-0.5', isUser ? 'items-end' : 'items-start')}>
+          <div className="flex items-center flex-wrap gap-0.5 text-muted-foreground">
+            {msg.text && <button type="button" aria-label={copied ? 'Copied' : 'Copy message'} title={copied ? 'Copied' : 'Copy'} onClick={() => void handleCopy()} className={actionBtn}>
+              {copied ? <Check aria-hidden className="w-3.5 h-3.5 text-success-text" /> : <Copy aria-hidden className="w-3.5 h-3.5" />}
+              <span className="sr-only" aria-live="polite">{copied ? 'Copied' : 'Copy'}</span>
+            </button>}
+            {msg.text && <button type="button" aria-label={isUser ? 'Reply to your message' : `Reply to ${agentLabel}`} title="Reply"
+              onClick={() => setReplyTarget({ sessionId, tabId: imageOwner, itemId: msg.itemId, text: msg.text, author: isUser ? 'user' : 'agent' })} className={actionBtn}>
+              <Reply className="w-3.5 h-3.5" aria-hidden />
+            </button>}
+            {isUser && msg.text && onEditResend && <button type="button" aria-label="Edit message" title="Edit" onClick={() => onEditResend(msg.text, msg.itemId)} className={actionBtn}>
+              <Pencil className="w-3.5 h-3.5" aria-hidden />
+            </button>}
+            {bookmarked && onToggleBookmark && <button type="button" aria-label="Remove bookmark" title="Remove bookmark" onClick={() => onToggleBookmark(msg.itemId)} className={cn(actionBtn, 'text-ai-action')}>
+              <Bookmark className="w-3.5 h-3.5 fill-current" aria-hidden />
+            </button>}
+            {(onQuote || onRegenerate || canRewind || canFork || onToggleBookmark) && (
+              <button type="button" aria-label="More message actions" aria-expanded={moreActions} title="More actions" className={cn(actionBtn, moreActions && 'bg-surface')}
+                onClick={() => setMoreActions((value) => !value)}>
+                <MoreHorizontal className="w-4 h-4" aria-hidden />
+              </button>
+            )}
+            {timeLabel && <time dateTime={new Date(msg.observedAt).toISOString()} className="px-1 text-[11px] text-muted-foreground tabular-nums">{timeLabel}</time>}
+          </div>
+          {moreActions && <div className="flex flex-wrap items-center gap-0.5 rounded-lg bg-surface/70 p-0.5">
+            {msg.text && onQuote && <button type="button" onClick={() => { setMoreActions(false); onQuote(msg.text) }} className={actionBtn}><CornerUpLeft className="w-3.5 h-3.5" />Quote</button>}
+            {!isUser && msg.role === 'assistant' && onRegenerate && <button type="button" onClick={() => { setMoreActions(false); onRegenerate() }} className={actionBtn}><RotateCcw className="w-3.5 h-3.5" />Retry</button>}
+            {canRewind && isUser && onRewind && <button type="button" onClick={() => { setMoreActions(false); onRewind(msg.itemId) }} className={actionBtn}><History className="w-3.5 h-3.5" />Rewind</button>}
+            {canFork && !isUser && msg.role === 'assistant' && onFork && <button type="button" onClick={() => { setMoreActions(false); onFork(msg.itemId) }} className={actionBtn}><GitFork className="w-3.5 h-3.5" />Fork</button>}
+            {onToggleBookmark && !bookmarked && <button type="button" aria-label="Bookmark message" onClick={() => { setMoreActions(false); onToggleBookmark(msg.itemId) }} className={actionBtn}><Bookmark className="w-3.5 h-3.5" />Save</button>}
+          </div>}
         </div>
       )}
     </div>

@@ -899,9 +899,37 @@
 
 /* Native Chat Appearance Typography */
 .orca-chat-stream {
+  width: 100%;
   max-width: var(--chat-max-width, 48rem);
   font-size: var(--chat-font-size, 13.5px);
   line-height: var(--chat-line-height, 1.55);
+}
+/* The reading column aligns prose, user bubbles, turn metadata and composer.
+   The surrounding stream can still expand for wide tool results and diffs. */
+.orca-chat-reading-column {
+  width: 100%;
+  max-width: min(100%, var(--chat-max-width, 48rem), 54rem);
+  margin-inline: auto;
+}
+.orca-chat-reading-column .orca-chat-message-prose {
+  overflow-wrap: anywhere;
+}
+.orca-chat-reading-column .orca-chat-message-prose pre {
+  overflow-wrap: normal;
+}
+.orca-chat-message-prose table {
+  max-width: 100%;
+}
+/* Keep prose readable in Full width mode; wide execution output keeps the stream width. */
+.orca-chat-message-prose > p,
+.orca-chat-message-prose > ul,
+.orca-chat-message-prose > ol,
+.orca-chat-message-prose > blockquote,
+.orca-chat-message-prose > h1,
+.orca-chat-message-prose > h2,
+.orca-chat-message-prose > h3 {
+  max-width: 85ch;
+  overflow-wrap: anywhere;
 }
 .orca-chat-stream pre code,
 .orca-chat-stream code {
