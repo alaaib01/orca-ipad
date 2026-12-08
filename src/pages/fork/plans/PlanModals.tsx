@@ -952,6 +952,7 @@ export function RunPlanModal({
   presets,
   initialPresetId,
   initialAgent,
+  worktreeWarning,
   busy,
   onClose,
   onLaunch,
@@ -963,6 +964,8 @@ export function RunPlanModal({
   presets: ForkAgentPreset[];
   initialPresetId?: string | null;
   initialAgent?: string | null;
+  /** Shown when the plan has no worktree and the run falls back to another one. */
+  worktreeWarning?: string | null;
   busy: boolean;
   onClose: () => void;
   onLaunch: (payload: RunLaunchPayload) => Promise<void>;
@@ -1072,6 +1075,14 @@ export function RunPlanModal({
       }
     >
       <div className="space-y-3.5">
+        {worktreeWarning && (
+          <div
+            role="alert"
+            className="text-[11.5px] text-warning bg-warning/10 border border-warning/25 rounded-[10px] px-3 py-2"
+          >
+            {worktreeWarning}
+          </div>
+        )}
         <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
           <div>
             <label className={LABEL_CLASS} htmlFor="run-preset">
@@ -1219,6 +1230,7 @@ export function CreateWorktreeModal({
   plan,
   repos,
   defaultRepoId,
+  missingRepoIds = [],
   busy,
   onClose,
   onCreate,
@@ -1227,14 +1239,22 @@ export function CreateWorktreeModal({
   plan: ForkPlanDetail | null;
   repos: RepoSummary[];
   defaultRepoId: string | null;
+  /** Plan repos that still lack a plan worktree; offered for creation alongside the chosen repo. */
+  missingRepoIds?: string[];
   busy: boolean;
   onClose: () => void;
-  onCreate: (args: { repoId: string; branch: string; baseBranch?: string }) => Promise<boolean>;
+  onCreate: (args: {
+    repoId: string;
+    branch: string;
+    baseBranch?: string;
+    alsoRepoIds?: string[];
+  }) => Promise<boolean>;
 }) {
   const [branchType, setBranchType] = useState<(typeof BRANCH_TYPES)[number]>('feat');
   const [branch, setBranch] = useState('');
   const [repoId, setRepoId] = useState('');
   const [baseBranch, setBaseBranch] = useState('');
+  const [alsoOthers, setAlsoOthers] = useState(true);
 
   useEffect(() => {
     if (!open || !plan) return;
@@ -1242,7 +1262,14 @@ export function CreateWorktreeModal({
     setBranch(`feat/${plan.id}`);
     setRepoId(defaultRepoId || repos[0]?.id || '');
     setBaseBranch('');
+    setAlsoOthers(true);
   }, [open, plan, defaultRepoId, repos]);
+
+  const otherMissingRepoIds = missingRepoIds.filter((id) => id !== repoId);
+  const otherMissingLabels = otherMissingRepoIds.map((id) => {
+    const r = repos.find((x) => x.id === id);
+    return r?.displayName || r?.name || id;
+  });
 
   const handleTypeChange = (nextType: (typeof BRANCH_TYPES)[number]) => {
     setBranchType(nextType);
@@ -1274,12 +1301,17 @@ export function CreateWorktreeModal({
                   repoId,
                   branch: branch.trim(),
                   ...(baseBranch.trim() ? { baseBranch: baseBranch.trim() } : {}),
+                  ...(alsoOthers && otherMissingRepoIds.length > 0
+                    ? { alsoRepoIds: otherMissingRepoIds }
+                    : {}),
                 });
                 if (ok) onClose();
               })()
             }
           >
-            Create Worktree
+            {alsoOthers && otherMissingRepoIds.length > 0
+              ? `Create ${otherMissingRepoIds.length + 1} Worktrees`
+              : 'Create Worktree'}
           </Button>
         </>
       }
@@ -1302,6 +1334,20 @@ export function CreateWorktreeModal({
               </option>
             ))}
           </select>
+          {otherMissingRepoIds.length > 0 && (
+            <label className="mt-2 flex items-start gap-2 text-[11.5px] text-muted-foreground cursor-pointer">
+              <input
+                type="checkbox"
+                checked={alsoOthers}
+                onChange={(e) => setAlsoOthers(e.target.checked)}
+                className="mt-0.5 rounded border-border"
+              />
+              <span>
+                Also create this branch in the other plan repos without a worktree:{' '}
+                <span className="text-foreground">{otherMissingLabels.join(', ')}</span>
+              </span>
+            </label>
+          )}
         </div>
 
         <div>
@@ -1349,6 +1395,11 @@ export function CreateWorktreeModal({
             placeholder="Inherit repository default"
             className={cn(INPUT_CLASS, 'font-mono')}
           />
+          {alsoOthers && otherMissingRepoIds.length > 0 && (
+            <p className="mt-1 text-[11px] text-muted-foreground">
+              Applies to the selected repository; the other repos use their default base.
+            </p>
+          )}
         </div>
       </div>
     </Modal>

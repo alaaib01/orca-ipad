@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef } from 'react'
+import { useCallback, useEffect, useMemo, useRef } from 'react'
 import { useAiCatalogStore } from './aiCatalogStore'
 import { resolveAgentDefault, type ResolvedAgentDefault } from './agentLaunchDefaults'
 
@@ -46,15 +46,16 @@ export function useSeedAgentDefaults(
     if (touched.current) return
     applyRef.current({ model: resolved.model, effort: resolved.effort })
   }, [agent, enabled, resolved.model, resolved.effort])
-  return {
-    markTouched: () => {
-      touched.current = true
-    },
-    /** Re-apply the default now (e.g. after a form reset). */
-    reseed: () => {
-      touched.current = false
-      applyRef.current({ model: resolved.model, effort: resolved.effort })
-    },
-    resolved
-  }
+  const resolvedRef = useRef(resolved)
+  resolvedRef.current = resolved
+  // Stable identities so callers can list them in hook dependency arrays.
+  const markTouched = useCallback(() => {
+    touched.current = true
+  }, [])
+  /** Re-apply the default now (e.g. after a form reset). */
+  const reseed = useCallback(() => {
+    touched.current = false
+    applyRef.current({ model: resolvedRef.current.model, effort: resolvedRef.current.effort })
+  }, [])
+  return { markTouched, reseed, resolved }
 }

@@ -16,6 +16,7 @@ import {
   useConnectionStore,
   useUiStore,
   useWorkbenchStore,
+  useSeedAgentDefaults,
   useWorkspaceStore,
   type DesktopPetSettings,
   type TopLevelViewId,
@@ -130,6 +131,18 @@ export function usePetHostController(): PetHostControllerResult {
   const [chatInteractionMode, setChatInteractionMode] = useState<'default' | 'plan'>('default');
   const [chatPermissionMode, setChatPermissionMode] = useState<string>('own');
   const [chatError, setChatError] = useState<string | null>(null);
+
+  // Seed pet chat model/effort from the agent's saved default (Settings → default
+  // model/effort per agent) until the user picks one; never while a session is live.
+  const { markTouched: markChatDefaultsTouched } = useSeedAgentDefaults(
+    chatAgentId,
+    'chat',
+    (d) => {
+      setChatModel(d.model);
+      setChatEffort(d.effort || 'medium');
+    },
+    !chatSessionId
+  );
 
   const aiCatalog = useAiCatalog({
     activeProvider: chatAgentId,
@@ -1004,6 +1017,7 @@ export function usePetHostController(): PetHostControllerResult {
 
   const handleUpdateChatConfig = useCallback(
     async (patch: PetChatConfigPatch) => {
+      if (patch.model !== undefined || patch.effort !== undefined) markChatDefaultsTouched();
       if (patch.model !== undefined) setChatModel(patch.model);
       if (patch.effort !== undefined) setChatEffort(patch.effort);
       if (patch.interactionMode !== undefined) setChatInteractionMode(patch.interactionMode);
@@ -1028,7 +1042,7 @@ export function usePetHostController(): PetHostControllerResult {
         setChatError(err instanceof Error ? err.message : 'Failed to update chat options');
       }
     },
-    [chatSessionId]
+    [chatSessionId, markChatDefaultsTouched]
   );
 
   // Attach any existing live remote session directly into the Pet Chat (without opening main app!)

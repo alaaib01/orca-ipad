@@ -359,7 +359,7 @@ export function AiProviderModelPicker({
             <span className="text-muted-foreground/60 shrink-0">·</span>
           )}
           {showModelPicker && (
-            <span className="font-mono text-[11px] text-muted-foreground truncate max-w-[165px]">
+            <span className="font-mono text-[11px] text-muted-foreground truncate min-w-[3.5rem] max-w-[165px]">
               {modelDisplayLabel || placeholder || hostDefaultModelLabel}
             </span>
           )}

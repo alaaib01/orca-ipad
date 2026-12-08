@@ -122,14 +122,74 @@ function nextId(prefix: string): string {
 const INITIAL_PANE_ID = 'pane-main'
 const DEFAULT_WORKSPACE_KEY = '__default__'
 
-function createEmptyWorkspace(): WorkspaceWorkbenchSnapshot {
+/*
+ * Dismissed host keys are persisted per workspace (bounded) so a tab the user
+ * closed is not resurrected by the next host snapshot after a reload.
+ */
+export const DISMISSED_HOST_KEYS_STORAGE_KEY = 'orca:workbench-dismissed-host-keys:v1'
+export const MAX_DISMISSED_KEYS_PER_WORKSPACE = 200
+export const MAX_DISMISSED_WORKSPACES = 100
+
+function dismissedStorage(): Storage | null {
+  try {
+    return typeof localStorage === 'undefined' ? null : localStorage
+  } catch {
+    return null
+  }
+}
+
+function readDismissedMap(): Record<string, string[]> {
+  const raw = dismissedStorage()?.getItem(DISMISSED_HOST_KEYS_STORAGE_KEY)
+  if (!raw) return {}
+  try {
+    const parsed: unknown = JSON.parse(raw)
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {}
+    const out: Record<string, string[]> = {}
+    for (const [ws, keys] of Object.entries(parsed as Record<string, unknown>)) {
+      if (!Array.isArray(keys)) continue
+      const clean = keys.filter((k): k is string => typeof k === 'string' && k.length > 0)
+      if (clean.length > 0) out[ws] = clean
+    }
+    return out
+  } catch {
+    return {}
+  }
+}
+
+export function loadPersistedDismissedKeys(workspaceKey: string): string[] {
+  return readDismissedMap()[workspaceKey] ?? []
+}
+
+function persistDismissedKeys(workspaceKey: string, keys: string[]): void {
+  const storage = dismissedStorage()
+  if (!storage) return
+  const map = readDismissedMap()
+  delete map[workspaceKey]
+  if (keys.length > 0) map[workspaceKey] = keys.slice(-MAX_DISMISSED_KEYS_PER_WORKSPACE)
+  const workspaceKeys = Object.keys(map)
+  for (const stale of workspaceKeys.slice(0, Math.max(0, workspaceKeys.length - MAX_DISMISSED_WORKSPACES))) {
+    delete map[stale]
+  }
+  try {
+    storage.setItem(DISMISSED_HOST_KEYS_STORAGE_KEY, JSON.stringify(map))
+  } catch {
+    // Quota or private mode: dismissals stay in memory for this session.
+  }
+}
+
+function mergeKeys(a: string[], b: string[]): string[] {
+  if (b.length === 0) return a
+  return [...a, ...b.filter((k) => !a.includes(k))]
+}
+
+function createEmptyWorkspace(workspaceKey?: string): WorkspaceWorkbenchSnapshot {
   const paneId = nextId('pane')
   return {
     layout: { type: 'leaf', paneId },
     panes: { [paneId]: [] },
     activePaneId: paneId,
     activeTabByPane: {},
-    dismissedHostKeys: []
+    dismissedHostKeys: workspaceKey ? loadPersistedDismissedKeys(workspaceKey) : []
   }
 }
 
@@ -408,7 +468,7 @@ export const useWorkbenchStore = create<WorkbenchStoreState>((set, get) => ({
       }
     }
 
-    const restored = savedWorkspaces[nextKey] ?? createEmptyWorkspace()
+    const restored = savedWorkspaces[nextKey] ?? createEmptyWorkspace(nextKey)
     savedWorkspaces[nextKey] = restored
 
     set({
@@ -443,9 +503,13 @@ export const useWorkbenchStore = create<WorkbenchStoreState>((set, get) => ({
           panes: state.panes,
           activePaneId: state.activePaneId,
           activeTabByPane: state.activeTabByPane,
-          dismissedHostKeys: state.dismissedHostKeys
+          // Before the first switchWorkspace the live keys were never loaded from storage.
+          dismissedHostKeys:
+            state.activeWorkspaceKey === null
+              ? mergeKeys(state.dismissedHostKeys, loadPersistedDismissedKeys(key))
+              : state.dismissedHostKeys
         }
-      : (state.workspaces[key] ?? createEmptyWorkspace())
+      : (state.workspaces[key] ?? createEmptyWorkspace(key))
 
     const reconciled = reconcileWorkspaceSnapshot(
       currentSnap,
@@ -483,6 +547,7 @@ export const useWorkbenchStore = create<WorkbenchStoreState>((set, get) => ({
     const key = worktreeId ?? state.activeWorkspaceKey ?? DEFAULT_WORKSPACE_KEY
     const isActive = state.activeWorkspaceKey === key
     const existing = state.workspaces[key]
+    persistDismissedKeys(key, [])
     if (isActive) {
       set({
         dismissedHostKeys: [],
@@ -550,6 +615,9 @@ export const useWorkbenchStore = create<WorkbenchStoreState>((set, get) => ({
     const nextDismissed = reopened.length
       ? state.dismissedHostKeys.filter((k) => !reopened.includes(k))
       : state.dismissedHostKeys
+    if (nextDismissed.length !== state.dismissedHostKeys.length) {
+      persistDismissedKeys(state.activeWorkspaceKey ?? DEFAULT_WORKSPACE_KEY, nextDismissed)
+    }
 
     set({
       panes: {
@@ -577,7 +645,10 @@ export const useWorkbenchStore = create<WorkbenchStoreState>((set, get) => ({
     const nextDismissed = [
       ...state.dismissedHostKeys,
       ...hostIdentityKeys(closing).filter((k) => !state.dismissedHostKeys.includes(k))
-    ]
+    ].slice(-MAX_DISMISSED_KEYS_PER_WORKSPACE)
+    if (hostIdentityKeys(closing).length > 0) {
+      persistDismissedKeys(state.activeWorkspaceKey ?? DEFAULT_WORKSPACE_KEY, nextDismissed)
+    }
 
     const nextTabs = tabs.filter((t) => t.id !== tabId)
     const nextActiveByPane = { ...state.activeTabByPane }

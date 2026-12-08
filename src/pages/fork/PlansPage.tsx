@@ -66,6 +66,7 @@ import {
   planToMarkdown,
 } from './plans/utils';
 import { PlanOverviewTab } from './plans/PlanOverviewTab';
+import { bindPlanWorktree, findPlanWorktree } from './plans/planWorktreeBindings';
 import { PlanBoardTab } from './plans/PlanBoardTab';
 import { PlanTasksTab } from './plans/PlanTasksTab';
 import {
@@ -107,6 +108,7 @@ export function PlansPage() {
   const activeWorktreeId = useWorkspaceStore((s) => s.activeWorktreeId);
   const activeRepoId = useWorkspaceStore((s) => s.activeRepoId);
   const repos = useWorkspaceStore((s) => s.repos);
+  const worktrees = useWorkspaceStore((s) => s.worktrees);
   const refreshWorkspaces = useWorkspaceStore((s) => s.refresh);
   const openTab = useWorkbenchStore((s) => s.openTab);
   const setActiveView = useUiStore((s) => s.setActiveView);
@@ -740,37 +742,60 @@ export function PlansPage() {
 
   const findPlanWorktreeForRepo = (repoId: string | null | undefined) => {
     if (!repoId || !detail) return null;
-    const planKey = detail.id.toLowerCase();
-    const slug = detail.title
-      .toLowerCase()
-      .replace(/[^a-z0-9]+/g, '-')
-      .replace(/^-|-$/g, '')
-      .slice(0, 24);
-    const repoWorktrees = useWorkspaceStore
-      .getState()
-      .worktrees.filter((w) => w.repoId === repoId);
-    const matched = repoWorktrees.find((w) => {
-      const br = (w.branch || w.name || '').toLowerCase();
-      return br.includes(planKey) || (slug.length >= 4 && br.includes(slug));
-    });
-    return matched ?? null;
+    return findPlanWorktree(detail, repoId, useWorkspaceStore.getState().worktrees);
+  };
+
+  /** Required repos (or the active repo when none are linked) lacking a plan worktree. */
+  const missingPlanWorktreeRepoIds = (): string[] => {
+    const required = resolveRequiredRepoIds();
+    const ids = required.length > 0 ? required : activeRepoId ? [activeRepoId] : [];
+    return ids.filter(
+      (id) => repos.some((r) => r.id === id) && !findPlanWorktreeForRepo(id),
+    );
+  };
+
+  const repoLabel = (repoId: string) => {
+    const r = repos.find((x) => x.id === repoId);
+    return r?.displayName || r?.name || repoId;
   };
 
   const handleCreateWorktree = async (args: {
     repoId: string;
     branch: string;
     baseBranch?: string;
+    alsoRepoIds?: string[];
   }): Promise<boolean> => {
+    if (!detail) return false;
     setBusy(true);
     setError(null);
+    const created: string[] = [];
+    const failed: string[] = [];
     try {
-      await workspacesApi.createWorktree({
-        repoId: args.repoId,
-        branch: args.branch,
-        ...(args.baseBranch ? { baseBranch: args.baseBranch } : {}),
-      });
+      const targets = [args.repoId, ...(args.alsoRepoIds ?? []).filter((id) => id !== args.repoId)];
+      for (const [index, repoId] of targets.entries()) {
+        try {
+          const wt = await workspacesApi.createWorktree({
+            repoId,
+            branch: args.branch,
+            // Base branch names are per repo; apply the typed one to the chosen repo only.
+            ...(index === 0 && args.baseBranch ? { baseBranch: args.baseBranch } : {}),
+          });
+          if (wt?.id) bindPlanWorktree(detail.id, repoId, wt.id);
+          created.push(repoId);
+        } catch (err) {
+          if (index === 0) throw err;
+          failed.push(`${repoLabel(repoId)}: ${err instanceof Error ? err.message : 'failed'}`);
+        }
+      }
       await refreshWorkspaces();
-      flashNotice(`Created worktree for ${args.branch}`);
+      flashNotice(
+        created.length > 1
+          ? `Created ${args.branch} worktrees in ${created.map(repoLabel).join(', ')}`
+          : `Created worktree for ${args.branch}`,
+      );
+      if (failed.length > 0) {
+        setError(`Some plan worktrees were not created — ${failed.join('; ')}`);
+      }
       if (pendingRunAfterWorktree) {
         const next = pendingRunAfterWorktree;
         setPendingRunAfterWorktree(null);
@@ -794,9 +819,7 @@ export function PlansPage() {
     initPresetId?: string | null,
     initAgent?: string | null,
   ) => {
-    const requiredRepoIds = resolveRequiredRepoIds();
-    const primaryRepoId = requiredRepoIds[0] ?? activeRepoId;
-    if (primaryRepoId && repos.length > 0 && !findPlanWorktreeForRepo(primaryRepoId)) {
+    if (repos.length > 0 && missingPlanWorktreeRepoIds().length > 0) {
       setPendingRunAfterWorktree({
         task,
         initPresetId: initPresetId ?? null,
@@ -928,6 +951,19 @@ export function PlansPage() {
     }
     return workspaceCwd || 'Select a workspace or project';
   }, [sharedProjectPath, sharedProjects, selectedLocalCwd, localProjects, workspaceCwd]);
+
+  // Plan-worktree state for the run/create modals (re-derived when worktrees change).
+  const worktreeModalRepoIds = worktreeModalOpen && detail ? missingPlanWorktreeRepoIds() : [];
+  const runWorktreeWarning = (() => {
+    if (!runModalOpen || !detail) return null;
+    const primaryRepoId = resolveRequiredRepoIds()[0] ?? activeRepoId;
+    if (!primaryRepoId || findPlanWorktree(detail, primaryRepoId, worktrees)) return null;
+    const active = worktrees.find((w) => w.id === activeWorktreeId);
+    const where = active
+      ? active.displayName || active.branch || active.name
+      : effectiveCwd || 'the active workspace';
+    return `No plan worktree for ${repoLabel(primaryRepoId)} — this run will start in ${where}.`;
+  })();
 
   return (
     <PageFrame
@@ -1522,6 +1558,7 @@ export function PlansPage() {
         presets={presets}
         initialPresetId={runInitPresetId}
         initialAgent={runInitAgent}
+        worktreeWarning={runWorktreeWarning}
         busy={busy}
         onClose={() => setRunModalOpen(false)}
         onLaunch={handleLaunchRun}
@@ -1531,7 +1568,8 @@ export function PlansPage() {
         open={worktreeModalOpen}
         plan={detail}
         repos={repos}
-        defaultRepoId={resolveRequiredRepoIds()[0] ?? activeRepoId}
+        defaultRepoId={worktreeModalRepoIds[0] ?? resolveRequiredRepoIds()[0] ?? activeRepoId}
+        missingRepoIds={worktreeModalRepoIds}
         busy={busy}
         onClose={() => {
           setWorktreeModalOpen(false);
