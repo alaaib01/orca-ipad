@@ -59,6 +59,8 @@ export function turnActivityLabel(children: readonly TurnChild[]): string {
 export function sessionActivityLabel(input: {
   sessionId: string | null
   reconnecting: boolean
+  connected?: boolean
+  lastTurn?: { state: string; outcome?: string } | null
   loading: boolean
   streaming: boolean
   approvals: number
@@ -66,10 +68,35 @@ export function sessionActivityLabel(input: {
   error?: string | null
 }): string {
   if (input.reconnecting) return 'Reconnecting'
+  if (input.connected === false) return 'Disconnected'
   if (input.loading) return 'Loading'
   if (input.approvals) return 'Approval needed'
   if (input.questions) return 'Answer needed'
   if (input.error) return 'Error'
   if (input.streaming) return 'Working'
+  if (input.lastTurn?.state === 'failed' || input.lastTurn?.outcome === 'failure') return 'Last turn failed'
+  if (input.lastTurn?.state === 'interrupted' || input.lastTurn?.outcome === 'cancellation' || input.lastTurn?.outcome === 'superseded') return 'Interrupted'
   return input.sessionId ? 'Ready' : 'New chat'
+}
+
+export function latestTurn(items: readonly ProjectedTimelineItem[]) {
+  for (let index = items.length - 1; index >= 0; index--) {
+    const item = items[index]
+    if (item.kind === 'turn') return item
+  }
+  return null
+}
+
+/** Copy only the material already available locally; full output remains an explicit host read. */
+export function loadedExecutionLog(tools: readonly ProjectedToolCall[]): string {
+  return tools.map((call) => {
+    const lines = [`[${call.state}] ${call.name}`]
+    if (call.exitCode !== undefined) lines.push(`Exit code: ${call.exitCode}`)
+    if (call.durationMs !== undefined) lines.push(`Duration: ${call.durationMs} ms`)
+    if (call.input !== undefined) lines.push(`Input: ${typeof call.input === 'string' ? call.input : JSON.stringify(call.input)}`)
+    if (call.outputHead) lines.push(`Output: ${call.outputHead}`)
+    if (call.outputTruncated || call.shortened) lines.push('[Output truncated by host]')
+    if (call.error) lines.push(`Error: ${call.error}`)
+    return lines.join('\n')
+  }).join('\n\n---\n\n')
 }

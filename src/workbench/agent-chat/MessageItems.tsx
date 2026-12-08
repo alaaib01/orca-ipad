@@ -817,7 +817,7 @@ export function MessageBubbleItem({
       {/* Always visible on touch; revealed on hover/focus where a hover pointer exists. */}
       {actionsVisible && (
         <div
-          className="flex items-center flex-wrap gap-0.5 px-1 transition-opacity [@media(hover:hover)_and_(pointer:fine)]:opacity-50 [@media(hover:hover)_and_(pointer:fine)]:group-hover:opacity-100 [@media(hover:hover)_and_(pointer:fine)]:group-focus-within:opacity-100"
+          className="flex items-center flex-wrap gap-0.5 px-1 transition-opacity opacity-100"
         >
           {msg.text && (
             <button type="button" onClick={() => void handleCopy()} className={actionBtn}>

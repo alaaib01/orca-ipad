@@ -75,7 +75,7 @@ export const TranscriptChild = memo(function TranscriptChild({
       return <div id={`chat-item-${item.itemId}`}><DiffItemCard diff={item} onLoadFull={ctx.handleLoadFullOutput} reveal={activeId === item.itemId} /></div>
     case 'approval':
       return (
-        <ApprovalCard
+        <div id={`chat-item-${item.itemId}`}><ApprovalCard
           approval={item}
           busy={ctx.busy}
           onRespond={(optionId, feedback) =>
@@ -86,11 +86,11 @@ export const TranscriptChild = memo(function TranscriptChild({
               ? () => ctx.handleCancelPrompt(sessionId, item.itemId, item.revision)
               : undefined
           }
-        />
+        /></div>
       )
     case 'question':
       return (
-        <QuestionCard
+        <div id={`chat-item-${item.itemId}`}><QuestionCard
           question={item}
           busy={ctx.busy}
           supportsStructuredAnswers={ctx.supportsStructuredAnswers}
@@ -100,7 +100,7 @@ export const TranscriptChild = memo(function TranscriptChild({
               ? () => ctx.handleSkipAsyncQuestions(sessionId, item.itemId)
               : undefined
           }
-        />
+        /></div>
       )
     case 'message':
       return (

@@ -9,6 +9,7 @@ interface SendControlProps {
   intent: SendIntent
   canSend: boolean
   streaming: boolean
+  connected?: boolean
   coarse: boolean
   /** The chord's modifier is held: the button previews what Cmd/Ctrl+Enter would do. */
   chordPreview: boolean
@@ -26,6 +27,7 @@ export function SendControl({
   intent,
   canSend,
   streaming,
+  connected = true,
   coarse,
   chordPreview,
   softwareKeyboard,
@@ -94,8 +96,9 @@ export function SendControl({
         <Button
           size={size}
           variant="danger"
-          title="Stop the current turn (Esc)"
+          title={connected ? 'Stop the current turn (Esc)' : 'Reconnect to stop the remote turn'}
           aria-label="Stop the current turn"
+          disabled={!connected}
           icon={<Square className="h-3 w-3" />}
           onClick={onStop}
         >

@@ -52,14 +52,22 @@ export function ContextUsageModal({
   onClose,
   usage,
   canCompact,
-  onCompact
+  onCompact,
+  onRefresh,
+  compactBlocked = false,
+  supportsInstructions = true
 }: {
   open: boolean
   onClose: () => void
   usage: AgentSessionContextUsage | null
   canCompact: boolean
   onCompact: (instructions?: string) => void
+  onRefresh?: () => Promise<boolean>
+  compactBlocked?: boolean
+  supportsInstructions?: boolean
 }) {
+  const [refreshing, setRefreshing] = useState(false)
+  const [refreshFailed, setRefreshFailed] = useState(false)
   const [instructions, setInstructions] = useState('')
   useEffect(() => {
     if (open) setInstructions('')
@@ -98,8 +106,9 @@ export function ContextUsageModal({
             size="touch"
             variant="primary"
             icon={<Sparkles className="w-3.5 h-3.5" />}
+            disabled={compactBlocked}
             onClick={() => {
-              onCompact(instructions.trim() || undefined)
+              onCompact(supportsInstructions ? instructions.trim() || undefined : undefined)
               setInstructions('')
               onClose()
             }}
@@ -110,6 +119,15 @@ export function ContextUsageModal({
       }
     >
       <div className="space-y-4">
+        <div className="flex items-center justify-between gap-2">
+          <span className="text-xs text-muted-foreground">Latest reported context window; not lifetime token usage.</span>
+          {onRefresh && <Button size="xs" variant="secondary" loading={refreshing} className="pointer-coarse:min-h-11 shrink-0" icon={<RefreshCw className="w-3.5 h-3.5" />} onClick={async () => {
+            setRefreshing(true)
+            setRefreshFailed(false)
+            try { setRefreshFailed(!(await onRefresh())) } catch { setRefreshFailed(true) } finally { setRefreshing(false) }
+          }}>Refresh</Button>}
+        </div>
+        {refreshFailed && <p role="status" className="text-xs text-warning-text">Could not refresh remote context. Any visible values are the last reported snapshot.</p>}
         <div className="rounded-[12px] border border-border bg-card p-3.5 space-y-2">
           <div className="flex items-center justify-between text-xs">
             <span className="font-medium text-foreground">Context Window Utilization</span>
@@ -185,14 +203,15 @@ export function ContextUsageModal({
               >
                 <span className="text-foreground">{cat.label || cat.name}</span>
                 <span className="font-mono text-muted-foreground">
-                  {(cat.tokens / 1000).toFixed(1)}k
+                  {(cat.tokens / 1000).toFixed(1)}k{typeof cat.percentage === 'number' && Number.isFinite(cat.percentage) ? ` · ${Math.round(cat.percentage)}%` : ''}
                 </span>
               </div>
             ))}
           </div>
         )}
 
-        {canCompact && (
+        {canCompact && compactBlocked && <p className="text-xs text-muted-foreground">Compaction is available when the host is connected and the agent is idle.</p>}
+        {canCompact && supportsInstructions && (
           <div className="space-y-1">
             <label
               htmlFor="context-compaction-focus"
@@ -562,6 +581,7 @@ export function AccountUsageModal({
   const [error, setError] = useState<string | null>(null)
   // False until the first response (or failure) for this open: avoids flashing "unavailable".
   const [loaded, setLoaded] = useState(false)
+  const [refreshIndex, setRefreshIndex] = useState(0)
 
   useEffect(() => {
     // Reset per-session state on open / session change; ignore replies from superseded requests.
@@ -589,7 +609,7 @@ export function AccountUsageModal({
     return () => {
       current = false
     }
-  }, [open, sessionId])
+  }, [open, sessionId, providerId, refreshIndex])
 
   const account = (data?.account ?? null) as Record<string, unknown> | null
   const rateLimits = (data?.rateLimits ?? null) as Record<string, unknown> | null
@@ -648,7 +668,8 @@ export function AccountUsageModal({
   }
 
   return (
-    <Modal open={open} onClose={onClose} title="Session Account Usage" maxWidthClass="max-w-md">
+    <Modal open={open} onClose={onClose} title="Session Account Usage" maxWidthClass="max-w-md"
+      footer={<Button size="sm" variant="secondary" disabled={loading || !sessionId} className="pointer-coarse:min-h-11" icon={<RefreshCw className="w-3.5 h-3.5" />} onClick={() => setRefreshIndex((n) => n + 1)}>Refresh usage</Button>}>
       {loading || (Boolean(sessionId) && !loaded) ? (
         <LoadingState label="Checking session rate limits..." />
       ) : error ? (

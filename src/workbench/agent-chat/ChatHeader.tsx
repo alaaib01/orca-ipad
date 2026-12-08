@@ -23,7 +23,7 @@ import { setPendingReturnFocus } from '@/components/modalStack'
 import { AiModeDropdown, AiProviderModelPicker } from '@/components/AiRunConfigPicker'
 import type { AgentChatSession } from './useAgentChatSession'
 import { hasThreadGoal } from './session/chatTelemetry'
-import { sessionActivityLabel } from './session/chatActivity'
+import { latestTurn, sessionActivityLabel } from './session/chatActivity'
 
 const TOUCH_ICON = 'pointer-coarse:h-11 pointer-coarse:w-11'
 const TOUCH_BUTTON = 'pointer-coarse:min-h-11 pointer-coarse:min-w-11'
@@ -87,7 +87,7 @@ export function ChatHeader({ session, tab, onOpenInspector }: ChatHeaderProps) {
   } = session
 
   const status = sessionActivityLabel({
-    sessionId, reconnecting, loading: session.loading, streaming: session.streaming,
+    sessionId, reconnecting, connected: session.connected, lastTurn: latestTurn(session.projection.items), loading: session.loading, streaming: session.streaming,
     approvals: session.projection.pendingApprovals.length,
     questions: session.projection.pendingQuestions.length, error: session.error
   })
@@ -243,8 +243,9 @@ export function ChatHeader({ session, tab, onOpenInspector }: ChatHeaderProps) {
               className={cn('h-7 px-2 rounded-[8px] border border-border bg-card text-[11px] inline-flex items-center gap-1 text-muted-foreground hover:text-foreground cursor-pointer', TOUCH_BUTTON)}
             >
               <PanelRight className="w-3.5 h-3.5 shrink-0" aria-hidden />
-              <span className={cn('w-1.5 h-1.5 rounded-full shrink-0', session.streaming ? 'bg-ai-action animate-pulse motion-reduce:animate-none' : status === 'Error' ? 'bg-destructive' : status.endsWith('needed') || reconnecting ? 'bg-warning' : 'bg-muted-foreground')} aria-hidden />
+              <span className={cn('w-1.5 h-1.5 rounded-full shrink-0', status === 'Error' || status === 'Last turn failed' || status === 'Disconnected' ? 'bg-destructive' : status.endsWith('needed') || reconnecting || status === 'Interrupted' ? 'bg-warning' : session.streaming ? 'bg-ai-action animate-pulse motion-reduce:animate-none' : 'bg-muted-foreground')} aria-hidden />
               <span className="hidden xl:inline">{status}</span>
+              {(status === 'Disconnected' || status.endsWith('needed')) && <span className="xl:hidden">{status === 'Disconnected' ? 'Offline' : 'Action needed'}</span>}
             </button>
           )}
           <IconButton

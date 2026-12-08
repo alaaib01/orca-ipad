@@ -82,7 +82,7 @@ function RailTicks({ items, activeId, onJump }: Props) {
     // The tip is a sibling of the scrolling nav: inside it the nav's overflow would clip it.
     <div
       ref={wrapRef}
-      className="absolute right-1 top-1/2 -translate-y-1/2 z-10 max-h-[70%] flex flex-col"
+      className="absolute right-1 top-14 bottom-2 z-10 flex flex-col justify-center"
       onMouseLeave={() => setHover(null)}
     >
       <nav aria-label="Message outline" className="min-h-0 overflow-y-auto orca-scroll flex flex-col items-end">
@@ -98,7 +98,7 @@ function RailTicks({ items, activeId, onJump }: Props) {
               onMouseEnter={(e) => hoverAt(item.id, e.currentTarget)}
               onFocus={(e) => hoverAt(item.id, e.currentTarget)}
               onBlur={() => setHover(null)}
-              className="group h-6 pointer-coarse:h-11 w-8 pointer-coarse:w-11 flex items-center justify-end pr-1.5 cursor-pointer"
+              className="group shrink-0 h-6 pointer-coarse:h-11 w-8 pointer-coarse:w-11 flex items-center justify-end pr-1.5 cursor-pointer"
             >
               <span
                 className={cn(
@@ -128,8 +128,11 @@ function RailTicks({ items, activeId, onJump }: Props) {
 }
 
 /** The narrow-tier toggle and the list it opens. */
-function OutlinePopover({ items, activeId, onJump }: Props) {
+function OutlinePopover({ items, activeId, onJump, wide = false }: Props & { wide?: boolean }) {
   const [open, setOpen] = useState(false)
+  const [query, setQuery] = useState('')
+  const filtered = items.filter((item) => !query.trim() || itemLabel(item).toLowerCase().includes(query.trim().toLowerCase()))
+  const searchRef = useRef<HTMLInputElement>(null)
   const panelRef = useRef<HTMLDivElement>(null)
   const activeRef = useRef<HTMLButtonElement>(null)
   const toggleRef = useRef<HTMLButtonElement>(null)
@@ -138,7 +141,7 @@ function OutlinePopover({ items, activeId, onJump }: Props) {
     if (!open) return
     activeRef.current?.scrollIntoView({ block: 'center' })
     // Focus moves into the list on open and back to the toggle on close.
-    const target = activeRef.current ?? panelRef.current
+    const target = items.length > 8 ? searchRef.current ?? activeRef.current ?? panelRef.current : activeRef.current ?? panelRef.current
     target?.focus({ preventScroll: true })
     const toggle = toggleRef.current
     const onKey = (e: KeyboardEvent) => {
@@ -149,23 +152,24 @@ function OutlinePopover({ items, activeId, onJump }: Props) {
       window.removeEventListener('keydown', onKey)
       if (toggle?.isConnected) toggle.focus({ preventScroll: true })
     }
-  }, [open])
+  }, [open, items.length])
 
   return (
     <>
       {/* Its own row above the transcript (the parent is a column): the toggle never floats over a message's actions. */}
-      <div className="order-first shrink-0 flex justify-end px-3 pt-1.5">
+      <div className={wide ? 'absolute top-2 right-1 z-20' : 'order-first shrink-0 flex justify-end px-3 pt-1.5'}>
         <button
           ref={toggleRef}
           type="button"
           aria-label="Message outline"
           aria-expanded={open}
           aria-haspopup="dialog"
-          onClick={() => setOpen((o) => !o)}
-          className="h-8 px-2.5 gap-1.5 pointer-coarse:h-11 rounded-[8px] bg-card border border-border text-muted-foreground inline-flex items-center justify-center cursor-pointer hover:text-foreground"
+          onClick={() => { setQuery(''); setOpen((o) => !o) }}
+          title={`Browse all ${items.length} messages`}
+          className={cn('h-8 gap-1.5 pointer-coarse:h-11 rounded-[8px] bg-card border border-border text-muted-foreground inline-flex items-center justify-center cursor-pointer hover:text-foreground', wide ? 'w-8 pointer-coarse:w-11' : 'px-2.5')}
         >
           <ListTree className="w-4 h-4" aria-hidden />
-          <span className="text-xs">Messages · {items.length}</span>
+          <span className={wide ? 'sr-only' : 'text-xs'}>Messages · {items.length}</span>
         </button>
       </div>
       {open && (
@@ -189,8 +193,12 @@ function OutlinePopover({ items, activeId, onJump }: Props) {
                 <X className="w-4 h-4" aria-hidden />
               </button>
             </div>
+            <div className="px-2 py-1.5 border-b border-border">
+              <input ref={searchRef} value={query} onChange={(e) => setQuery(e.target.value)} aria-label="Filter message outline" placeholder="Find a prompt…" className="w-full h-8 pointer-coarse:h-11 px-2 rounded-md border border-border bg-surface text-xs text-foreground focus:outline-none focus:ring-2 focus:ring-ring" />
+            </div>
             <ul className="overflow-y-auto orca-scroll py-1">
-              {items.map((item) => {
+              {filtered.length === 0 && <li className="p-3 text-xs text-muted-foreground">No matching prompts.</li>}
+              {filtered.map((item) => {
                 const active = item.id === activeId
                 return (
                   <li key={item.id}>
@@ -241,5 +249,5 @@ function OutlinePopover({ items, activeId, onJump }: Props) {
 
 /** Outline of the chat's prompts: a slim rail on the wide tier, a toggle and list on narrower ones. */
 export const OutlineRail = memo(function OutlineRail({ wide, ...props }: Props & { wide: boolean }) {
-  return props.items.length < 2 ? null : wide ? <RailTicks {...props} /> : <OutlinePopover {...props} />
+  return props.items.length < 2 ? null : wide ? <><RailTicks {...props} /><OutlinePopover {...props} wide /></> : <OutlinePopover {...props} />
 })

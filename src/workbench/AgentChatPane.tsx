@@ -143,6 +143,9 @@ export function AgentChatPane({ paneId, tab }: AgentChatPaneProps) {
         usage={activeContextUsage}
         canCompact={canCompact}
         onCompact={handleCompactFromModal}
+        onRefresh={session.connected ? session.handleRefreshContext : undefined}
+        compactBlocked={!session.connected || session.streaming || session.reconnecting || busyAction || projection.pendingApprovals.length > 0 || projection.pendingQuestions.length > 0}
+        supportsInstructions={session.sessionOpts?.compactInstructions !== false}
       />
 
       <McpServersModal

@@ -245,7 +245,7 @@ export function useAgentChatSession({ paneId, tab }: UseAgentChatSessionArgs) {
   const [queuedMessages, setQueuedMessages] = useState<AgentSessionQueuedMessage[]>([])
   const [queuePause, setQueuePause] = useState<AgentSessionQueuePause | null>(null)
   const [backgroundTasks, setBackgroundTasks] = useState<AgentSessionBackgroundTask[]>([])
-  const [liveContextUsage, setLiveContextUsage] = useState<AgentSessionContextUsage | null>(null)
+  const [liveContextUsage, setLiveContextUsage] = useState<AgentSessionContextUsage | null | undefined>(undefined)
   const [promptSuggestion, setPromptSuggestion] = useState<{ id: string; text: string } | null>(
     null
   )
@@ -333,6 +333,7 @@ export function useAgentChatSession({ paneId, tab }: UseAgentChatSessionArgs) {
   const scrollToBottom = useCallback((force = false) => {
     if (!force && !stickToBottomRef.current) return
     requestAnimationFrame(() => {
+      if (!force && !stickToBottomRef.current) return
       const el = scrollRef.current
       if (el) {
         el.scrollTop = el.scrollHeight
@@ -412,10 +413,10 @@ export function useAgentChatSession({ paneId, tab }: UseAgentChatSessionArgs) {
     [scrollToBottom, applySubmissions, noteCursor]
   )
 
-  const refreshOptions = useCallback(async (sid: string) => {
+  const refreshOptions = useCallback(async (sid: string): Promise<boolean> => {
     try {
       const opts = await agentApi.options(sid)
-      if (sessionIdRef.current !== sid) return
+      if (sessionIdRef.current !== sid) return false
       setSessionOpts(opts)
       if (opts.current?.model) setModel(opts.current.model)
       if (opts.current?.effort) setEffort(opts.current.effort)
@@ -428,10 +429,17 @@ export function useAgentChatSession({ paneId, tab }: UseAgentChatSessionArgs) {
       } else if (opts.reportedThreadGoal !== undefined) {
         setThreadGoal(opts.reportedThreadGoal ?? null)
       }
+      return true
     } catch {
       // Optional live options refresh
+      return false
     }
   }, [])
+
+  const handleRefreshContext = useCallback(async () => {
+    const sid = sessionIdRef.current
+    return sid ? refreshOptions(sid) : false
+  }, [refreshOptions])
 
   /** Reads the command list; resolves true while the host still reports `commandsPending`. */
   const refreshCommands = useCallback(async (sid: string): Promise<boolean> => {
@@ -504,7 +512,7 @@ export function useAgentChatSession({ paneId, tab }: UseAgentChatSessionArgs) {
   }, [journalVersion, serverWorking, optimisticMessages, sessionId])
 
   const streaming = projection.streaming
-  const activeContextUsage = liveContextUsage ?? projection.latestContextUsage
+  const activeContextUsage = liveContextUsage === undefined ? projection.latestContextUsage : liveContextUsage
 
   /** Drops every per-session value so nothing from the previous session shows or leaks forward. */
   const resetSessionState = useCallback(() => {
@@ -526,7 +534,7 @@ export function useAgentChatSession({ paneId, tab }: UseAgentChatSessionArgs) {
     setBackgroundTasks([])
     setThreadGoal(null)
     setPromptSuggestion(null)
-    setLiveContextUsage(null)
+    setLiveContextUsage(undefined)
     setActivityLabel(null)
     setHasOlder(false)
     setOldestCursor(null)
@@ -1315,6 +1323,10 @@ export function useAgentChatSession({ paneId, tab }: UseAgentChatSessionArgs) {
     options?: { steer?: boolean; restoreInput?: boolean; onRefused?: (stale?: boolean) => void }
   ) => {
     const text = (overrideText ?? input).trim()
+    if (connStatus !== 'connected') {
+      setError('Remote host disconnected. Reconnect before sending; your draft is preserved.')
+      return
+    }
     if (!text && attachedImages.length === 0) return
 
     setSlashOpen(false)
@@ -2225,6 +2237,8 @@ export function useAgentChatSession({ paneId, tab }: UseAgentChatSessionArgs) {
     activeProviderMeta,
     canSwitchProviderLive,
     // journal & live state
+    connected: connStatus === 'connected',
+    handleRefreshContext,
     projection,
     visibleTimelineItems,
     streaming,
