@@ -1,5 +1,6 @@
 import React, { useEffect, useRef } from 'react'
 import {
+  Activity,
   Check,
   Copy,
   Gauge,
@@ -20,6 +21,7 @@ import { Badge, Button, IconButton, cn } from '@/components/ui'
 import { setPendingReturnFocus } from '@/components/modalStack'
 import { AiModeDropdown, AiProviderModelPicker } from '@/components/AiRunConfigPicker'
 import type { AgentChatSession } from './useAgentChatSession'
+import { hasThreadGoal } from './session/chatTelemetry'
 
 const TOUCH_ICON = 'pointer-coarse:h-11 pointer-coarse:w-11'
 const TOUCH_BUTTON = 'pointer-coarse:min-h-11 pointer-coarse:min-w-11'
@@ -27,8 +29,10 @@ const MENU_ITEM =
   'w-full text-left px-2.5 py-2 pointer-coarse:min-h-11 rounded-[8px] text-xs text-foreground hover-surface cursor-pointer flex items-center gap-2'
 
 /** Descriptive accessible name for the context-usage chip. */
-export function contextChipLabel(pct: number): string {
-  return `Context ${pct}% used. Open context details`
+export function contextChipLabel(pct: number | null): string {
+  return pct === null
+    ? 'Context usage unavailable. Open context details'
+    : `Context ${pct}% used. Open context details`
 }
 
 interface ChatHeaderProps {
@@ -186,23 +190,35 @@ export function ChatHeader({ session, tab }: ChatHeaderProps) {
 
         {/* Right Session Actions — Focused Primary Controls + Overflow Session Menu */}
         <div className="flex items-center gap-1 shrink-0 pl-1.5 border-l border-border/60">
-          {contextPct !== null && (
+          {sessionId && (
             <button
               type="button"
               onClick={() => setContextModalOpen(true)}
               className={cn(
                 'h-7 px-2 rounded-[8px] border text-[11px] font-mono inline-flex items-center gap-1 cursor-pointer',
                 TOUCH_BUTTON,
-                contextPct >= 85
+                contextPct !== null && contextPct >= 85
                   ? 'border-destructive/40 bg-destructive/10 text-destructive'
                   : 'border-border bg-card text-muted-foreground hover:text-foreground'
               )}
               aria-label={contextChipLabel(contextPct)}
-              title="Context window usage & /compact"
+              title={contextChipLabel(contextPct)}
             >
-              <Gauge className="w-3 h-3" />
-              <span>{contextPct}%</span>
+              <Gauge className="w-3 h-3 shrink-0" aria-hidden />
+              <span className="hidden lg:inline">Context</span>
+              <span>{contextPct === null ? '—' : `${contextPct}%`}</span>
             </button>
+          )}
+
+          {sessionId && (
+            <IconButton
+              label="Account usage"
+              size="xs"
+              className={TOUCH_ICON}
+              onClick={() => setUsageModalOpen(true)}
+            >
+              <Activity className="w-3.5 h-3.5" />
+            </IconButton>
           )}
 
           <IconButton
@@ -351,7 +367,7 @@ export function ChatHeader({ session, tab }: ChatHeaderProps) {
       </div>
 
       {/* Pinned Thread Goal Banner — subtle neutral strip with crisp accent border */}
-      {threadGoal && (
+      {threadGoal && hasThreadGoal(threadGoal) && (
         <div className="px-3.5 py-1.5 border-b border-border/60 border-l-2 border-l-ai-action bg-surface/75 flex items-center justify-between gap-2 text-xs shrink-0">
           <div className="flex items-center gap-2 min-w-0">
             <Target className="w-3.5 h-3.5 text-ai-action shrink-0" />

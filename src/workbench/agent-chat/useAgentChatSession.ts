@@ -53,6 +53,7 @@ import {
   type CurrentRequestsController
 } from './session/currentRequestsController'
 import { useHostFind } from './session/useHostFind'
+import { contextPercentage } from './session/chatTelemetry'
 import { applyRefusedSend, requireAccepted } from './session/sendRefusal'
 import { mergeRestoredImages, stashStaleRestore, takeStaleRestore } from './session/staleRefusal'
 import { draftKey } from './composer/draftStorage'
@@ -1915,12 +1916,7 @@ export function useAgentChatSession({ paneId, tab }: UseAgentChatSessionArgs) {
   /** Start of the running turn; the working line counts up from it in its own component. */
   const activeTurnStartedAt = projection.activeTurn?.startedAt ?? null
 
-  const contextPct =
-    typeof activeContextUsage?.percentage === 'number'
-      ? Math.min(100, Math.round(activeContextUsage.percentage))
-      : activeContextUsage?.usedTokens && activeContextUsage?.windowTokens
-        ? Math.min(100, Math.round((activeContextUsage.usedTokens / activeContextUsage.windowTokens) * 100))
-        : null
+  const contextPct = contextPercentage(activeContextUsage)
 
   const canRewind = Boolean(sessionId && sessionOpts?.rewind?.supported)
   const canFork = Boolean(sessionId && sessionOpts?.forkSupport !== 'unsupported')

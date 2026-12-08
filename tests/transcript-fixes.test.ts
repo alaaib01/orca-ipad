@@ -174,6 +174,8 @@ describe('viewer and outline helpers', () => {
 
   it('the rail follows the pane width, not the window', () => {
     expect(isWidePane(1200)).toBe(true)
-    expect(isWidePane(1199)).toBe(false)
+    expect(isWidePane(1024)).toBe(true)
+    expect(isWidePane(800)).toBe(true)
+    expect(isWidePane(799)).toBe(false)
   })
 })

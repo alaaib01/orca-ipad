@@ -135,6 +135,7 @@ export function AgentChatPane({ paneId, tab }: AgentChatPaneProps) {
         open={usageModalOpen}
         onClose={() => setUsageModalOpen(false)}
         sessionId={sessionId}
+        providerId={session.agentId}
       />
 
       <ThreadGoalModal

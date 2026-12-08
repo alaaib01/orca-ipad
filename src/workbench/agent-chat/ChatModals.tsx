@@ -33,6 +33,7 @@ import {
   cn
 } from '@/components/ui'
 import { formatAgentName } from './types'
+import { contextPercentage, sessionWindowLabel } from './session/chatTelemetry'
 import {
   normalizeProviderLimits,
   type RateLimitWindow
@@ -82,13 +83,8 @@ export function ContextUsageModal({
     typeof usage?.autoCompactAtTokens === 'number' && usage.autoCompactAtTokens > 0
       ? usage.autoCompactAtTokens
       : null
-  const pct =
-    typeof usage?.percentage === 'number'
-      ? Math.min(100, Math.max(0, Math.round(usage.percentage)))
-      : used !== null && windowTokens !== null && windowTokens > 0
-        ? Math.min(100, Math.round((used / windowTokens) * 100))
-        : 0
-  const remainingPct = Math.max(0, 100 - pct)
+  const pct = contextPercentage(usage)
+  const remainingPct = pct === null ? null : 100 - pct
 
   return (
     <Modal
@@ -118,18 +114,25 @@ export function ContextUsageModal({
           <div className="flex items-center justify-between text-xs">
             <span className="font-medium text-foreground">Context Window Utilization</span>
             <span className="font-mono font-semibold text-foreground tabular-nums">
-              {pct}% used · {remainingPct}% left
+              {pct === null ? 'Unavailable' : `${pct}% used · ${remainingPct}% left`}
             </span>
           </div>
-          <div className="h-2 rounded-full bg-surface overflow-hidden">
-            <div
-              className={cn(
-                'h-full rounded-full transition-all',
-                pct >= 85 ? 'bg-destructive' : pct >= 65 ? 'bg-warning' : 'bg-ai-action'
-              )}
-              style={{ width: `${pct}%` }}
-            />
-          </div>
+          {pct === null ? (
+            <p className="text-xs text-muted-foreground">
+              The remote session has not reported context utilization. It may become available
+              after a response, or may not be supported by this provider.
+            </p>
+          ) : (
+            <div className="h-2 rounded-full bg-surface overflow-hidden">
+              <div
+                className={cn(
+                  'h-full rounded-full transition-all',
+                  pct >= 85 ? 'bg-destructive' : pct >= 65 ? 'bg-warning' : 'bg-ai-action'
+                )}
+                style={{ width: `${pct}%` }}
+              />
+            </div>
+          )}
           <div className="flex items-center justify-between text-[11px] font-mono text-muted-foreground tabular-nums">
             <span>{used !== null ? `${(used / 1000).toFixed(1)}k used` : 'N/A'}</span>
             <span>
@@ -546,11 +549,13 @@ export function ThreadGoalModal({
 export function AccountUsageModal({
   open,
   onClose,
-  sessionId
+  sessionId,
+  providerId
 }: {
   open: boolean
   onClose: () => void
   sessionId: string | null
+  providerId: string
 }) {
   const [data, setData] = useState<Record<string, unknown> | null>(null)
   const [loading, setLoading] = useState(false)
@@ -590,22 +595,36 @@ export function AccountUsageModal({
   const rateLimits = (data?.rateLimits ?? null) as Record<string, unknown> | null
   const [displayMode, setDisplayMode] = useState<'remaining' | 'used'>('remaining')
   const normalizedLimits = rateLimits
-    ? normalizeProviderLimits(rateLimits, 'claude')
+    ? normalizeProviderLimits(rateLimits, providerId)
     : null
 
-  const renderWindowBar = (label: string, win: RateLimitWindow) => {
+  const windows: { label: string; window: RateLimitWindow }[] = []
+  if (normalizedLimits?.session) windows.push({
+    label: sessionWindowLabel(normalizedLimits.session.windowMinutes),
+    window: normalizedLimits.session
+  })
+  if (normalizedLimits?.weekly) windows.push({ label: 'Weekly limit', window: normalizedLimits.weekly })
+  if (normalizedLimits?.monthly) windows.push({ label: 'Monthly limit', window: normalizedLimits.monthly })
+  if (normalizedLimits?.fableWeekly) windows.push({ label: 'Fable weekly limit', window: normalizedLimits.fableWeekly })
+  for (const bucket of normalizedLimits?.buckets ?? []) {
+    windows.push({ label: bucket.name, window: bucket })
+  }
+
+  const renderWindowBar = (label: string, win: RateLimitWindow, index: number) => {
     const usedPct = Math.max(0, Math.min(100, Math.round(win.usedPercent)))
     const shownPct = displayMode === 'remaining' ? Math.max(0, 100 - usedPct) : usedPct
     const resetText = win.resetDescription
       ? win.resetDescription
       : win.resetsAt
-        ? new Date(win.resetsAt > 1e12 ? win.resetsAt : win.resetsAt * 1000).toLocaleTimeString([], {
+        ? new Date(win.resetsAt > 1e12 ? win.resetsAt : win.resetsAt * 1000).toLocaleString([], {
+            month: 'short',
+            day: 'numeric',
             hour: '2-digit',
             minute: '2-digit'
           })
         : null
     return (
-      <div key={label} className="space-y-1">
+      <div key={`${label}-${index}`} className="space-y-1">
         <div className="flex items-center justify-between text-[11.5px]">
           <span className="text-muted-foreground">
             {label}
@@ -650,7 +669,7 @@ export function AccountUsageModal({
               </span>
             </div>
           )}
-          {normalizedLimits && (normalizedLimits.session || normalizedLimits.weekly) ? (
+          {windows.length > 0 ? (
             <div className="rounded-[10px] border border-border bg-card p-3.5 space-y-3">
               <div className="flex items-center justify-between gap-2">
                 <span className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
@@ -683,14 +702,15 @@ export function AccountUsageModal({
                   </button>
                 </div>
               </div>
-              {normalizedLimits.session && renderWindowBar('5h limit', normalizedLimits.session)}
-              {normalizedLimits.weekly && renderWindowBar('Weekly limit', normalizedLimits.weekly)}
+              {windows.map(({ label, window }, index) => renderWindowBar(label, window, index))}
             </div>
-          ) : rateLimits ? (
-            <pre className="p-3 rounded-[10px] border border-border bg-surface text-[11px] font-mono overflow-x-auto max-h-60 orca-scroll">
-              {JSON.stringify(rateLimits, null, 2)}
-            </pre>
-          ) : null}
+          ) : (
+            <EmptyState
+              icon={<Gauge className="w-5 h-5" />}
+              title="No quota windows reported"
+              description="The provider has not returned supported subscription quota data for this session."
+            />
+          )}
         </div>
       )}
     </Modal>

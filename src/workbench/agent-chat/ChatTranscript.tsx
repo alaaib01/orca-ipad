@@ -53,7 +53,7 @@ export function ChatTranscript({ session, tab }: ChatTranscriptProps) {
   const chatMatchTerminal = useUiStore((s) => s.appearanceSettings.chatMatchTerminal)
   const [showJumpToLatest, setShowJumpToLatest] = useState(false)
   const [unreadBelowCount, setUnreadBelowCount] = useState(0)
-  const seenRowsWhenDetachedRef = useRef(0)
+  const seenLiveWhenPinnedRef = useRef<{ sessionId: string | null; count: number }>({ sessionId: null, count: 0 })
   const {
     agentId,
     sessionId,
@@ -98,15 +98,6 @@ export function ChatTranscript({ session, tab }: ChatTranscriptProps) {
     return next
   }, [projection.items])
 
-  useEffect(() => {
-    if (!showJumpToLatest) {
-      seenRowsWhenDetachedRef.current = rows.length
-      setUnreadBelowCount(0)
-    } else if (rows.length > seenRowsWhenDetachedRef.current) {
-      setUnreadBelowCount(rows.length - seenRowsWhenDetachedRef.current)
-    }
-  }, [showJumpToLatest, rows.length])
-
   // Items that arrived after the opening history load: only those may announce failures to screen
   // readers. Decided once per id, so the memoized rows never see it change.
   const liveRef = useRef<{ sessionId: string | null; tracker: LiveTracker }>({
@@ -129,6 +120,17 @@ export function ChatTranscript({ session, tab }: ChatTranscriptProps) {
     )
   }, [projection.items, loading, sessionId])
   const isLive = useCallback((itemId: string) => liveRef.current.tracker.live.has(itemId), [])
+  // Count journal events rather than top-level rows: a turn can grow without adding a row,
+  // and loading older history must not increase the unread counter.
+  const liveEventCount = liveRef.current.tracker.live.size
+  useEffect(() => {
+    if (!showJumpToLatest || seenLiveWhenPinnedRef.current.sessionId !== sessionId) {
+      seenLiveWhenPinnedRef.current = { sessionId, count: liveEventCount }
+      setUnreadBelowCount(0)
+    } else {
+      setUnreadBelowCount(Math.max(0, liveEventCount - seenLiveWhenPinnedRef.current.count))
+    }
+  }, [sessionId, showJumpToLatest, liveEventCount])
 
   const worktreeSelector = useMemo(
     () => resolveWorktreeSelector({ worktreeId: tab.worktreeId, cwd: tab.cwd }),
@@ -503,13 +505,13 @@ export function ChatTranscript({ session, tab }: ChatTranscriptProps) {
             {streaming
               ? 'Working · Latest'
               : unreadBelowCount > 0
-                ? `${unreadBelowCount} new · Latest`
+                ? `${unreadBelowCount} new events · Latest`
                 : 'Latest'}
           </span>
         </button>
       )}
 
-      <OutlineRail items={outline} activeId={activeOutline} onJump={jumpToOutline} />
+      <OutlineRail items={outline} activeId={activeOutline} onJump={jumpToOutline} wide={wideTier} />
       <ImageGallery owner={imageOwner} />
     </div>
   )

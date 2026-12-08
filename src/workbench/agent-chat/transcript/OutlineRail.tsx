@@ -3,8 +3,8 @@ import { Image as ImageIcon, ListTree, X } from 'lucide-react'
 import { cn } from '@/components/ui'
 import { sampleTicks, type OutlineItem } from './outline'
 
-/** The wide tier (>= 1200px of pane) shows the slim rail; narrower panes get a toggle and a popover list. */
-export const WIDE_TIER_MIN_PX = 1200
+/** The wide tier (>= 800px of pane) shows the slim rail; narrower panes get a toggle and a popover list. */
+export const WIDE_TIER_MIN_PX = 800
 
 /** Whether a pane of this width gets the slim rail. */
 export function isWidePane(width: number): boolean {
@@ -32,13 +32,13 @@ export function outlineLayout(input: { count: number; wide: boolean }): {
 }
 
 /**
- * The tier of the pane the rail sits in (its parent), not of the window: a split-view pane on a
- * wide screen is narrow. `anchor` is any element inside that pane.
+ * Measure the transcript itself, not the outer window. Both the rail and reserved gutter use
+ * this one measurement, including split views and resized windows.
  */
 export function useWideTier(anchor: React.RefObject<HTMLElement | null>): boolean {
   const [wide, setWide] = useState(false)
   useEffect(() => {
-    const pane = anchor.current?.parentElement
+    const pane = anchor.current
     if (!pane) return
     const read = () => setWide(isWidePane(pane.clientWidth))
     read()
@@ -103,7 +103,7 @@ function RailTicks({ items, activeId, onJump }: Props) {
               <span
                 className={cn(
                   'block h-[3px] rounded-full transition-all motion-reduce:transition-none',
-                  active ? 'w-5 bg-ai-action' : 'w-3 bg-muted-foreground/45 group-hover:bg-foreground/70'
+                  active ? 'w-5 bg-ai-action' : 'w-3 bg-muted-foreground/70 group-hover:bg-foreground'
                 )}
               />
             </button>
@@ -162,9 +162,10 @@ function OutlinePopover({ items, activeId, onJump }: Props) {
           aria-expanded={open}
           aria-haspopup="dialog"
           onClick={() => setOpen((o) => !o)}
-          className="h-9 w-9 pointer-coarse:h-11 pointer-coarse:w-11 rounded-full orca-popover border border-border text-muted-foreground inline-flex items-center justify-center cursor-pointer shadow-sm hover:text-foreground"
+          className="h-8 px-2.5 gap-1.5 pointer-coarse:h-11 rounded-[8px] bg-card border border-border text-muted-foreground inline-flex items-center justify-center cursor-pointer hover:text-foreground"
         >
           <ListTree className="w-4 h-4" aria-hidden />
+          <span className="text-xs">Messages · {items.length}</span>
         </button>
       </div>
       {open && (
@@ -175,7 +176,7 @@ function OutlinePopover({ items, activeId, onJump }: Props) {
             role="dialog"
             tabIndex={-1}
             aria-label="Message outline"
-            className="absolute right-3 top-14 z-30 w-[min(22rem,calc(100%-1.5rem))] max-h-[60%] flex flex-col rounded-[12px] orca-popover border border-border shadow-lg overflow-hidden"
+            className="absolute right-3 top-14 z-30 w-[min(22rem,calc(100%-1.5rem))] max-h-[60%] flex flex-col rounded-[12px] bg-card border border-border shadow-lg overflow-hidden"
           >
             <div className="flex items-center justify-between px-3 h-10 border-b border-border text-xs font-semibold text-foreground">
               <span>Outline · {items.length} prompts</span>
@@ -239,14 +240,6 @@ function OutlinePopover({ items, activeId, onJump }: Props) {
 }
 
 /** Outline of the chat's prompts: a slim rail on the wide tier, a toggle and list on narrower ones. */
-export const OutlineRail = memo(function OutlineRail(props: Props) {
-  const anchor = useRef<HTMLSpanElement>(null)
-  const wide = useWideTier(anchor)
-  return (
-    <>
-      {/* Measures the pane the rail sits in. */}
-      <span ref={anchor} hidden />
-      {props.items.length < 2 ? null : wide ? <RailTicks {...props} /> : <OutlinePopover {...props} />}
-    </>
-  )
+export const OutlineRail = memo(function OutlineRail({ wide, ...props }: Props & { wide: boolean }) {
+  return props.items.length < 2 ? null : wide ? <RailTicks {...props} /> : <OutlinePopover {...props} />
 })

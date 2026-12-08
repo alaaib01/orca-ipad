@@ -188,5 +188,7 @@ describe('nested code blocks', () => {
 describe('chat header', () => {
   it('labels the context chip descriptively', () => {
     expect(contextChipLabel(42)).toContain('Context 42% used')
+    expect(contextChipLabel(0)).toContain('Context 0% used')
+    expect(contextChipLabel(null)).toContain('Context usage unavailable')
   })
 })
