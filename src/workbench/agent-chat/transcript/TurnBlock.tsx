@@ -1,11 +1,11 @@
 import { memo, useEffect, useState } from 'react'
-import { ChevronDown, ChevronRight } from 'lucide-react'
+import { ChevronDown, ChevronRight, Clock } from 'lucide-react'
 import { cn } from '@/components/ui'
 import type { ProjectedTurn } from '../types'
 import { useLiveTurnStart, useNow } from './LiveElapsed'
 import { TranscriptChild, childActiveId, type ChildContext } from './TranscriptChild'
 import type { TurnRow } from './turns'
-import { revealNeedsExpand, turnStatus } from './turns'
+import { formatElapsedSeconds, revealNeedsExpand, settledTurnSeconds, turnStatus, turnVerdict } from './turns'
 import { turnActivityLabel } from '../session/chatActivity'
 
 /** The turn bar. Owns the per-second clock of a running turn so the children never re-render for it. */
@@ -39,25 +39,20 @@ function TurnBar({
       aria-label={`${status.text}${activity ? ` · ${activity}` : ''}. ${expanded ? 'Hide' : 'Show'} execution details`}
       onClick={onToggle}
       className={cn(
-        'w-full min-h-8 pointer-coarse:min-h-11 flex items-center gap-2 text-[11px] font-medium cursor-pointer hover-text-fg active:opacity-70 transition-opacity motion-reduce:transition-none',
+        'orca-chat-reading-column flex min-h-7 pointer-coarse:min-h-11 items-center gap-2 px-1 rounded-md text-[11px] font-medium text-left cursor-pointer hover-surface active:opacity-70 transition-opacity motion-reduce:transition-none',
         tone
       )}
     >
-      <span className="h-px flex-1 bg-border" />
-      <span className="inline-flex flex-wrap justify-center items-center gap-x-1.5 gap-y-0.5 min-w-0">
+      <span className="inline-flex flex-wrap items-center gap-x-1.5 gap-y-0.5 min-w-0">
         {expanded ? <ChevronDown className="w-3 h-3" /> : <ChevronRight className="w-3 h-3" />}
         <span className="orca-tabular">{status.text}</span>
         {activity && <span className="text-muted-foreground">· {activity}</span>}
       </span>
-      <span className="h-px flex-1 bg-border" />
     </button>
   ) : (
-    <div className={cn('flex items-center gap-2 text-[11px] font-medium select-none', tone)}>
-      <span className="h-px flex-1 bg-border" />
-      <span className="orca-tabular text-center min-w-0">
-        {status.text}{activity ? ` · ${activity}` : ''}
-      </span>
-      <span className="h-px flex-1 bg-border" />
+    <div className={cn('orca-chat-reading-column flex items-center gap-1.5 px-1 text-[11px] font-medium select-none', tone)}>
+      <Clock className="w-3.5 h-3.5 shrink-0" aria-hidden />
+      <span className="orca-tabular min-w-0">{status.text}{activity ? ` · ${activity}` : ''}</span>
     </div>
   )
 }
@@ -85,14 +80,18 @@ export const TurnBlock = memo(function TurnBlock({
   const foldable = !running && row.foldedKeys.size > 0
   const shown =
     foldable && !expanded ? row.children.filter((c) => !row.foldedKeys.has(c.key)) : row.children
-  const hasBarContent = running || foldable || row.children.length > 0
+  const activity = turnActivityLabel(row.children)
+  const finalAnswer = [...row.children].reverse().find((child) => child.kind === 'item' && child.item.kind === 'message' && child.item.role === 'assistant')
+  const inlineDuration = !running && !foldable && !activity && turnVerdict(row.turn) === 'worked' && finalAnswer
+  const seconds = settledTurnSeconds(row.turn)
+  const hasBarContent = !inlineDuration && (running || foldable || row.children.length > 0)
 
   return (
     <div className="space-y-3">
       {hasBarContent && (
         <TurnBar
           turn={row.turn}
-          activity={turnActivityLabel(row.children)}
+          activity={activity}
           foldable={foldable}
           expanded={expanded}
           onToggle={() => setExpanded((e) => !e)}
@@ -100,7 +99,8 @@ export const TurnBlock = memo(function TurnBlock({
       )}
       {shown.map((child) => (
         <div key={child.key} data-row-id={child.key}>
-          <TranscriptChild child={child} ctx={ctx} activeId={childActiveId(child, revealKey)} />
+          <TranscriptChild child={child} ctx={ctx} activeId={childActiveId(child, revealKey)}
+            turnMeta={inlineDuration && finalAnswer?.key === child.key && seconds !== null ? `· ${formatElapsedSeconds(seconds)}` : undefined} />
         </div>
       ))}
     </div>

@@ -150,6 +150,7 @@ describe('outline layout', () => {
     expect(outlineLayout({ count: 5, wide: false })).toEqual({ rail: false, toggleRow: true, reservePx: 0 })
     expect(outlineLayout({ count: 5, wide: true })).toEqual({ rail: true, toggleRow: false, reservePx: RAIL_RESERVE_PX })
     expect(outlineLayout({ count: 0, wide: true }).reservePx).toBe(0)
-    expect(outlineLayout({ count: 1, wide: true }).reservePx).toBe(RAIL_RESERVE_PX)
+    expect(outlineLayout({ count: 1, wide: true })).toEqual({ rail: false, toggleRow: false, reservePx: 0 })
+    expect(outlineLayout({ count: 1, wide: false })).toEqual({ rail: false, toggleRow: false, reservePx: 0 })
   })
 })

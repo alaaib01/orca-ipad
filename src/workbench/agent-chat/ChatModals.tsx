@@ -33,11 +33,9 @@ import {
   cn
 } from '@/components/ui'
 import { formatAgentName } from './types'
-import { contextPercentage, sessionWindowLabel } from './session/chatTelemetry'
-import {
-  normalizeProviderLimits,
-  type RateLimitWindow
-} from '@/pages/fork/usage/types'
+import { contextPercentage } from './session/chatTelemetry'
+import { ChatDetailSurface } from './ChatDetailSurface'
+import { quotaRemaining, quotaResetLabel, useChatAccountUsage, type ChatAccountUsage, type ChatQuotaWindow } from './session/useChatAccountUsage'
 
 /** Matches AGENT_SESSION_THREAD_GOAL_OBJECTIVE_MAX_LENGTH in the host wire contract. */
 const THREAD_GOAL_OBJECTIVE_MAX_LENGTH = 4000
@@ -55,7 +53,9 @@ export function ContextUsageModal({
   onCompact,
   onRefresh,
   compactBlocked = false,
-  supportsInstructions = true
+  supportsInstructions = true,
+  historical = false,
+  anchorRef
 }: {
   open: boolean
   onClose: () => void
@@ -65,6 +65,8 @@ export function ContextUsageModal({
   onRefresh?: () => Promise<boolean>
   compactBlocked?: boolean
   supportsInstructions?: boolean
+  historical?: boolean
+  anchorRef?: React.RefObject<HTMLButtonElement | null>
 }) {
   const [refreshing, setRefreshing] = useState(false)
   const [refreshFailed, setRefreshFailed] = useState(false)
@@ -98,16 +100,18 @@ export function ContextUsageModal({
   const remainingPct = pct === null ? null : 100 - pct
 
   return (
-    <Modal
+    <ChatDetailSurface
       open={open}
       onClose={onClose}
-      title="Context Window"
+      title="Context window"
+      anchorRef={anchorRef}
       maxWidthClass="max-w-md"
       footer={
         canCompact ? (
           <Button
-            size="touch"
-            variant="primary"
+            size="sm"
+            variant="outline"
+            className="pointer-coarse:min-h-11"
             icon={<Sparkles className="w-3.5 h-3.5" />}
             disabled={compactBlocked}
             onClick={() => {
@@ -121,9 +125,9 @@ export function ContextUsageModal({
         ) : undefined
       }
     >
-      <div className="space-y-4">
+      <div className="space-y-3">
         <div className="flex items-center justify-between gap-2">
-          <span className="text-xs text-muted-foreground">Latest reported context window; not lifetime token usage.</span>
+          <span className="text-xs text-muted-foreground">{historical ? 'Last reported snapshot' : 'Current conversation'}</span>
           {onRefresh && <Button size="xs" variant="secondary" loading={refreshing} className="pointer-coarse:min-h-11 shrink-0" icon={<RefreshCw className="w-3.5 h-3.5" />} onClick={async () => {
             setRefreshing(true)
             setRefreshFailed(false)
@@ -131,17 +135,16 @@ export function ContextUsageModal({
           }}>Refresh</Button>}
         </div>
         {refreshFailed && <p role="status" className="text-xs text-warning-text">Could not refresh remote context. Any visible values are the last reported snapshot.</p>}
-        <div className="rounded-[12px] border border-border bg-card p-3.5 space-y-2">
-          <div className="flex items-center justify-between text-xs">
-            <span className="font-medium text-foreground">Context Window Utilization</span>
-            <span className="font-mono font-semibold text-foreground tabular-nums">
-              {pct === null ? 'Unavailable' : `${pct}% used · ${remainingPct}% left`}
+        <div className="space-y-2">
+          <div className="flex items-baseline justify-between gap-2">
+            <span className="text-xs font-medium text-muted-foreground">Window usage</span>
+            <span className="text-base font-semibold tracking-tight text-foreground tabular-nums">
+              {pct === null ? 'Not reported' : `${pct}% used`}
             </span>
           </div>
           {pct === null ? (
             <p className="text-xs text-muted-foreground">
-              The remote session has not reported context utilization. It may become available
-              after a response, or may not be supported by this provider.
+              No context statistics received from the remote host. Refresh after a completed turn.
             </p>
           ) : (
             <div className="h-2 rounded-full bg-surface overflow-hidden">
@@ -154,8 +157,8 @@ export function ContextUsageModal({
               />
             </div>
           )}
-          <div className="flex items-center justify-between text-[11px] font-mono text-muted-foreground tabular-nums">
-            <span>{used !== null ? `${(used / 1000).toFixed(1)}k used` : 'N/A'}</span>
+          {(pct !== null || used !== null || windowTokens !== null) && <div className="flex items-center justify-between gap-2 text-[11px] text-muted-foreground tabular-nums">
+            <span>{used !== null ? `${(used / 1000).toFixed(1)}k tokens used` : remainingPct !== null ? `${remainingPct}% available` : ''}</span>
             <span>
               {remainingTokens !== null
                 ? `${(remainingTokens / 1000).toFixed(1)}k free`
@@ -164,7 +167,7 @@ export function ContextUsageModal({
                 ? `${remainingTokens !== null ? ' / ' : ''}${(windowTokens / 1000).toFixed(0)}k window`
                 : ''}
             </span>
-          </div>
+          </div>}
           {(inputTokens !== null || outputTokens !== null || cachedTokens !== null) && (
             <div className="grid grid-cols-3 gap-1.5 pt-1.5 border-t border-border/60 text-[11px] font-mono tabular-nums">
               {inputTokens !== null && (
@@ -215,26 +218,21 @@ export function ContextUsageModal({
 
         {canCompact && compactBlocked && <p className="text-xs text-muted-foreground">Compaction is available when the host is connected and the agent is idle.</p>}
         {canCompact && supportsInstructions && (
-          <div className="space-y-1">
-            <label
-              htmlFor="context-compaction-focus"
-              className="text-[11px] font-medium text-muted-foreground"
-            >
-              Compaction Focus (optional)
-            </label>
+          <details className="space-y-1 text-xs">
+            <summary className="cursor-pointer text-muted-foreground py-1 pointer-coarse:min-h-11">Compaction instructions (optional)</summary>
             <input
               id="context-compaction-focus"
               type="text"
               aria-label="Compaction focus"
               value={instructions}
               onChange={(e) => setInstructions(e.target.value)}
-              placeholder="e.g. Preserve decisions about API schema and test failures"
+              placeholder="What should the agent preserve?"
               className={MODAL_INPUT_CLASS}
             />
-          </div>
+          </details>
         )}
       </div>
-    </Modal>
+    </ChatDetailSurface>
   )
 }
 
@@ -568,176 +566,67 @@ export function ThreadGoalModal({
 
 /* ----------------------------- Account Usage Modal ------------------------ */
 
-export function AccountUsageModal({
-  open,
-  onClose,
-  sessionId,
-  providerId
-}: {
+export function AccountUsageModal({ open, onClose, sessionId, providerId, quota, anchorRef }: {
   open: boolean
   onClose: () => void
   sessionId: string | null
   providerId: string
+  quota?: ChatAccountUsage
+  anchorRef?: React.RefObject<HTMLButtonElement | null>
 }) {
-  const [data, setData] = useState<Record<string, unknown> | null>(null)
-  const [loading, setLoading] = useState(false)
-  const [error, setError] = useState<string | null>(null)
-  // False until the first response (or failure) for this open: avoids flashing "unavailable".
-  const [loaded, setLoaded] = useState(false)
-  const [refreshIndex, setRefreshIndex] = useState(0)
-
-  useEffect(() => {
-    // Reset per-session state on open / session change; ignore replies from superseded requests.
-    setData(null)
-    setError(null)
-    setLoading(false)
-    setLoaded(false)
-    if (!open || !sessionId) return
-    let current = true
-    setLoading(true)
-    void agentApi
-      .accountUsage(sessionId)
-      .then((res) => {
-        if (current) setData(res)
-      })
-      .catch((err) => {
-        if (current) setError(err instanceof Error ? err.message : 'Failed to load account usage')
-      })
-      .finally(() => {
-        if (current) {
-          setLoading(false)
-          setLoaded(true)
-        }
-      })
-    return () => {
-      current = false
-    }
-  }, [open, sessionId, providerId, refreshIndex])
-
-  const account = (data?.account ?? null) as Record<string, unknown> | null
-  const rateLimits = (data?.rateLimits ?? null) as Record<string, unknown> | null
+  const localQuota = useChatAccountUsage({ sessionId, providerId, connected: true, enabled: open && !quota })
+  const usage = quota ?? localQuota
   const [displayMode, setDisplayMode] = useState<'remaining' | 'used'>('remaining')
-  const normalizedLimits = rateLimits
-    ? normalizeProviderLimits(rateLimits, providerId)
-    : null
-
-  const windows: { label: string; window: RateLimitWindow }[] = []
-  if (normalizedLimits?.session) windows.push({
-    label: sessionWindowLabel(normalizedLimits.session.windowMinutes),
-    window: normalizedLimits.session
-  })
-  if (normalizedLimits?.weekly) windows.push({ label: 'Weekly limit', window: normalizedLimits.weekly })
-  if (normalizedLimits?.monthly) windows.push({ label: 'Monthly limit', window: normalizedLimits.monthly })
-  if (normalizedLimits?.fableWeekly) windows.push({ label: 'Fable weekly limit', window: normalizedLimits.fableWeekly })
-  for (const bucket of normalizedLimits?.buckets ?? []) {
-    windows.push({ label: bucket.name, window: bucket })
-  }
-
-  const renderWindowBar = (label: string, win: RateLimitWindow, index: number) => {
-    const usedPct = Math.max(0, Math.min(100, Math.round(win.usedPercent)))
-    const shownPct = displayMode === 'remaining' ? Math.max(0, 100 - usedPct) : usedPct
-    const resetText = win.resetDescription
-      ? win.resetDescription
-      : win.resetsAt
-        ? new Date(win.resetsAt > 1e12 ? win.resetsAt : win.resetsAt * 1000).toLocaleString([], {
-            month: 'short',
-            day: 'numeric',
-            hour: '2-digit',
-            minute: '2-digit'
-          })
-        : null
+  const account = usage.data?.account as Record<string, unknown> | null | undefined
+  const identity = account?.displayName || account?.email || (account?.kind === 'system' ? 'System account' : account?.kind)
+  const renderWindow = ({ key, label, window }: ChatQuotaWindow) => {
+    const remaining = quotaRemaining(window)
+    const shown = displayMode === 'remaining' ? remaining : 100 - remaining
+    const reset = quotaResetLabel(window)
     return (
-      <div key={`${label}-${index}`} className="space-y-1">
-        <div className="flex items-center justify-between text-[11.5px]">
-          <span className="text-muted-foreground">
-            {label}
-            {resetText ? ` · resets ${resetText}` : ''}
-          </span>
-          <span className="font-mono font-semibold text-foreground tabular-nums">
-            {shownPct}% {displayMode}
+      <div key={key} className="space-y-1.5">
+        <div className="flex items-baseline justify-between gap-2">
+          <span className="text-xs font-medium text-foreground">{label}</span>
+          <span className={cn('text-sm font-semibold tabular-nums whitespace-nowrap', remaining <= 10 ? 'text-destructive' : remaining <= 30 ? 'text-warning-text' : 'text-foreground')}>
+            {shown}% <span className="text-[11px] font-normal text-muted-foreground">{displayMode === 'remaining' ? 'left' : 'used'}</span>
           </span>
         </div>
-        <div className="h-2 rounded-full bg-surface overflow-hidden">
-          <div
-            className={cn(
-              'h-full rounded-full transition-all',
-              usedPct >= 90 ? 'bg-destructive' : usedPct >= 70 ? 'bg-warning' : 'bg-ai-action'
-            )}
-            style={{ width: `${shownPct}%` }}
-          />
+        <div className="h-1.5 rounded-full bg-surface overflow-hidden" role="progressbar" aria-label={`${label} ${displayMode}`} aria-valuemin={0} aria-valuemax={100} aria-valuenow={shown}>
+          <div className={cn('h-full rounded-full transition-all', remaining <= 10 ? 'bg-destructive' : remaining <= 30 ? 'bg-warning' : 'bg-success')} style={{ width: `${shown}%` }} />
         </div>
+        {reset && <p className="text-[11px] text-muted-foreground">Reset: <bdi>{reset}</bdi></p>}
       </div>
     )
   }
-
   return (
-    <Modal open={open} onClose={onClose} title="Session Account Usage" maxWidthClass="max-w-md"
-      footer={<Button size="sm" variant="secondary" disabled={loading || !sessionId} className="pointer-coarse:min-h-11" icon={<RefreshCw className="w-3.5 h-3.5" />} onClick={() => setRefreshIndex((n) => n + 1)}>Refresh usage</Button>}>
-      {loading || (Boolean(sessionId) && !loaded) ? (
-        <LoadingState label="Checking session rate limits..." />
-      ) : error ? (
-        <ErrorBanner message={error} />
-      ) : data?.status !== 'ok' ? (
-        <EmptyState
-          icon={<Gauge className="w-5 h-5" />}
-          title="Usage unavailable for this session"
-          description={String(data?.reason || 'Live session usage is supported on managed accounts.')}
-        />
+    <ChatDetailSurface open={open} onClose={onClose} title="Account usage" anchorRef={anchorRef} maxWidthClass="max-w-md"
+      footer={<Button size="xs" variant="ghost" disabled={!usage.connected || usage.loading || !sessionId} loading={usage.loading} className="pointer-coarse:min-h-11" icon={<RefreshCw className="w-3.5 h-3.5" />} onClick={usage.refresh}>Refresh</Button>}>
+      {!usage.connected ? <p className="text-xs text-muted-foreground">Reconnect to retrieve current account usage.</p> : usage.loading && !usage.loaded ? (
+        <LoadingState label="Checking account limits…" />
+      ) : usage.error ? (
+        <ErrorBanner message={usage.error} />
+      ) : usage.data?.status !== 'ok' ? (
+        <p className="text-xs text-muted-foreground">{String(usage.data?.reason || 'No account usage reported for this session.')}</p>
       ) : (
-        <div className="space-y-3 text-xs">
-          {account && (
-            <div className="rounded-[10px] border border-border bg-card p-3 flex items-center justify-between gap-2">
-              <span className="text-muted-foreground">Account</span>
-              <span className="font-medium text-foreground truncate">
-                {String(account.displayName || account.email || account.kind || 'Active')}
-              </span>
-            </div>
-          )}
-          {windows.length > 0 ? (
-            <div className="rounded-[10px] border border-border bg-card p-3.5 space-y-3">
-              <div className="flex items-center justify-between gap-2">
-                <span className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
-                  Subscription Limits
-                </span>
-                <div className="inline-flex rounded-[7px] border border-border bg-surface p-0.5 text-[10px]">
-                  <button
-                    type="button"
-                    onClick={() => setDisplayMode('remaining')}
-                    className={cn(
-                      'px-2 py-0.5 rounded-[5px] cursor-pointer transition-colors',
-                      displayMode === 'remaining'
-                        ? 'bg-card text-foreground font-medium'
-                        : 'text-muted-foreground hover:text-foreground'
-                    )}
-                  >
-                    Remaining
+        <div className="space-y-3.5">
+          {identity && <p className="text-xs text-muted-foreground truncate" title={String(identity)}>{String(identity)}</p>}
+          {usage.windows.length ? <>
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-xs text-muted-foreground">Subscription limits</span>
+              <div className="inline-flex rounded-md bg-surface p-0.5" aria-label="Quota display">
+                {(['remaining', 'used'] as const).map((mode) => (
+                  <button key={mode} type="button" aria-pressed={displayMode === mode} onClick={() => setDisplayMode(mode)}
+                    className={cn('px-2 py-1 rounded text-[11px] pointer-coarse:min-h-11 cursor-pointer', displayMode === mode ? 'bg-card font-medium text-foreground' : 'text-muted-foreground')}>
+                    {mode === 'remaining' ? 'Left' : 'Used'}
                   </button>
-                  <button
-                    type="button"
-                    onClick={() => setDisplayMode('used')}
-                    className={cn(
-                      'px-2 py-0.5 rounded-[5px] cursor-pointer transition-colors',
-                      displayMode === 'used'
-                        ? 'bg-card text-foreground font-medium'
-                        : 'text-muted-foreground hover:text-foreground'
-                    )}
-                  >
-                    Used
-                  </button>
-                </div>
+                ))}
               </div>
-              {windows.map(({ label, window }, index) => renderWindowBar(label, window, index))}
             </div>
-          ) : (
-            <EmptyState
-              icon={<Gauge className="w-5 h-5" />}
-              title="No quota windows reported"
-              description="The provider has not returned supported subscription quota data for this session."
-            />
-          )}
+            {usage.windows.map(renderWindow)}
+          </> : <p className="text-xs text-muted-foreground">No quota windows reported by this provider.</p>}
         </div>
       )}
-    </Modal>
+    </ChatDetailSurface>
   )
 }
 

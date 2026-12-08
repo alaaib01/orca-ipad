@@ -53,7 +53,7 @@ import {
   type CurrentRequestsController
 } from './session/currentRequestsController'
 import { useHostFind } from './session/useHostFind'
-import { contextPercentage } from './session/chatTelemetry'
+import { contextPercentage, readContextUsage } from './session/chatTelemetry'
 import { applyRefusedSend, requireAccepted } from './session/sendRefusal'
 import { mergeRestoredImages, stashStaleRestore, takeStaleRestore } from './session/staleRefusal'
 import { draftKey } from './composer/draftStorage'
@@ -246,6 +246,7 @@ export function useAgentChatSession({ paneId, tab }: UseAgentChatSessionArgs) {
   const [queuePause, setQueuePause] = useState<AgentSessionQueuePause | null>(null)
   const [backgroundTasks, setBackgroundTasks] = useState<AgentSessionBackgroundTask[]>([])
   const [liveContextUsage, setLiveContextUsage] = useState<AgentSessionContextUsage | null | undefined>(undefined)
+  const contextEventRevision = useRef(0)
   const [promptSuggestion, setPromptSuggestion] = useState<{ id: string; text: string } | null>(
     null
   )
@@ -414,6 +415,7 @@ export function useAgentChatSession({ paneId, tab }: UseAgentChatSessionArgs) {
   )
 
   const refreshOptions = useCallback(async (sid: string): Promise<boolean> => {
+    const contextRevision = contextEventRevision.current
     try {
       const opts = await agentApi.options(sid)
       if (sessionIdRef.current !== sid) return false
@@ -423,7 +425,8 @@ export function useAgentChatSession({ paneId, tab }: UseAgentChatSessionArgs) {
       if (opts.current?.interactionMode) setInteractionMode(opts.current.interactionMode)
       if (opts.current?.permissionMode) setPermissionMode(opts.current.permissionMode)
       if (typeof opts.current?.fastMode === 'boolean') setFastMode(opts.current.fastMode)
-      if (opts.contextUsage?.current) setLiveContextUsage(opts.contextUsage.current)
+      const context = readContextUsage(opts.contextUsage)
+      if (context && contextRevision === contextEventRevision.current) setLiveContextUsage(context)
       if (opts.threadGoal !== undefined) {
         setThreadGoal(opts.threadGoal.current ?? null)
       } else if (opts.reportedThreadGoal !== undefined) {
@@ -438,8 +441,18 @@ export function useAgentChatSession({ paneId, tab }: UseAgentChatSessionArgs) {
 
   const handleRefreshContext = useCallback(async () => {
     const sid = sessionIdRef.current
-    return sid ? refreshOptions(sid) : false
-  }, [refreshOptions])
+    if (!sid) return false
+    const contextRevision = contextEventRevision.current
+    try {
+      const options = await agentApi.options(sid)
+      if (sessionIdRef.current !== sid) return false
+      const usage = readContextUsage(options.contextUsage)
+      if (usage && contextRevision === contextEventRevision.current) setLiveContextUsage(usage)
+      return true
+    } catch {
+      return false
+    }
+  }, [])
 
   /** Reads the command list; resolves true while the host still reports `commandsPending`. */
   const refreshCommands = useCallback(async (sid: string): Promise<boolean> => {
@@ -512,7 +525,16 @@ export function useAgentChatSession({ paneId, tab }: UseAgentChatSessionArgs) {
   }, [journalVersion, serverWorking, optimisticMessages, sessionId])
 
   const streaming = projection.streaming
-  const activeContextUsage = liveContextUsage === undefined ? projection.latestContextUsage : liveContextUsage
+  const previousContextTurn = useRef({ sessionId, streaming })
+  useEffect(() => {
+    const previous = previousContextTurn.current
+    previousContextTurn.current = { sessionId, streaming }
+    if (sessionId && previous.sessionId === sessionId && previous.streaming && !streaming && connStatus === 'connected') {
+      void handleRefreshContext()
+    }
+  }, [sessionId, streaming, connStatus, handleRefreshContext])
+  const contextIsHistorical = contextPercentage(liveContextUsage) === null && contextPercentage(projection.latestContextUsage) !== null
+  const activeContextUsage = contextIsHistorical ? projection.latestContextUsage : liveContextUsage ?? projection.latestContextUsage
 
   /** Drops every per-session value so nothing from the previous session shows or leaks forward. */
   const resetSessionState = useCallback(() => {
@@ -534,6 +556,7 @@ export function useAgentChatSession({ paneId, tab }: UseAgentChatSessionArgs) {
     setBackgroundTasks([])
     setThreadGoal(null)
     setPromptSuggestion(null)
+    contextEventRevision.current += 1
     setLiveContextUsage(undefined)
     setActivityLabel(null)
     setHasOlder(false)
@@ -880,7 +903,8 @@ export function useAgentChatSession({ paneId, tab }: UseAgentChatSessionArgs) {
               )
             }
             if (e.contextUsage !== undefined) {
-              setLiveContextUsage((e.contextUsage as AgentSessionContextUsage | null) ?? null)
+              contextEventRevision.current += 1
+              setLiveContextUsage(readContextUsage(e.contextUsage))
             }
             if (e.activity !== undefined) {
               const act = e.activity as Record<string, unknown> | null
@@ -2252,6 +2276,7 @@ export function useAgentChatSession({ paneId, tab }: UseAgentChatSessionArgs) {
     queuePause,
     backgroundTasks,
     activeContextUsage,
+    contextIsHistorical,
     contextPct,
     promptSuggestion,
     threadGoal,

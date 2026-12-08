@@ -1,3 +1,16 @@
+import type { AgentSessionContextUsage } from '@/rpc'
+
+/** Accept the direct journal shape and the options.current envelope, not guessed provider values. */
+export function readContextUsage(raw: unknown): AgentSessionContextUsage | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null
+  const obj = raw as Record<string, unknown>
+  const value = 'current' in obj ? obj.current : obj
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return null
+  const result = value as AgentSessionContextUsage
+  const hasNumeric = ['usedTokens', 'windowTokens', 'percentage', 'autoCompactAtTokens', 'inputTokens', 'outputTokens', 'cachedTokens', 'cacheReadTokens'].some((key) => typeof result[key] === 'number' && Number.isFinite(result[key]))
+  return hasNumeric || Array.isArray(result.categories) ? result : null
+}
+
 /** Keep absent telemetry distinct from a real zero, in both the header and modal. */
 export function contextPercentage(usage: {
   percentage?: number | null

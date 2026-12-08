@@ -55,11 +55,13 @@ export function childActiveId(child: TurnChild, activeId: string | null): string
 export const TranscriptChild = memo(function TranscriptChild({
   child,
   ctx,
-  activeId
+  activeId,
+  turnMeta
 }: {
   child: TurnChild
   ctx: ChildContext
   activeId: string | null
+  turnMeta?: string
 }) {
   if (child.kind === 'run') {
     return (
@@ -106,6 +108,7 @@ export const TranscriptChild = memo(function TranscriptChild({
       return (
         <MessageBubbleItem
           msg={item}
+          turnMeta={turnMeta}
           agentLabel={ctx.agentLabel}
           agentColor={ctx.agentColor}
           canRewind={ctx.canRewind}

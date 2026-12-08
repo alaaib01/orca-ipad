@@ -416,7 +416,7 @@ export function ChatTranscript({ session, tab, wideTier = false, bookmarkIds, on
   return (
     // The transcript's own positioning context: the jump pill and outline controls sit inside it,
     // never over the header or the composer, whatever height those take.
-    <div className="relative flex min-h-0 flex-1 flex-col">
+    <div className="relative isolate z-0 flex min-h-0 flex-1 flex-col">
       {/* Message Timeline */}
       <div
         ref={scrollRef}
@@ -446,7 +446,7 @@ export function ChatTranscript({ session, tab, wideTier = false, bookmarkIds, on
         role="feed"
         aria-busy={loading || loadingOlder}
         aria-label="Conversation"
-        className="flex-1 min-h-0 overflow-y-auto overscroll-contain orca-scroll px-3.5 sm:px-5 py-3 focus:outline-none"
+        className="flex-1 min-h-0 overflow-y-auto overscroll-contain orca-scroll px-3.5 sm:px-5 py-4 focus:outline-none"
       >
         <div
           ref={contentRef}

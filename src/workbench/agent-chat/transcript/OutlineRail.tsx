@@ -23,7 +23,7 @@ export function outlineLayout(input: { count: number; wide: boolean }): {
   toggleRow: boolean
   reservePx: number
 } {
-  const shown = input.count >= 1
+  const shown = input.count >= 2
   return {
     rail: shown && input.wide,
     toggleRow: shown && !input.wide,
@@ -35,18 +35,18 @@ export function outlineLayout(input: { count: number; wide: boolean }): {
  * Measure the chat pane, not the outer window. The rail and composer share this
  * measurement, including split views and resized windows.
  */
-export function useWideTier(anchor: React.RefObject<HTMLElement | null>): boolean {
+export function useWideTier(anchor: React.RefObject<HTMLElement | null>, minimumWidth = WIDE_TIER_MIN_PX): boolean {
   const [wide, setWide] = useState(false)
   useEffect(() => {
     const pane = anchor.current
     if (!pane) return
-    const read = () => setWide(isWidePane(pane.clientWidth))
+    const read = () => setWide(pane.clientWidth >= minimumWidth)
     read()
     if (typeof ResizeObserver === 'undefined') return
     const ro = new ResizeObserver(read)
     ro.observe(pane)
     return () => ro.disconnect()
-  }, [anchor])
+  }, [anchor, minimumWidth])
   return wide
 }
 
@@ -103,7 +103,7 @@ function RailTicks({ items, activeId, onJump }: Props) {
               <span
                 className={cn(
                   'block h-[3px] rounded-full transition-all motion-reduce:transition-none',
-                  active ? 'w-5 bg-ai-action' : 'w-3 bg-muted-foreground/70 group-hover:bg-foreground'
+                  active ? 'w-4 bg-ai-action' : 'w-2.5 bg-muted-foreground/45 group-hover:bg-foreground'
                 )}
               />
             </button>
@@ -196,9 +196,9 @@ function OutlinePopover({ items, activeId, onJump, wide = false }: Props & { wid
                 <X className="w-4 h-4" aria-hidden />
               </button>
             </div>
-            <div className="px-2 py-1.5 border-b border-border">
+            {items.length > 6 && <div className="px-2 py-1.5 border-b border-border">
               <input ref={searchRef} value={query} onChange={(e) => setQuery(e.target.value)} aria-label="Filter message outline" placeholder="Find a prompt…" className="w-full h-8 pointer-coarse:h-11 px-2 rounded-md border border-border bg-surface text-xs text-foreground focus:outline-none focus:ring-2 focus:ring-ring" />
-            </div>
+            </div>}
             <ul className="overflow-y-auto orca-scroll py-1">
               {filtered.length === 0 && <li className="p-3 text-xs text-muted-foreground">No matching prompts.</li>}
               {filtered.map((item) => {
@@ -252,5 +252,5 @@ function OutlinePopover({ items, activeId, onJump, wide = false }: Props & { wid
 
 /** Outline of the chat's prompts: a slim rail on the wide tier, a toggle and list on narrower ones. */
 export const OutlineRail = memo(function OutlineRail({ wide, ...props }: Props & { wide: boolean }) {
-  return props.items.length < 1 ? null : wide ? <><RailTicks {...props} /><OutlinePopover {...props} wide /></> : <OutlinePopover {...props} />
+  return props.items.length < 2 ? null : wide ? <><RailTicks {...props} /><OutlinePopover {...props} wide /></> : <OutlinePopover {...props} />
 })

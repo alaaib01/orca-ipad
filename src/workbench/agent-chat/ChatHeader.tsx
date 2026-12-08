@@ -24,6 +24,8 @@ import { AiModeDropdown, AiProviderModelPicker } from '@/components/AiRunConfigP
 import type { AgentChatSession } from './useAgentChatSession'
 import { hasThreadGoal } from './session/chatTelemetry'
 import { latestTurn, sessionActivityLabel } from './session/chatActivity'
+import { AccountUsageModal, ContextUsageModal } from './ChatModals'
+import { mostConstrainedQuota, quotaRemaining, useChatAccountUsage } from './session/useChatAccountUsage'
 
 const TOUCH_ICON = 'pointer-coarse:h-11 pointer-coarse:w-11'
 const TOUCH_BUTTON = 'pointer-coarse:min-h-11 pointer-coarse:min-w-11'
@@ -41,10 +43,11 @@ interface ChatHeaderProps {
   session: AgentChatSession
   tab: PaneTab
   onOpenInspector?: () => void
+  inspectorOpen?: boolean
 }
 
 /** Top controls bar, session tools menu, pinned thread-goal banner and transcript search bar. */
-export function ChatHeader({ session, tab, onOpenInspector }: ChatHeaderProps) {
+export function ChatHeader({ session, tab, onOpenInspector, inspectorOpen = false }: ChatHeaderProps) {
   const {
     agentId,
     sessionId,
@@ -91,6 +94,12 @@ export function ChatHeader({ session, tab, onOpenInspector }: ChatHeaderProps) {
     approvals: session.projection.pendingApprovals.length,
     questions: session.projection.pendingQuestions.length, error: session.error
   })
+  const quota = useChatAccountUsage({ sessionId, providerId: agentId, connected: session.connected, streaming: session.streaming })
+  const limited = mostConstrainedQuota(quota.windows)
+  const remaining = limited ? quotaRemaining(limited.window) : null
+  const usageLabel = limited && remaining !== null ? `Account usage: ${limited.label}, ${remaining}% remaining` : 'Account usage'
+  const contextAnchor = useRef<HTMLButtonElement>(null)
+  const usageAnchor = useRef<HTMLButtonElement>(null)
   const menuTriggerRef = useRef<HTMLButtonElement>(null)
   const menuPanelRef = useRef<HTMLDivElement>(null)
   const wasMenuOpen = useRef(false)
@@ -157,7 +166,7 @@ export function ChatHeader({ session, tab, onOpenInspector }: ChatHeaderProps) {
         </div>
       )}
       {/* Top Controls Bar — Clean, Non-Cramped Agent Chat Header */}
-      <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1 px-3 sm:px-4 min-h-10 pointer-coarse:min-h-12 py-1 border-b border-border/60 bg-editor-surface/90 backdrop-blur-md shrink-0 select-none">
+      <div className="relative isolate z-30 flex flex-wrap items-center justify-between gap-x-2 gap-y-1 px-3 sm:px-4 min-h-10 pointer-coarse:min-h-12 py-1 border-b border-border/70 bg-editor-surface shrink-0 select-none">
         <div className="flex items-center gap-1.5 min-w-0 max-w-full overflow-x-auto orca-scroll">
           {/* Unified Connected Provider + Live Model + Reasoning Effort Popover */}
           <AiProviderModelPicker
@@ -196,99 +205,59 @@ export function ChatHeader({ session, tab, onOpenInspector }: ChatHeaderProps) {
           />
         </div>
 
-        {/* Right Session Actions — Focused Primary Controls + Overflow Session Menu */}
-        <div className="flex flex-wrap items-center gap-1 min-w-0 max-w-full ml-auto">
-          {sessionId && (
-            <button
-              type="button"
-              onClick={() => setContextModalOpen(true)}
-              className={cn(
-                'h-7 px-2 rounded-[8px] border text-[11px] font-mono inline-flex items-center gap-1 cursor-pointer',
-                TOUCH_BUTTON,
-                contextPct !== null && contextPct >= 85
-                  ? 'border-destructive/40 bg-destructive/10 text-destructive'
-                  : 'border-border bg-card text-muted-foreground hover:text-foreground'
-              )}
-              aria-label={contextChipLabel(contextPct)}
+        {/* Configuration stays on the left; metrics and navigation stay on the right. */}
+        <div className="flex flex-wrap items-center gap-0.5 min-w-0 max-w-full ml-auto">
+          {sessionId && <>
+            <span role="status" className={cn('inline-flex items-center gap-1.5 px-1.5 text-[11px] whitespace-nowrap',
+              status === 'Error' || status === 'Last turn failed' || status === 'Disconnected' ? 'text-destructive' :
+                status.endsWith('needed') || reconnecting || status === 'Interrupted' ? 'text-warning-text' : 'text-muted-foreground')}>
+              <span aria-hidden className={cn('h-1.5 w-1.5 rounded-full shrink-0', session.streaming ? 'bg-ai-action animate-pulse motion-reduce:animate-none' : status === 'Ready' ? 'bg-success' : 'bg-current')} />
+              {status !== 'Ready' && <span>{status}</span>}
+              {status === 'Ready' && <span className="sr-only">Ready</span>}
+            </span>
+            <button ref={contextAnchor} type="button"
+              aria-label={session.contextIsHistorical && contextPct !== null ? `Last reported context ${contextPct}% used` : contextChipLabel(contextPct)}
+              aria-haspopup="dialog" aria-expanded={session.contextModalOpen}
               title={contextChipLabel(contextPct)}
-            >
-              <Gauge className="w-3 h-3 shrink-0" aria-hidden />
-              <span className="hidden lg:inline">Context</span>
-              <span>{contextPct === null ? '—' : `${contextPct}%`}</span>
+              onClick={() => { setSessionMenuOpen(false); setUsageModalOpen(false); setContextModalOpen(!session.contextModalOpen) }}
+              className={cn('h-8 px-1.5 rounded-md text-[11px] inline-flex items-center gap-1.5 cursor-pointer hover-surface tabular-nums', TOUCH_BUTTON,
+                session.contextModalOpen && 'bg-surface', contextPct !== null && contextPct >= 85 ? 'text-destructive' : 'text-muted-foreground hover:text-foreground')}>
+              <Gauge className="w-3.5 h-3.5 shrink-0" aria-hidden />
+              <span>{session.contextIsHistorical ? 'Last' : 'Context'} {contextPct === null ? '—' : `${contextPct}%`}</span>
             </button>
-          )}
-
-          {sessionId && (
-            <button
-              type="button"
-              aria-label="Account usage"
-              title="Account usage"
-              className={cn(
-                'h-7 px-2 rounded-[8px] border border-border bg-card text-[11px] inline-flex items-center gap-1 text-muted-foreground hover:text-foreground cursor-pointer',
-                TOUCH_BUTTON
-              )}
-              onClick={() => setUsageModalOpen(true)}
-            >
-              <Activity className="w-3 h-3 shrink-0" aria-hidden />
-              <span className="hidden lg:inline">Usage</span>
+            <button ref={usageAnchor} type="button" aria-label={usageLabel} title={quota.windows.length ? quota.windows.map((w) => `${w.label}: ${quotaRemaining(w.window)}% left`).join(' · ') : 'Account usage'}
+              aria-haspopup="dialog" aria-expanded={session.usageModalOpen}
+              onClick={() => { setSessionMenuOpen(false); setContextModalOpen(false); setUsageModalOpen(!session.usageModalOpen) }}
+              className={cn('h-8 px-1.5 rounded-md text-[11px] inline-flex items-center gap-1.5 cursor-pointer hover-surface tabular-nums whitespace-nowrap', TOUCH_BUTTON,
+                session.usageModalOpen && 'bg-surface', remaining !== null && remaining <= 10 ? 'text-destructive' : remaining !== null && remaining <= 30 ? 'text-warning-text' : 'text-muted-foreground hover:text-foreground')}>
+              <Activity className="w-3.5 h-3.5 shrink-0" aria-hidden />
+              <span>{remaining === null ? 'Usage' : `${remaining}% left`}</span>
             </button>
-          )}
-
+            <span className="h-4 w-px bg-border mx-1" aria-hidden />
+          </>}
           {sessionId && onOpenInspector && (
-            <button
-              type="button"
-              title={`Session inspector · ${status}`}
-              aria-label={`Session inspector · ${status}`}
-              onClick={onOpenInspector}
-              className={cn('h-7 px-2 rounded-[8px] border border-border bg-card text-[11px] inline-flex items-center gap-1 text-muted-foreground hover:text-foreground cursor-pointer', TOUCH_BUTTON)}
-            >
-              <PanelRight className="w-3.5 h-3.5 shrink-0" aria-hidden />
-              <span className={cn('w-1.5 h-1.5 rounded-full shrink-0', status === 'Error' || status === 'Last turn failed' || status === 'Disconnected' ? 'bg-destructive' : status.endsWith('needed') || reconnecting || status === 'Interrupted' ? 'bg-warning' : session.streaming ? 'bg-ai-action animate-pulse motion-reduce:animate-none' : 'bg-muted-foreground')} aria-hidden />
-              <span className="hidden xl:inline">{status}</span>
-              {(status === 'Disconnected' || status.endsWith('needed')) && <span className="xl:hidden">{status === 'Disconnected' ? 'Offline' : 'Action needed'}</span>}
-            </button>
+            <IconButton label="Session inspector" size="sm" active={inspectorOpen} aria-expanded={inspectorOpen} className={TOUCH_ICON}
+              onClick={() => { setSessionMenuOpen(false); setContextModalOpen(false); setUsageModalOpen(false); onOpenInspector() }}>
+              <PanelRight className="w-4 h-4" />
+            </IconButton>
           )}
-          <IconButton
-            label="New Agent Chat"
-            size="xs"
-            className={TOUCH_ICON}
-            onClick={handleStartNewChat}
-          >
-            <Plus className="w-3.5 h-3.5" />
+          <IconButton label="Search transcript" size="sm" className={TOUCH_ICON} active={searchOpen} onClick={() => setSearchOpen((v) => !v)}>
+            <Search className="w-4 h-4" />
           </IconButton>
-
-          <IconButton
-            label="Search transcript"
-            size="xs"
-            className={TOUCH_ICON}
-            active={searchOpen}
-            onClick={() => setSearchOpen((o) => !o)}
-          >
-            <Search className="w-3.5 h-3.5" />
-          </IconButton>
-
-          <Button
-            size="xs"
-            variant="ghost"
-            className={TOUCH_BUTTON}
-            icon={<Terminal className="w-3 h-3" />}
-            onClick={() => void handleContinueInTerminal()}
-            title="Continue this conversation in Agent TUI Terminal"
-          >
-            CLI
-          </Button>
-
           <div className="relative" ref={sessionMenuRef}>
             <IconButton
               ref={menuTriggerRef}
               label="Session tools"
-              size="xs"
+              title={sessionMenuOpen ? '' : 'Session tools'}
+              size="sm"
               className={TOUCH_ICON}
               aria-haspopup="menu"
               aria-expanded={sessionMenuOpen}
               active={sessionMenuOpen}
               onClick={() => {
                 nativeBridge.haptic('light')
+                setContextModalOpen(false)
+                setUsageModalOpen(false)
                 setSessionMenuOpen((o) => !o)
               }}
             >
@@ -301,10 +270,17 @@ export function ChatHeader({ session, tab, onOpenInspector }: ChatHeaderProps) {
                 role="menu"
                 aria-label="Session tools"
                 onKeyDown={onMenuKeyDown}
-                className="absolute right-0 top-8 pointer-coarse:top-11 w-56 rounded-[12px] orca-popover p-1.5 z-40 animate-orca-in space-y-0.5"
+                className="absolute right-0 top-full mt-1.5 w-56 max-h-[65vh] overflow-y-auto orca-scroll rounded-xl bg-card border border-border shadow-lg p-1 z-40 space-y-0.5"
               >
+                <button type="button" role="menuitem" className={MENU_ITEM} onClick={() => { closeMenuAndRefocus(); handleStartNewChat() }}>
+                  <Plus className="w-3.5 h-3.5 text-muted-foreground shrink-0" /><span>New chat</span>
+                </button>
                 {sessionId && (
                   <>
+                    <button type="button" role="menuitem" className={MENU_ITEM} onClick={() => { closeMenuAndRefocus(); void handleContinueInTerminal() }}>
+                      <Terminal className="w-3.5 h-3.5 text-muted-foreground shrink-0" /><span>Continue in Agent TUI</span>
+                    </button>
+                    <div className="border-t border-border/70 my-1" />
                     <button
                       type="button"
                       onClick={() => {
@@ -328,18 +304,6 @@ export function ChatHeader({ session, tab, onOpenInspector }: ChatHeaderProps) {
                     >
                       <Plug className="w-3.5 h-3.5 text-muted-foreground shrink-0" />
                       <span>MCP Servers</span>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        openModalFromMenu()
-                        setUsageModalOpen(true)
-                      }}
-                      role="menuitem"
-                      className={MENU_ITEM}
-                    >
-                      <Gauge className="w-3.5 h-3.5 text-muted-foreground shrink-0" />
-                      <span>Account Usage</span>
                     </button>
                     <button
                       type="button"
@@ -391,6 +355,14 @@ export function ChatHeader({ session, tab, onOpenInspector }: ChatHeaderProps) {
             )}
           </div>
         </div>
+        <ContextUsageModal key={sessionId ?? tab.id} open={session.contextModalOpen} onClose={() => setContextModalOpen(false)}
+          usage={session.activeContextUsage} canCompact={session.canCompact} onCompact={session.handleCompactFromModal}
+          onRefresh={session.connected ? session.handleRefreshContext : undefined}
+          historical={session.contextIsHistorical} anchorRef={contextAnchor}
+          compactBlocked={!session.connected || session.streaming || reconnecting || session.busyAction || session.projection.pendingApprovals.length > 0 || session.projection.pendingQuestions.length > 0}
+          supportsInstructions={sessionOpts?.compactInstructions === true} />
+        <AccountUsageModal open={session.usageModalOpen} onClose={() => setUsageModalOpen(false)} sessionId={sessionId}
+          providerId={agentId} quota={quota} anchorRef={usageAnchor} />
       </div>
 
       {/* Pinned Thread Goal Banner — subtle neutral strip with crisp accent border */}
