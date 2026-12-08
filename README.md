@@ -70,6 +70,9 @@ Builds the shared web workstation bundle (`dist/web`), syncs it into `ios/OrcaIP
 ```bash
 pnpm build:mac
 # Equivalent to: bash scripts/build-ipad.sh --mac
+# Signed by default (automatic signing, team 76Y3RA785B; needs your Apple ID in Xcode → Settings → Accounts)
+# so the push entitlement is embedded. `--unsigned` skips signing, but notifications then fail
+# with "UNErrorDomain error 1" because macOS blocks notifications for unsigned builds.
 
 # Launch the built macOS app directly:
 open dist/macos-derived/Build/Products/Release/Orca.app

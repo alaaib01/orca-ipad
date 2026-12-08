@@ -269,10 +269,13 @@ export function PetAvatar({ character, state, size, hearts = 0 }: PetAvatarProps
         />
       )}
 
-      {character === 'orca' && <OrcaSvg state={state} />}
-      {character === 'claudino' && <ClaudinoSvg state={state} />}
-      {character === 'codex-bot' && <CodexBotSvg state={state} />}
-      {character === 'gremlin' && <GremlinSvg state={state} />}
+      {/* Thin theme-aware rim so light parts (belly, eyes) and dark bodies stay legible on any background */}
+      <div className="absolute inset-0 [filter:drop-shadow(0_0_0.75px_rgba(15,23,42,0.6))] dark:[filter:drop-shadow(0_0_0.75px_rgba(255,255,255,0.45))]">
+        {character === 'orca' && <OrcaSvg state={state} />}
+        {character === 'claudino' && <ClaudinoSvg state={state} />}
+        {character === 'codex-bot' && <CodexBotSvg state={state} />}
+        {character === 'gremlin' && <GremlinSvg state={state} />}
+      </div>
 
       {/* Status Micro-Badge */}
       {state === 'waiting' && (
@@ -281,7 +284,7 @@ export function PetAvatar({ character, state, size, hearts = 0 }: PetAvatarProps
         </span>
       )}
       {state === 'error' && (
-        <span className="absolute -top-0.5 right-0.5 w-6 h-6 rounded-full bg-destructive text-white font-bold text-xs flex items-center justify-center shadow-md ring-2 ring-background">
+        <span className="absolute -top-0.5 right-0.5 w-6 h-6 rounded-full bg-destructive text-destructive-foreground font-bold text-xs flex items-center justify-center shadow-md ring-2 ring-background">
           !
         </span>
       )}

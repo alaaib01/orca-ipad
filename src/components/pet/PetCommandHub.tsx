@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import {
   Activity,
   AppWindow,
@@ -120,6 +120,30 @@ export function PetCommandHub({
     }
   }, [open, tab]);
 
+  // Keep the hub inside the viewport: flip to the roomier side and cap height (content scrolls inside).
+  const rootRef = useRef<HTMLDivElement>(null);
+  const [fit, setFit] = useState<{ v: 'above' | 'below'; maxH: number } | null>(null);
+  useLayoutEffect(() => {
+    // The native floating window is sized around the hub by the NSPanel layout, so only clamp in-app.
+    if (!open || detached || document.documentElement.classList.contains('orca-floating-pet-root')) return;
+    const measure = () => {
+      const anchor = rootRef.current?.parentElement;
+      if (!anchor) return;
+      const r = anchor.getBoundingClientRect();
+      const margin = 12;
+      const above = r.top - margin - 10;
+      const below = window.innerHeight - r.bottom - margin - 10;
+      const want = alignVertical;
+      const preferred = want === 'above' ? above : below;
+      const other = want === 'above' ? below : above;
+      const v = preferred >= 360 || preferred >= other ? want : want === 'above' ? 'below' : 'above';
+      setFit({ v, maxH: Math.max(220, Math.min(520, v === 'above' ? above : below)) });
+    };
+    measure();
+    window.addEventListener('resize', measure);
+    return () => window.removeEventListener('resize', measure);
+  }, [open, detached, alignVertical]);
+
   if (!open) return null;
 
   const { petSettings, attentionItems, notifications, chat, vitals, timer, worktrees } = snapshot;
@@ -186,17 +210,18 @@ export function PetCommandHub({
   };
 
   const horizontalClass = alignHorizontal === 'right' ? 'right-0' : 'left-0';
-  const verticalClass = alignVertical === 'above' ? 'bottom-full mb-2.5' : 'top-full mt-2.5';
+  const verticalClass = (fit?.v ?? alignVertical) === 'above' ? 'bottom-full mb-2.5' : 'top-full mt-2.5';
 
   return (
     <div
+      ref={rootRef}
       onPointerDown={(e) => e.stopPropagation()}
       onMouseDown={(e) => e.stopPropagation()}
       className={cn(
         'z-50 w-[min(410px,calc(100vw-1rem))] rounded-[16px] orca-popover overflow-hidden flex flex-col animate-orca-in',
         detached ? 'relative' : cn('absolute', horizontalClass, verticalClass)
       )}
-      style={detached ? { width: 400, maxHeight: 500 } : { maxHeight: 520 }}
+      style={detached ? { width: 400, maxHeight: 500 } : { maxHeight: fit?.maxH ?? 520 }}
     >
       {/* Header */}
       <div className="flex items-center justify-between gap-2 px-3.5 py-2.5 border-b border-border bg-sidebar/80 shrink-0">

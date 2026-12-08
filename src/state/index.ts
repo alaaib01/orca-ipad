@@ -44,6 +44,15 @@ export {
 } from './aiCatalogStore'
 
 export {
+  parseAgentLaunchDefaults,
+  resolveAgentDefault,
+  type AgentLaunchDefault,
+  type AgentLaunchDefaults,
+  type ResolvedAgentDefault
+} from './agentLaunchDefaults'
+export { getAgentLaunchDefault, useAgentLaunchDefaults, useSeedAgentDefaults } from './useAgentLaunchDefaults'
+
+export {
   useUiStore,
   applyThemeToDocument,
   applyAppearanceToDocument,

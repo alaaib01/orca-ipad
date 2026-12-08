@@ -9,7 +9,7 @@ import {
   Terminal,
 } from 'lucide-react';
 import { agentApi, forkApi } from '@/rpc';
-import { useConnectionStore, useWorkspaceStore } from '@/state';
+import { useAgentLaunchDefaults, useConnectionStore, useWorkspaceStore } from '@/state';
 import { Badge, SegmentedControl } from '@/components/ui';
 import { PageFrame } from '../PageShell';
 import { ReviewSection } from './memory-maintenance/ReviewSection';
@@ -165,12 +165,17 @@ export function MemoryMaintenancePage() {
     [rawCatalogByAgent],
   );
 
+  // Saved per-agent default model (host `agentChoices.defaults`) wins over the built-in pick.
+  const agentDefault = useAgentLaunchDefaults(agent, 'chat');
   const selectedModel = useMemo(() => {
     const allowed = allowedModelsByAgent[agent];
     const current = selectedModelByAgent[agent];
-    if (current && allowed.includes(current)) return current;
-    return pickDefaultModel(agent, allowed);
-  }, [agent, allowedModelsByAgent, selectedModelByAgent]);
+    if (current && allowed.includes(current) && current !== pickDefaultModel(agent, allowed)) {
+      return current;
+    }
+    if (agentDefault.model && allowed.includes(agentDefault.model)) return agentDefault.model;
+    return current && allowed.includes(current) ? current : pickDefaultModel(agent, allowed);
+  }, [agent, allowedModelsByAgent, selectedModelByAgent, agentDefault.model]);
 
   // Load model catalogs for both Claude and Codex once connected / scope changes
   useEffect(() => {

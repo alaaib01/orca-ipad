@@ -17,7 +17,12 @@ import {
   AiModeDropdown,
   AiProviderModelPicker,
 } from '@/components/AiRunConfigPicker';
-import { deriveEffortState, getEffortsForModel, useAiCatalog } from '@/state';
+import {
+  deriveEffortState,
+  getEffortsForModel,
+  useAiCatalog,
+  useSeedAgentDefaults,
+} from '@/state';
 
 function PromptBlock({ prompt }: { prompt: string }) {
   const [expanded, setExpanded] = useState(false);
@@ -59,6 +64,10 @@ export function AutomationsPage() {
   const [newAgentId, setNewAgentId] = useState('claude');
   const [newModel, setNewModel] = useState('');
   const [newEffort, setNewEffort] = useState('');
+  const seedDefaults = useSeedAgentDefaults(newAgentId, 'chat', (d) => {
+    setNewModel(d.model);
+    setNewEffort(d.effort);
+  });
   const [newMode, setNewMode] = useState('');
   const [newRrule, setNewRrule] = useState('FREQ=DAILY;BYHOUR=9;BYMINUTE=0');
   const [newPrompt, setNewPrompt] = useState('');
@@ -156,8 +165,7 @@ export function AutomationsPage() {
       });
       setCreateOpen(false);
       setNewName('');
-      setNewModel('');
-      setNewEffort('');
+      seedDefaults.reseed();
       setNewMode('');
       setNewPrompt('');
       await load();
@@ -413,7 +421,10 @@ export function AutomationsPage() {
                   setNewModel('');
                 }}
                 model={newModel}
-                onModelChange={setNewModel}
+                onModelChange={(next) => {
+                  seedDefaults.markTouched();
+                  setNewModel(next);
+                }}
                 allowHostDefaultModel={true}
               />
             </div>
@@ -434,7 +445,10 @@ export function AutomationsPage() {
           <AiEffortSlider
             variant="inline"
             value={newEffort}
-            onChange={setNewEffort}
+            onChange={(next) => {
+              seedDefaults.markTouched();
+              setNewEffort(next);
+            }}
             includeDefault={true}
             choices={getEffortsForModel(selectedAutomationModel, 'chat')}
             defaultValue={deriveEffortState(selectedAutomationModel, 'chat').defaultEffort}

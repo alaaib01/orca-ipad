@@ -8,7 +8,13 @@ import {
   Sparkles,
   Terminal as TerminalIcon
 } from 'lucide-react'
-import { deriveEffortState, getEffortsForModel, useAiCatalog, useUiStore } from '@/state'
+import {
+  deriveEffortState,
+  getEffortsForModel,
+  useAiCatalog,
+  useSeedAgentDefaults,
+  useUiStore
+} from '@/state'
 import { nativeBridge } from '@/native/bridge'
 import { Badge, Button, IconButton, Modal, cn } from '@/components/ui'
 import {
@@ -48,6 +54,15 @@ export function AgentTerminalLauncher({
   const [selectedAgent, setSelectedAgent] = useState<string>(defaultAgentPref)
   const [model, setModel] = useState<string>('')
   const [effort, setEffort] = useState<string>('')
+  const seed = useSeedAgentDefaults(
+    selectedAgent,
+    'terminal',
+    (d) => {
+      setModel(d.model)
+      setEffort(d.effort)
+    },
+    open
+  )
   const [mode, setMode] = useState<string>('')
   const [prompt, setPrompt] = useState<string>('')
   const [promptDelivery, setPromptDelivery] = useState<'auto-submit' | 'draft'>('auto-submit')
@@ -257,7 +272,10 @@ export function AgentTerminalLauncher({
               showProviderList={false}
               showModelPicker={true}
               model={model}
-              onModelChange={setModel}
+              onModelChange={(next) => {
+                seed.markTouched()
+                setModel(next)
+              }}
               allowHostDefaultModel={true}
               worktreeSelector={worktreeSelector}
               worktreeId={worktreeId}
@@ -281,7 +299,10 @@ export function AgentTerminalLauncher({
         <AiEffortSlider
           variant="inline"
           value={effort}
-          onChange={setEffort}
+          onChange={(next) => {
+            seed.markTouched()
+            setEffort(next)
+          }}
           choices={effortChoices}
           defaultValue={deriveEffortState(selectedModelObj, 'terminal').defaultEffort}
           includeDefault={true}

@@ -4,6 +4,7 @@ import { nativeBridge } from '@/native/bridge';
 import { StatusDot, cn } from '@/components/ui';
 import { PetAvatar, type PetVisualState } from './PetAvatar';
 import { PetCommandHub } from './PetCommandHub';
+import { PetBubbleList, usePetBubbles } from './PetBubbleList';
 import type { PetHubTabId } from './petBridgeTypes';
 import { usePetHostController } from './usePetHostController';
 
@@ -16,7 +17,6 @@ export function DesktopPetOverlay() {
   const [hubTab, setHubTab] = useState<PetHubTabId>('chat');
   const [hovered, setHovered] = useState(false);
   const [sleeping, setSleeping] = useState(false);
-  const [dismissedIds, setDismissedIds] = useState<Set<string>>(() => new Set());
   const [dragDir, setDragDir] = useState<'left' | 'right' | null>(null);
   const [viewport, setViewport] = useState(() => ({
     w: typeof window !== 'undefined' ? window.innerWidth : 1280,
@@ -80,46 +80,10 @@ export function DesktopPetOverlay() {
     hovered,
   ]);
 
-  useEffect(() => {
-    const activeIds = new Set(attentionItems.map((i) => i.id));
-    setDismissedIds((prev) => {
-      let changed = false;
-      const next = new Set<string>();
-      for (const id of prev) {
-        if (activeIds.has(id)) next.add(id);
-        else changed = true;
-      }
-      return changed ? next : prev;
-    });
-  }, [attentionItems]);
-
-  // Auto-dismiss non-question notification bubbles after 8s; questions/approvals stay until answered.
-  // Keyed on a stable id string (not the per-render bubble array) so re-renders don't restart the timer.
+  // Working/done bubbles auto-dismiss after 3s (paused on hover); questions/approvals stay until answered.
   const bubblesVisible = petSettings.showBubbles && !hubOpen && !petSettings.peekMinimized;
-  const autoDismissKey = useMemo(
-    () =>
-      bubblesVisible
-        ? attentionItems
-            .filter((i) => !dismissedIds.has(i.id))
-            .slice(0, 2)
-            .filter((i) => i.kind !== 'waiting')
-            .map((i) => i.id)
-            .join('\n')
-        : '',
-    [bubblesVisible, attentionItems, dismissedIds]
-  );
-  useEffect(() => {
-    if (!autoDismissKey) return;
-    const ids = autoDismissKey.split('\n');
-    const timer = setTimeout(() => {
-      setDismissedIds((prev) => {
-        const next = new Set(prev);
-        for (const id of ids) next.add(id);
-        return next.size === prev.size ? prev : next;
-      });
-    }, 8_000);
-    return () => clearTimeout(timer);
-  }, [autoDismissKey]);
+  const { visible: visibleBubbles, dismiss: dismissBubble, setPaused: setBubblesPaused } =
+    usePetBubbles(attentionItems, bubblesVisible);
 
   // When native macOS Floating Desktop Pet NSPanel is active, only render there (no duplicate pet!)
   if (!petSettings.enabled || usingNativeFloatingWindow) {
@@ -155,10 +119,6 @@ export function DesktopPetOverlay() {
           : sleeping
             ? 'sleeping'
             : 'idle';
-
-  const visibleBubbles = bubblesVisible
-    ? attentionItems.filter((i) => !dismissedIds.has(i.id)).slice(0, 2)
-    : [];
 
   if (petSettings.peekMinimized) {
     return (
@@ -278,138 +238,17 @@ export function DesktopPetOverlay() {
             alignHorizontal === 'right' ? 'right-0' : 'left-0'
           )}
         >
-          {visibleBubbles.map((item) => (
-            <div
-              key={item.id}
-              className={cn(
-                'rounded-[12px] orca-popover px-3 py-2 space-y-1.5 animate-orca-in',
-                item.kind === 'waiting' && 'border border-warning/40'
-              )}
-            >
-              <div className="flex items-start justify-between gap-2">
-                <button
-                  type="button"
-                  onClick={() => handlers.onJumpToItem(item)}
-                  className="flex-1 min-w-0 text-left cursor-pointer"
-                >
-                  <div className="flex items-center gap-1.5">
-                    <StatusDot
-                      kind={
-                        item.kind === 'waiting'
-                          ? 'question'
-                          : item.kind === 'working'
-                            ? 'working'
-                            : 'connected'
-                      }
-                      pulse={item.kind !== 'done'}
-                      size="xs"
-                    />
-                    <span className="text-[11px] font-semibold text-foreground truncate">
-                      {item.kind === 'waiting'
-                        ? 'Needs input'
-                        : item.kind === 'working'
-                          ? 'Working'
-                          : 'Finished'}{' '}
-                      · {item.title}
-                    </span>
-                  </div>
-                  <div className="text-[10px] text-muted-foreground truncate mt-0.5">
-                    {item.waitingPrompt || item.subtitle}
-                  </div>
-                </button>
-                <button
-                  type="button"
-                  aria-label="Dismiss bubble"
-                  onClick={() =>
-                    setDismissedIds((prev) => {
-                      const next = new Set(prev);
-                      next.add(item.id);
-                      return next;
-                    })
-                  }
-                  className="p-0.5 rounded text-muted-foreground hover:text-foreground cursor-pointer shrink-0"
-                >
-                  <X className="w-3 h-3" />
-                </button>
-              </div>
-
-              <div className="flex items-center gap-1 flex-wrap">
-                {item.kind === 'waiting' && item.waitingKind === 'approval' && item.canAnswerInPet && (
-                  <>
-                    <button
-                      type="button"
-                      onClick={() => void handlers.onAnswerAttentionItem(item, '__approve__')}
-                      className="h-5 px-2 rounded-md bg-primary text-primary-foreground text-[10px] font-medium cursor-pointer"
-                    >
-                      Approve
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => void handlers.onAnswerAttentionItem(item, '__deny__')}
-                      className="h-5 px-2 rounded-md bg-destructive/15 text-destructive text-[10px] font-medium cursor-pointer"
-                    >
-                      Decline
-                    </button>
-                  </>
-                )}
-                {item.kind === 'waiting' && item.waitingKind === 'terminal' && item.canAnswerInPet && (
-                  <>
-                    <button
-                      type="button"
-                      onClick={() => void handlers.onAnswerAttentionItem(item, 'y')}
-                      className="h-5 px-2 rounded-md bg-primary text-primary-foreground text-[10px] font-medium cursor-pointer"
-                    >
-                      Yes (y)
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => void handlers.onAnswerAttentionItem(item, 'n')}
-                      className="h-5 px-2 rounded-md bg-destructive/15 text-destructive text-[10px] font-medium cursor-pointer"
-                    >
-                      No (n)
-                    </button>
-                  </>
-                )}
-                {item.kind === 'waiting' && item.canAnswerInPet && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      if (item.sessionId) {
-                        handlers.onAttachSessionInPet(item);
-                        setHubTab('chat');
-                      } else {
-                        setHubTab('inbox');
-                      }
-                      setHubOpen(true);
-                    }}
-                    className="h-5 px-2 rounded-md bg-ai-action/15 text-ai-action text-[10px] font-medium cursor-pointer"
-                  >
-                    Answer
-                  </button>
-                )}
-                {item.kind === 'working' && item.sessionId && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      handlers.onAttachSessionInPet(item);
-                      setHubTab('chat');
-                      setHubOpen(true);
-                    }}
-                    className="h-5 px-2 rounded-md bg-ai-action/15 text-ai-action text-[10px] font-medium cursor-pointer"
-                  >
-                    Watch in Pet
-                  </button>
-                )}
-                <button
-                  type="button"
-                  onClick={() => handlers.onJumpToItem(item)}
-                  className="h-5 px-2 rounded-md bg-surface border border-border text-foreground text-[10px] font-medium cursor-pointer"
-                >
-                  Open
-                </button>
-              </div>
-            </div>
-          ))}
+          <PetBubbleList
+            items={visibleBubbles}
+            handlers={handlers}
+            onDismiss={dismissBubble}
+            onPauseChange={setBubblesPaused}
+            onWatchInPet={(item) => {
+              handlers.onAttachSessionInPet(item);
+              setHubTab('chat');
+              setHubOpen(true);
+            }}
+          />
         </div>
       )}
 

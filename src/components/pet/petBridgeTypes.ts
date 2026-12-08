@@ -2,9 +2,11 @@ import type {
   AccentColorId,
   AiProviderInfo,
   AppSurfaceStyle,
+  AppearanceSettings,
   DesktopPetSettings,
   ThemePreference,
   TopLevelViewId,
+  UiStoreState,
 } from '@/state';
 import type { AgentSessionModelOption } from '@/rpc';
 
@@ -33,6 +35,25 @@ export interface PetWorktreeOption {
   cwd: string;
   repoName?: string;
   agentStatus?: string;
+}
+
+export interface PetPendingOption {
+  id: string;
+  label: string;
+  destructive: boolean;
+}
+
+/** What a waiting bubble needs to be answered inline. */
+export interface PetPendingDetail {
+  kind: 'approval' | 'question';
+  prompt: string;
+  options: PetPendingOption[];
+  allowFreeText: boolean;
+}
+
+export interface PetAnswerResult {
+  ok: boolean;
+  error?: string;
 }
 
 export interface PetChatMessage {
@@ -104,6 +125,9 @@ export interface FloatingPetSnapshot {
   theme: ThemePreference;
   surfaceStyle: AppSurfaceStyle;
   accentColor: AccentColorId;
+  /** Full appearance + terminal palette so the native floating window renders the same tokens as the app. */
+  appearanceSettings?: AppearanceSettings;
+  terminalSettings?: UiStoreState['terminalSettings'];
   connectionStatus: string;
   petSettings: DesktopPetSettings;
   defaultAgent: string;
@@ -149,7 +173,12 @@ export interface PetActionHandlers {
   }>;
   onJumpToItem: (item: PetAttentionItem) => void;
   onAttachSessionInPet: (item: PetAttentionItem) => void;
-  onAnswerAttentionItem: (item: PetAttentionItem, answer: string) => Promise<void> | void;
+  onAnswerAttentionItem: (
+    item: PetAttentionItem,
+    answer: string
+  ) => Promise<PetAnswerResult | void> | PetAnswerResult | void;
+  /** Loads the pending approval/question of a waiting item (null when it can't be answered inline). */
+  onLoadPendingDetail: (item: PetAttentionItem) => Promise<PetPendingDetail | null>;
   onLaunchView: (view: TopLevelViewId) => void;
   onLaunchNewTerminal: (initialCommand?: string) => void;
   onLaunchNewMainChat: () => void;

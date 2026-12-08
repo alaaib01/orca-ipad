@@ -29,11 +29,14 @@ import type {
   PetChatConfigPatch,
   PetChatMessage,
   PetChatSnapshot,
+  PetAnswerResult,
   PetFocusTimerState,
   PetHostVitals,
   PetNotificationItem,
+  PetPendingDetail,
   PetWorktreeOption,
 } from './petBridgeTypes';
+import { buildPendingDetail, PET_OPTION_ANSWER_PREFIX } from './petInline';
 
 function formatBytesShort(bytes?: number): string | undefined {
   if (!bytes || !Number.isFinite(bytes) || bytes <= 0) return undefined;
@@ -88,6 +91,8 @@ export function usePetHostController(): PetHostControllerResult {
   const theme = useUiStore((s) => s.theme);
   const surfaceStyle = useUiStore((s) => s.appearanceSettings.surfaceStyle);
   const accentColor = useUiStore((s) => s.appearanceSettings.accentColor);
+  const appearanceSettings = useUiStore((s) => s.appearanceSettings);
+  const terminalSettings = useUiStore((s) => s.terminalSettings);
   const petSettings = useUiStore((s) => s.petSettings);
   const updatePetSettings = useUiStore((s) => s.updatePetSettings);
   const addPetXp = useUiStore((s) => s.addPetXp);
@@ -1095,10 +1100,24 @@ export function usePetHostController(): PetHostControllerResult {
   );
 
   // Answer ANY waiting session directly from a Floating Bubble or Inbox card (structured chat OR CLI terminal!)
+  const handleLoadPendingDetail = useCallback(
+    async (item: PetAttentionItem): Promise<PetPendingDetail | null> => {
+      if (!item.sessionId || item.terminalId) return null;
+      try {
+        const hist = await agentApi.history(item.sessionId, 'tail', undefined, 30);
+        const rawItems = Array.isArray(hist?.page?.items) ? hist.page.items : [];
+        return buildPendingDetail(projectJournalItems(rawItems));
+      } catch {
+        return null;
+      }
+    },
+    []
+  );
+
   const handleAnswerAttentionItem = useCallback(
-    async (item: PetAttentionItem, answer: string) => {
+    async (item: PetAttentionItem, answer: string): Promise<PetAnswerResult | void> => {
       const clean = answer.trim();
-      if (!clean) return;
+      if (!clean) return { ok: false, error: 'Empty answer' };
 
       // Case A: Remote CLI terminal PTY waiting for input
       if (item.terminalId) {
@@ -1106,10 +1125,12 @@ export function usePetHostController(): PetHostControllerResult {
           await terminalApi.send(item.terminalId, `${clean}\r`);
           clearWaitingNotificationForKey(item.id);
           nativeBridge.haptic('success');
+          return { ok: true };
         } catch (err) {
-          setChatError(err instanceof Error ? err.message : 'Failed to send reply to terminal');
+          const error = err instanceof Error ? err.message : 'Failed to send reply to terminal';
+          setChatError(error);
+          return { ok: false, error };
         }
-        return;
       }
 
       // Case B: Structured remote agent session
@@ -1121,7 +1142,19 @@ export function usePetHostController(): PetHostControllerResult {
           const pendingApp = proj.pendingApprovals[0];
           const pendingQ = proj.pendingQuestions[0];
 
-          if (pendingApp && (clean === '__approve__' || clean === '__deny__')) {
+          if (pendingApp && clean.startsWith(PET_OPTION_ANSWER_PREFIX)) {
+            const optionId = clean.slice(PET_OPTION_ANSWER_PREFIX.length);
+            if (!pendingApp.options.some((o) => o.id === optionId)) {
+              return { ok: false, error: 'This approval is no longer pending' };
+            }
+            await agentApi.respondToApproval({
+              sessionId: item.sessionId,
+              itemId: pendingApp.itemId,
+              expectedRevision: pendingApp.revision,
+              optionId,
+              expectedRuntimeFence: hist?.fence ?? 1,
+            });
+          } else if (pendingApp && (clean === '__approve__' || clean === '__deny__')) {
             const wantDeny = clean === '__deny__';
             const opt =
               pendingApp.options.find((o) =>
@@ -1166,10 +1199,14 @@ export function usePetHostController(): PetHostControllerResult {
 
           clearWaitingNotificationForKey(item.id);
           nativeBridge.haptic('success');
+          return { ok: true };
         } catch (err) {
-          setChatError(err instanceof Error ? err.message : 'Failed to answer agent');
+          const error = err instanceof Error ? err.message : 'Failed to answer agent';
+          setChatError(error);
+          return { ok: false, error };
         }
       }
+      return { ok: false, error: 'Open the session to answer' };
     },
     [clearWaitingNotificationForKey]
   );
@@ -1382,6 +1419,7 @@ export function usePetHostController(): PetHostControllerResult {
       onJumpToItem: handleJumpToItem,
       onAttachSessionInPet: handleAttachSessionInPet,
       onAnswerAttentionItem: handleAnswerAttentionItem,
+      onLoadPendingDetail: handleLoadPendingDetail,
       onLaunchView: handleLaunchView,
       onLaunchNewTerminal: handleLaunchNewTerminal,
       onLaunchNewMainChat: handleLaunchNewMainChat,
@@ -1408,6 +1446,7 @@ export function usePetHostController(): PetHostControllerResult {
       handleJumpToItem,
       handleAttachSessionInPet,
       handleAnswerAttentionItem,
+      handleLoadPendingDetail,
       handleLaunchView,
       handleLaunchNewTerminal,
       handleLaunchNewMainChat,
@@ -1426,6 +1465,8 @@ export function usePetHostController(): PetHostControllerResult {
       theme,
       surfaceStyle,
       accentColor,
+      appearanceSettings,
+      terminalSettings,
       connectionStatus,
       petSettings,
       defaultAgent,
@@ -1444,6 +1485,8 @@ export function usePetHostController(): PetHostControllerResult {
       theme,
       surfaceStyle,
       accentColor,
+      appearanceSettings,
+      terminalSettings,
       connectionStatus,
       petSettings,
       defaultAgent,
@@ -1534,11 +1577,18 @@ export function usePetHostController(): PetHostControllerResult {
               reply({ ok: true });
               break;
             case 'answerAttention':
-              await h.onAnswerAttentionItem(
-                action.item as PetAttentionItem,
-                String(action.answer ?? '')
+              reply(
+                (await h.onAnswerAttentionItem(
+                  action.item as PetAttentionItem,
+                  String(action.answer ?? '')
+                )) ?? { ok: true }
               );
-              reply({ ok: true });
+              break;
+            case 'loadPending':
+              reply({
+                ok: true,
+                detail: await h.onLoadPendingDetail(action.item as PetAttentionItem),
+              });
               break;
             case 'respondApproval':
               await h.onRespondApproval(

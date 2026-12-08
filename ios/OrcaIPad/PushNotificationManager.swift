@@ -104,6 +104,18 @@ final class PushNotificationManager: NSObject, UNUserNotificationCenterDelegate 
             DispatchQueue.main.async {
                 guard let self else { return }
                 if let error {
+                    let ns = error as NSError
+                    if ns.domain == UNErrorDomain && ns.code == UNError.Code.notificationsNotAllowed.rawValue {
+                        // Raised when the binary is unsigned/ad-hoc signed and lacks the push entitlement.
+                        let hint = NSError(
+                            domain: "OrcaPush",
+                            code: 2,
+                            userInfo: [NSLocalizedDescriptionKey: "push_unavailable: This build is not code-signed with the push entitlement, so the system blocks notifications. Rebuild signed (scripts/build-ipad.sh --mac, without --unsigned) and relaunch."]
+                        )
+                        self.lastError = hint.localizedDescription
+                        completion(.failure(hint))
+                        return
+                    }
                     self.lastError = error.localizedDescription
                     completion(.failure(error))
                     return

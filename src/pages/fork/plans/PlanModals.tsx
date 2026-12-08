@@ -13,7 +13,7 @@ import {
 import type { RepoSummary } from '@/rpc';
 import { Badge, Button, Modal, SegmentedControl, cn } from '@/components/ui';
 import { MarkdownEditor } from '@/components/MarkdownEditor';
-import { deriveEffortState, useAiCatalog } from '@/state';
+import { deriveEffortState, getAgentLaunchDefault, useAiCatalog } from '@/state';
 import {
   AiEffortSlider,
   AiModeDropdown,
@@ -1011,8 +1011,14 @@ export function RunPlanModal({
       '';
     const found = presets.find((p) => p.id === defaultId);
     setPresetId(found ? found.id : '');
-    setAgent(initialAgent || found?.agent || 'claude');
-    setModel(sanitizeModelForCeiling(found?.model || 'claude-sonnet-5-5') || 'claude-sonnet-5-5');
+    const nextAgent = initialAgent || found?.agent || 'claude';
+    setAgent(nextAgent);
+    // Preset model wins; otherwise the agent's saved default, then the ceiling model.
+    setModel(
+      sanitizeModelForCeiling(
+        found?.model || getAgentLaunchDefault(nextAgent).model || 'claude-sonnet-5-5'
+      ) || 'claude-sonnet-5-5'
+    );
     setSurface('agent-session');
     setPrompt(interpolateFor(found));
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -1144,7 +1150,7 @@ export function RunPlanModal({
               providerId={agent}
               onProviderChange={(next) => {
                 setAgent(next);
-                setModel('');
+                setModel(sanitizeModelForCeiling(getAgentLaunchDefault(next).model));
               }}
               model={model}
               onModelChange={setModel}

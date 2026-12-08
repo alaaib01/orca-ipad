@@ -9,6 +9,7 @@ import {
   type RegisteredStructuredAgent
 } from '@/rpc'
 import { useConnectionStore } from './connectionStore'
+import { parseAgentLaunchDefaults, type AgentLaunchDefaults } from './agentLaunchDefaults'
 
 export interface AiProviderInfo {
   id: string
@@ -373,8 +374,11 @@ export interface AiCatalogStoreState {
   hostDefaultAgent: string | null
   hostPermissionDefault: OrcaPermissionChoice | null
   hostPermissionOverrides: Record<string, OrcaPermissionChoice>
+  /** Per-agent default model/effort mirrored from the host (`agentChoices.defaults`). */
+  hostLaunchChoices: AgentLaunchDefaults
   lastLoadedAt: number | null
 
+  setHostLaunchChoices: (choices: AgentLaunchDefaults) => void
   refreshProviders: (opts?: { forceRefresh?: boolean; worktreeId?: string }) => Promise<void>
   ensureModels: (
     providerId: string,
@@ -398,7 +402,10 @@ export const useAiCatalogStore = create<AiCatalogStoreState>((set, get) => ({
   hostDefaultAgent: null,
   hostPermissionDefault: null,
   hostPermissionOverrides: {},
+  hostLaunchChoices: {},
   lastLoadedAt: null,
+
+  setHostLaunchChoices: (choices) => set({ hostLaunchChoices: choices }),
 
   refreshProviders: async (opts) => {
     const connStatus = useConnectionStore.getState().status
@@ -472,6 +479,11 @@ export const useAiCatalogStore = create<AiCatalogStoreState>((set, get) => ({
         }
       }
 
+      let hostLaunchChoices = get().hostLaunchChoices
+      if (launchSettingsRes.status === 'fulfilled' && launchSettingsRes.value?.settings) {
+        hostLaunchChoices = parseAgentLaunchDefaults(launchSettingsRes.value.settings)
+      }
+
       const chatSupportedSet = new Set<string>()
       const structuredCapabilities = new Map<string, RegisteredStructuredAgent['capabilities']>()
       if (chatAgentsRes.status === 'fulfilled' && Array.isArray(chatAgentsRes.value)) {
@@ -535,6 +547,7 @@ export const useAiCatalogStore = create<AiCatalogStoreState>((set, get) => ({
         hostDefaultAgent,
         hostPermissionDefault,
         hostPermissionOverrides,
+        hostLaunchChoices,
         lastLoadedAt: Date.now()
       })
     } finally {
@@ -655,6 +668,7 @@ export const useAiCatalogStore = create<AiCatalogStoreState>((set, get) => ({
       hostDefaultAgent: null,
       hostPermissionDefault: null,
       hostPermissionOverrides: {},
+      hostLaunchChoices: {},
       lastLoadedAt: null
     })
 }))

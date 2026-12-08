@@ -2678,6 +2678,13 @@ export type AgentLaunchSettingsMutationPayload =
   | { type: 'command'; agent: string; value: string }
   | { type: 'arguments'; agent: string; value: string }
   | { type: 'user-arguments'; agent: string; value: string }
+  | {
+      type: 'launch-choices'
+      agent: string
+      /** model: string|null (null clears); options.effort: string|null (null clears). */
+      patch?: { model?: string | null; options?: Record<string, string | null> }
+      userArgs?: string
+    }
   | { type: 'environment-set'; agent: string; name: string; value: string }
   | { type: 'environment-remove'; agent: string; name: string }
 

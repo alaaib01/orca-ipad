@@ -196,21 +196,27 @@ function findFirstLeafPaneId(node: SplitNode): string {
   return findFirstLeafPaneId(node.first)
 }
 
-function hostIdentityKey(item: {
+/**
+ * Every identity a tab can be reported under. A tab created locally or via
+ * `terminal.list` has no `hostTabId`, while the session snapshot reports it
+ * with one, so dismissing a single key lets the other source resurrect it.
+ */
+function hostIdentityKeys(item: {
   hostTabId?: string
   terminalId?: string
   sessionId?: string
   kind: PaneTabKind
   filePath?: string
   staged?: boolean
-}): string | null {
-  if (item.hostTabId) return `ht:${item.hostTabId}`
-  if (item.kind === 'terminal' && item.terminalId) return `term:${item.terminalId}`
-  if (item.kind === 'agent-session' && item.sessionId) return `chat:${item.sessionId}`
+}): string[] {
+  const keys: string[] = []
+  if (item.hostTabId) keys.push(`ht:${item.hostTabId}`)
+  if (item.kind === 'terminal' && item.terminalId) keys.push(`term:${item.terminalId}`)
+  if (item.kind === 'agent-session' && item.sessionId) keys.push(`chat:${item.sessionId}`)
   if ((item.kind === 'editor' || item.kind === 'diff') && item.filePath) {
-    return `file:${item.kind}:${item.staged ? 's' : 'u'}:${item.filePath}`
+    keys.push(`file:${item.kind}:${item.staged ? 's' : 'u'}:${item.filePath}`)
   }
-  return null
+  return keys
 }
 
 function tabMatchesHostInput(tab: PaneTab, incoming: SyncedHostTabInput): boolean {
@@ -270,8 +276,7 @@ function reconcileWorkspaceSnapshot(
   let firstSyncedTabId: string | null = null
 
   for (const incoming of hostTabs) {
-    const key = hostIdentityKey(incoming)
-    if (key && dismissed.has(key)) continue
+    if (hostIdentityKeys(incoming).some((k) => dismissed.has(k))) continue
 
     // Find an existing tab anywhere across this workspace's panes
     let foundPaneId: string | null = null
@@ -541,9 +546,9 @@ export const useWorkbenchStore = create<WorkbenchStoreState>((set, get) => ({
 
     const id = nextId('tab')
     const newTab: PaneTab = { ...tabInput, id }
-    const key = hostIdentityKey(newTab)
-    const nextDismissed = key
-      ? state.dismissedHostKeys.filter((k) => k !== key)
+    const reopened = hostIdentityKeys(newTab)
+    const nextDismissed = reopened.length
+      ? state.dismissedHostKeys.filter((k) => !reopened.includes(k))
       : state.dismissedHostKeys
 
     set({
@@ -569,11 +574,10 @@ export const useWorkbenchStore = create<WorkbenchStoreState>((set, get) => ({
     if (index === -1) return
 
     const closing = tabs[index]!
-    const dismissedKey = hostIdentityKey(closing)
-    const nextDismissed =
-      dismissedKey && !state.dismissedHostKeys.includes(dismissedKey)
-        ? [...state.dismissedHostKeys, dismissedKey]
-        : state.dismissedHostKeys
+    const nextDismissed = [
+      ...state.dismissedHostKeys,
+      ...hostIdentityKeys(closing).filter((k) => !state.dismissedHostKeys.includes(k))
+    ]
 
     const nextTabs = tabs.filter((t) => t.id !== tabId)
     const nextActiveByPane = { ...state.activeTabByPane }

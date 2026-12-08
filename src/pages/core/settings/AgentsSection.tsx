@@ -14,7 +14,13 @@ import {
   Terminal,
   Trash2,
 } from 'lucide-react';
-import { useUiStore } from '@/state';
+import {
+  useUiStore,
+  useAiCatalogStore,
+  useAgentLaunchDefaults,
+  parseAgentLaunchDefaults,
+  type AgentLaunchDefault,
+} from '@/state';
 import { agentLaunchApi, type AgentPermissionChoice } from '@/rpc';
 import { nativeBridge } from '@/native/bridge';
 import { Badge, Button, SegmentedControl, cn } from '@/components/ui';
@@ -322,6 +328,74 @@ function AgentConfigRow({
   );
 }
 
+function DefaultModelEffortRow({
+  agentId,
+  label,
+  saved,
+  disabled,
+  onMutate,
+}: {
+  agentId: string;
+  label: string;
+  saved: AgentLaunchDefault | undefined;
+  disabled: boolean;
+  onMutate: HostSettingsController['mutateAgentLaunch'];
+}) {
+  const resolved = useAgentLaunchDefaults(agentId, 'chat');
+  const hasSaved = Boolean(saved?.model || saved?.effort);
+  // Show the saved (validated) value; an invalid saved value falls back to host default.
+  const model = hasSaved ? resolved.model : '';
+  const effort = hasSaved ? resolved.effort : '';
+
+  const save = (patch: { model?: string | null; options?: Record<string, string | null> }, what: string) =>
+    void onMutate({ type: 'launch-choices', agent: agentId, patch }, `${label} ${what}`);
+
+  return (
+    <div className="px-4 py-3 space-y-1.5">
+      <div className="flex items-center justify-between gap-3">
+        <span className="text-xs font-semibold text-foreground">{label}</span>
+        <div className="flex items-center gap-2">
+          <AiProviderModelPicker
+            variant="field"
+            providerId={agentId}
+            providerLocked
+            showProviderList={false}
+            surface="chat"
+            model={model}
+            effort={effort}
+            includeDefaultEffort
+            hostDefaultModelLabel="Use agent default"
+            disabled={disabled}
+            onModelChange={(next) =>
+              save(
+                { model: next || null, options: { effort: null } },
+                'default model'
+              )
+            }
+            onEffortChange={(next) =>
+              save({ options: { effort: next || null } }, 'default effort')
+            }
+            className="w-56"
+          />
+          <Button
+            size="xs"
+            variant="secondary"
+            disabled={disabled || !hasSaved}
+            onClick={() =>
+              save({ model: null, options: { effort: null } }, 'default cleared')
+            }
+          >
+            Use agent default
+          </Button>
+        </div>
+      </div>
+      {resolved.warning && hasSaved && (
+        <p className="text-[11px] text-warning leading-snug">{resolved.warning}</p>
+      )}
+    </div>
+  );
+}
+
 // Same choices and default as orca-new (shared/native-chat/settings/native-chat-idle-stop.ts); 0 = never.
 export const IDLE_STOP_CHOICES: readonly number[] = [15, 30, 60, 120, 240, 480, 1440, 0];
 export const IDLE_STOP_DEFAULT_MINUTES = 30;
@@ -491,6 +565,16 @@ export function AgentsSection({ ctrl }: { ctrl: HostSettingsController }) {
     }));
   }, [installedAgents]);
 
+  const launchDefaults = useMemo(() => parseAgentLaunchDefaults(agentLaunch), [agentLaunch]);
+  const setHostLaunchChoices = useAiCatalogStore((s) => s.setHostLaunchChoices);
+  // Keep the shared store (used by every picker/launcher) in step with the host after a save.
+  useEffect(() => {
+    setHostLaunchChoices(launchDefaults);
+  }, [launchDefaults, setHostLaunchChoices]);
+  const defaultRows = agentRows.filter(
+    (a) => !disabledAgents.has(a.id) && (a.installed || a.id === hostDefaultAgent)
+  );
+
   return (
     <div className="space-y-5">
       <SectionHeader
@@ -549,6 +633,27 @@ export function AgentsSection({ ctrl }: { ctrl: HostSettingsController }) {
             />
           }
         />
+      </SettingCard>
+
+      {/* Default model & effort per agent */}
+      <SettingCard
+        title="Default model & effort"
+        description="Preselected for new chats, terminals, automations and pickers. Stored on the host, which also applies it to launches. Existing sessions keep their own model."
+      >
+        {defaultRows.length === 0 ? (
+          <p className="px-4 py-3 text-[11px] text-muted-foreground">No enabled agents detected.</p>
+        ) : (
+          defaultRows.map((a) => (
+            <DefaultModelEffortRow
+              key={a.id}
+              agentId={a.id}
+              label={a.label}
+              saved={launchDefaults[a.id]}
+              disabled={saving}
+              onMutate={mutateAgentLaunch}
+            />
+          ))
+        )}
       </SettingCard>
 
       {/* Global Permission Mode */}

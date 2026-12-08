@@ -8,6 +8,7 @@ import {
   resolveWorktreeSelector,
   useAiCatalog,
   useConnectionStore,
+  useSeedAgentDefaults,
   useUiStore,
   useWorkbenchStore,
   useWorkspaceStore,
@@ -208,6 +209,16 @@ export function useAgentChatSession({ paneId, tab }: UseAgentChatSessionArgs) {
   )
   const [effort, setEffort] = useState<string>(() =>
     typeof tab.metadata?.effort === 'string' && tab.metadata.effort ? tab.metadata.effort : 'medium'
+  )
+  // A brand-new chat starts from the agent's saved default model/effort (host `agentChoices.defaults`).
+  const seedDefaults = useSeedAgentDefaults(
+    agentId,
+    'chat',
+    (d) => {
+      if (d.model) setModel(d.model)
+      if (d.effort) setEffort(d.effort)
+    },
+    !tab.sessionId && !tab.metadata?.model
   )
   const [interactionMode, setInteractionMode] = useState<'default' | 'plan'>(() =>
     tab.metadata?.permissionMode === 'plan' ? 'plan' : 'default'
@@ -1159,6 +1170,7 @@ export function useAgentChatSession({ paneId, tab }: UseAgentChatSessionArgs) {
   }
 
   const handleOptionChange = async (key: string, value: string) => {
+    if (key === 'model' || key === 'effort') seedDefaults.markTouched()
     if (key === 'model') setModel(value)
     if (key === 'effort') setEffort(value)
     if (key === 'interactionMode') setInteractionMode(value as 'default' | 'plan')

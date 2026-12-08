@@ -10,7 +10,7 @@ import {
   X,
 } from 'lucide-react';
 import { forkApi } from '@/rpc';
-import { useAiCatalogStore, useWorkspaceStore } from '@/state';
+import { useAiCatalogStore, useSeedAgentDefaults, useWorkspaceStore } from '@/state';
 import { nativeBridge } from '@/native/bridge';
 import { Badge, Button, ErrorBanner, IconButton, cn } from './ui';
 import { AiProviderModelPicker } from './AiRunConfigPicker';
@@ -88,6 +88,9 @@ export function PromptRefinerPopover({
   const [targetModel, setTargetModel] = useState(() =>
     defaultTargetModelForAgent(defaultTargetAgent)
   );
+  const seedDefaults = useSeedAgentDefaults(targetProvider, 'chat', (d) => {
+    if (d.model) setTargetModel(d.model);
+  });
   const [refinedPrompt, setRefinedPrompt] = useState('');
   const [assumptions, setAssumptions] = useState<string[]>([]);
   const [tweakText, setTweakText] = useState('');
@@ -245,7 +248,10 @@ export function PromptRefinerPopover({
               setTargetModel(firstId);
             }}
             model={targetModel}
-            onModelChange={(m) => setTargetModel(m || defaultTargetModelForAgent(targetProvider))}
+            onModelChange={(m) => {
+              seedDefaults.markTouched();
+              setTargetModel(m || defaultTargetModelForAgent(targetProvider));
+            }}
             allowHostDefaultModel={false}
           />
           {placement !== 'inline' && (

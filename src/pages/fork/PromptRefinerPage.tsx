@@ -4,6 +4,7 @@ import { forkApi } from '@/rpc';
 import {
   useAiCatalogStore,
   useConnectionStore,
+  useSeedAgentDefaults,
   useUiStore,
   useWorkbenchStore,
   useWorkspaceStore,
@@ -30,6 +31,9 @@ export function PromptRefinerPage() {
   const [roughPrompt, setRoughPrompt] = useState('');
   const [targetProvider, setTargetProvider] = useState('claude');
   const [targetModel, setTargetModel] = useState('claude-sonnet-5-5');
+  const seedDefaults = useSeedAgentDefaults(targetProvider, 'chat', (d) => {
+    if (d.model) setTargetModel(d.model);
+  });
   const [refinedOutput, setRefinedOutput] = useState('');
   const [assumptions, setAssumptions] = useState<string[]>([]);
   const [history, setHistory] = useState<PromptRevision[]>([]);
@@ -149,7 +153,10 @@ export function PromptRefinerPage() {
                     if (firstId) setTargetModel(firstId);
                   }}
                   model={targetModel}
-                  onModelChange={(m) => setTargetModel(m || 'claude-sonnet-5-5')}
+                  onModelChange={(m) => {
+                    seedDefaults.markTouched();
+                    setTargetModel(m || 'claude-sonnet-5-5');
+                  }}
                   allowHostDefaultModel={false}
                   worktreeId={activeWorktreeId ?? undefined}
                 />
