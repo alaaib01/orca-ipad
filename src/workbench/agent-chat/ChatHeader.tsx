@@ -211,14 +211,19 @@ export function ChatHeader({ session, tab }: ChatHeaderProps) {
           )}
 
           {sessionId && (
-            <IconButton
-              label="Account usage"
-              size="xs"
-              className={TOUCH_ICON}
+            <button
+              type="button"
+              aria-label="Account usage"
+              title="Account usage"
+              className={cn(
+                'h-7 px-2 rounded-[8px] border border-border bg-card text-[11px] inline-flex items-center gap-1 text-muted-foreground hover:text-foreground cursor-pointer',
+                TOUCH_BUTTON
+              )}
               onClick={() => setUsageModalOpen(true)}
             >
-              <Activity className="w-3.5 h-3.5" />
-            </IconButton>
+              <Activity className="w-3 h-3 shrink-0" aria-hidden />
+              <span className="hidden lg:inline">Usage</span>
+            </button>
           )}
 
           <IconButton
