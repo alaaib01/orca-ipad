@@ -11,6 +11,7 @@ import importlib.util
 import json
 import os
 import shutil
+import subprocess
 import tarfile
 import tempfile
 import unittest
@@ -389,6 +390,46 @@ class BackendTest(unittest.TestCase):
         store_mod.migrate()
         self.assertEqual(self.call("overview")["error"]["code"], "store_empty")
         self.assertFalse(self.ok("status")["store"]["imported"])
+
+    def test_transition_script_moves_and_deletes_the_checkout(self) -> None:
+        self.cluster.reset()
+        base = Path(self.tmp.name)
+        home = base / "fresh-home"
+        home.mkdir()
+        source = base / "old-ai-setup"
+        make_fake_ai_setup(source)
+        config = json.loads(RULE_SETS)
+        config["assignments"].append({"workspace": "ai-setup", "project": "ai-setup",
+                                      "path": str(source.resolve()), "sets": ["agent-core"]})
+        (source / "rule-sets" / "rule-sets.json").write_text(json.dumps(config, indent=2) + "\n")
+        env = {**os.environ, "HOME": str(home)}
+        script = ["bash", str(HERE / "move-ai-setup-to-db.sh"), "--source", str(source), "--skip-orca"]
+        first = subprocess.run(script, env=env, capture_output=True, text=True, timeout=300)
+        self.assertEqual(first.returncode, 0, first.stdout + first.stderr)
+        self.assertTrue(source.is_dir())
+        self.assertIn("published as release 2", first.stdout)
+        (home / ".zshrc").write_text(f"alias up='{source.resolve()}/setup.sh install --global'\n")
+        (home / ".codex").mkdir()
+        (home / ".codex" / "config.toml").write_text(f'[projects."{source.resolve()}"]\n')
+        blocked = subprocess.run(script + ["--delete-repo", "--yes"], env=env, capture_output=True, text=True,
+                                 timeout=300)
+        self.assertEqual(blocked.returncode, 1, blocked.stdout)
+        self.assertIn("uses it (update before deleting)", blocked.stdout)
+        self.assertTrue(source.is_dir())
+        (home / ".zshrc").unlink()
+        again = subprocess.run(script + ["--delete-repo", "--yes"], env=env, capture_output=True, text=True,
+                               timeout=300)
+        self.assertEqual(again.returncode, 0, again.stdout + again.stderr)
+        self.assertIn("already imported: the latest release is 2", again.stdout)
+        self.assertIn("lists it (harmless once deleted)", again.stdout)
+        self.assertFalse(source.exists())
+        backend = home / ".local/state/ai-setup/app"
+        self.assertEqual(len(list((backend / "backups").glob("ai-setup-repo-*.tar.gz"))), 1)
+        os.environ["HOME"] = str(home)
+        status = helper.execute({"id": "t", "op": "status", "params": {}, "root": str(backend)})["result"]
+        self.assertEqual((status["store"]["release"]["id"], status["store"]["installedRelease"]), (2, 2))
+        overview = helper.execute({"id": "t", "op": "overview", "params": {}, "root": str(backend)})["result"]
+        self.assertEqual([a["path"] for a in overview["config"]["assignments"]], ["/tmp/repo-p"])
 
 
 if __name__ == "__main__":

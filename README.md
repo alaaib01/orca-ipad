@@ -153,6 +153,11 @@ page guides each one:
 3. **Import**: point it at the old ai-setup folder (default `/Volumes/dev/ai-setup`). It becomes release 1.
 4. **Install global** from the Overview tab. After that the old ai-setup folder can be deleted (see below).
 
+Or do the whole move in one command on the host, from this checkout:
+`bash host-helper/move-ai-setup-to-db.sh --owner <owner> [--delete-repo]`. It deploys the backend, creates the tables,
+imports, retires the repo's own assignment, installs global, adds the backend home to Orca and, with `--delete-repo`,
+backs the old folder up and deletes it (details in [host-helper/README.md](./host-helper/README.md)).
+
 Optional: **Backend → Install service** for answers in under 1 s. Without the service, each request opens a host
 terminal for 2–3 s.
 

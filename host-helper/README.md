@@ -24,6 +24,32 @@ The tables sit in schema `agent_store` of `orca_agent_store`, next to orca-util'
 everything else the backend connects as `orca_app`, with orca-util's settings (`ORCA_UTIL_PGHOST`, `ORCA_UTIL_PGPORT`,
 `ORCA_UTIL_DATABASE`) and its credentials file (`~/.config/orca-agent-store/credentials.env`).
 
+## Moving ai-setup in one command
+
+`move-ai-setup-to-db.sh` does the whole move from the old Git checkout on the host. Run it from the orca-ipad checkout
+the app was built from, so the deployed backend matches the app:
+
+```sh
+bash host-helper/move-ai-setup-to-db.sh --owner <agent-store owner role>   # move; the folder stays
+bash host-helper/move-ai-setup-to-db.sh --delete-repo                      # later: back the folder up, delete it
+```
+
+Its steps, each skipped when already done (so it is safe to run again):
+
+1. Deploy the backend to `~/.local/state/ai-setup/app/bin/`.
+2. Create the tables as the owner (`--owner`, or `ORCA_UTIL_MIGRATE_USER`; `ORCA_UTIL_MIGRATE_PASSWORD` if needed).
+3. Import the checkout (`--source`, default `/Volumes/dev/ai-setup`) as release 1. It refuses a checkout with
+   uncommitted changes.
+4. Retire the checkout's own repo assignment: uninstall its repo install, remove the assignment and publish. It refuses
+   while the draft has unpublished changes.
+5. Install global from the latest release.
+6. Add the backend home to Orca as a folder project (`orca repo add`; `--skip-orca` leaves it to the page).
+7. With `--delete-repo`: check that no shell startup file, launch agent, hook file or the `source` link still uses
+   the folder, and that it has no other worktrees and no uncommitted or untracked files. Then back it up to
+   `backups/ai-setup-repo-<time>.bundle` (every branch; `git clone <bundle>` restores it), ask you to type `DELETE`
+   (`--yes` skips the question), delete it and hide its Orca project. Agent settings that only list the folder (Claude's
+   `additionalDirectories`, Codex's trusted projects) are reported but harmless.
+
 ## Backend home
 
 The backend home is `~/.local/state/ai-setup/app/`. It sits in the hook state folder, which agents cannot write
@@ -36,6 +62,7 @@ The backend home is `~/.local/state/ai-setup/app/`. It sits in the hook state fo
 | `draft/` + `draft.json` | the draft as files, so the page and the validation can read it. It is rebuilt from the database whenever `draft_rev` moves or the folder drifts, so never edit it by hand |
 | `releases/<n>/` | release `n` as files. The installer runs from here, and `~/.local/share/ai-setup/source` points at the installed one. The newest 5 are kept, plus the installed one |
 | `backups/release-<n>.tar.gz` | a second copy of every release, outside the database (newest 30 kept) |
+| `backups/ai-setup-repo-<time>.bundle` | the old Git checkout, all branches, written by `move-ai-setup-to-db.sh --delete-repo` |
 | `rule-switches.json` | the hard-rule switches (below) |
 
 The home is added to Orca as a folder project named `ai-setup`, because the host's `files.*` and `terminal.create` RPCs
