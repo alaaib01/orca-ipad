@@ -85,6 +85,9 @@ export function OverviewTab({ onOpen, onNavigate }: { onOpen: (path: string) => 
             <Button size="xs" variant="outline" onClick={() => void runJob('Check installed repos', 'setup.run', { action: 'check', scope: 'installed-repos' })}>
               Check repos
             </Button>
+            <Button size="xs" onClick={() => void runJob('Install installed repos', 'setup.run', { action: 'install', scope: 'installed-repos' })}>
+              Install repos
+            </Button>
             <Button size="xs" variant="outline" onClick={() => void runJob('Verify', 'setup.run', { action: 'verify' })}>
               Verify
             </Button>
