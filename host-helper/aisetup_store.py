@@ -36,6 +36,9 @@ MAX_TREE_BYTES = 200 * 1024 * 1024
 SKIP_DIRS = {".git", ".orca-app", "__pycache__", ".pytest_cache", "node_modules", ".venv", "graphify-out"}
 JUNK = re.compile(r"(^|/)(\.DS_Store|nohup\.out)$|\.(pyc|log|tmp|swp|swo|bak|orig|rej)$|~$")
 
+# Import guard: agent state (plans, audit reports) belongs in orca-util records, not in ai-setup.
+AGENT_STATE = re.compile(r"^plans/|^[^/]*(AUDIT[^/]*REPORT[^/]*|-REPORT)\.md$")
+
 Entry = Tuple[str, int]                     # (sha, mode)
 Listing = Dict[str, Entry]                  # path -> entry
 
@@ -446,6 +449,8 @@ def read_folder(folder: Path) -> Dict[str, Tuple[bytes, int]]:
     for rel in listed:
         path = folder / rel
         if path.is_symlink() or not path.is_file() or JUNK.search(rel) or set(rel.split("/")) & SKIP_DIRS:
+            continue
+        if AGENT_STATE.search(rel):
             continue
         out[clean_path(rel)] = (path.read_bytes(), mode_of(path))
     return out

@@ -364,6 +364,14 @@ class BackendTest(unittest.TestCase):
                          {"rule-sets/agent-core/AGENTS.md": "M", "rule-sets/global/CLAUDE.md": "D"})
         self.assertEqual(self.call("store.import", path=str(self.backend))["error"]["code"], "invalid_request")
 
+    def test_import_skips_agent_state(self) -> None:
+        src = Path(self.tmp.name) / "state-src"
+        for rel in ("plans/p/NOTES.md", "AI_SETUP_AUDIT_REPORT.md", "X-REPORT.md", "docs/plans/keep.md",
+                    "docs/X-REPORT.md", "setup.sh"):
+            (src / rel).parent.mkdir(parents=True, exist_ok=True)
+            (src / rel).write_text("x\n")
+        self.assertEqual(sorted(store_mod.read_folder(src)), ["docs/X-REPORT.md", "docs/plans/keep.md", "setup.sh"])
+
     def test_install_runs_from_the_release_not_the_draft(self) -> None:
         self.ok("file.write", path="setup.sh", content='#!/bin/bash\necho "draft setup"\n')
         result = self.ok("setup.run", action="install", scope="global")

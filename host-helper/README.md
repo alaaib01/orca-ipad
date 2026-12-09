@@ -90,7 +90,7 @@ database in one transaction, fenced by `draft_rev`. Reads first bring `draft/` u
 | Skills | `skill.create` (frontmatter checked like `scripts/test_skills.py`), `skill.move`, `skill.delete`, `catalog.save` |
 | Files | `file.write` (sha-fenced), `file.delete`, `file.rename` (paths stay inside the draft) |
 | Releases | `release.diff` (draft against the latest release, Git-style), `release.publish` (refused while `validate` finds problems; writes the backup), `release.list`, `release.discard` (paths back to the latest release), `release.restore` (draft = an earlier release; publish it to roll back) |
-| Import and export | `store.import` (a folder replaces the draft: a Git checkout's tracked and staged files, else every file except caches and junk; into an empty store it is published as release 1), `store.export` (the draft or a release into a new folder) |
+| Import and export | `store.import` (a folder replaces the draft: a Git checkout's tracked and staged files, else every file except caches and junk; a top-level `plans/` folder and root `*AUDIT*REPORT*.md` / `*-REPORT.md` files are skipped, since agent state belongs in orca-util records; into an empty store it is published as release 1), `store.export` (the draft or a release into a new folder) |
 | Install | `setup.run` (`check`, `install`, `uninstall` with `--global`, `--repo`, `--installed-repos`; `repair`; `verify [--strict] [--tests]`), always from the latest release; `tests.run` (`scripts/test_*.py` on a throwaway copy of the draft) |
 | Rule switches | `rules.enableSupport`, `rules.setSwitch` |
 | Host | `service` (`install`, `uninstall`, `state`) |
