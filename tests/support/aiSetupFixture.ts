@@ -1,7 +1,7 @@
 import { mkdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 
-/** A minimal ai-setup checkout (no Git): three rule sets, one skill, one assignment, one rule, a fake setup.sh. */
+/** A minimal ai-setup folder (no Git) to import: three rule sets, one skill, one assignment, rules, a fake setup.sh. */
 export function writeAiSetupFixture(root: string): void {
   const hooks = join(root, 'rule-sets/agent-core/.claude/hooks')
   mkdirSync(hooks, { recursive: true })
@@ -13,6 +13,7 @@ export function writeAiSetupFixture(root: string): void {
   writeFileSync(join(root, 'README.md'), '# ai-setup\n')
   writeFileSync(join(root, 'scripts/test_demo.py'), 'print("demo suite ok")\n')
   writeFileSync(join(root, 'rule-sets/agent-core/AGENTS.md'), '# Contract\n')
+  writeFileSync(join(root, 'rule-sets/global/CLAUDE.md'), '# Global\n') // the store keeps files, not empty folders
   writeFileSync(join(root, 'rule-sets/frontend/.ai/rules/FE-RULES.md'), '# FE rules\n')
   writeFileSync(
     join(root, 'rule-sets/rule-sets.json'),
@@ -47,7 +48,8 @@ export function writeAiSetupFixture(root: string): void {
     join(hooks, 'contract_reference.md'),
     '<!-- enforcement-matrix:start -->\n| ID | Rule | Enforced by | Claude | Override |\n| --- | --- | --- | --- | --- |\n' +
       '| R-LOCK | one writer | `guard_edit` | hook | USER-OVERRIDE |\n' +
-      '| R-GIT | read-only Git | `guard_bash`, settings deny | native deny | never |\n<!-- enforcement-matrix:end -->\n'
+      '| R-GIT | read-only Git | `guard_bash`, settings deny | native deny | never |\n' +
+      '| R-CLEAN | no leftovers at turn end | `stop_check`, `cleanup_scan` | hook | USER-OVERRIDE |\n<!-- enforcement-matrix:end -->\n'
   )
   writeFileSync(
     join(hooks, 'user_override.py'),

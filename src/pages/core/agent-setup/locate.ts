@@ -1,28 +1,17 @@
-import type { RepoSummary, WorktreeSummary } from '@/rpc/types'
+import type { RepoSummary } from '@/rpc/types'
+import { BACKEND_HOME_SUFFIX } from '@/rpc/aiSetupHelper'
 
-export interface AiSetupCandidate {
-  worktreeId: string
+export interface AiSetupBackend {
+  /** Selector for the host's files and terminal RPCs (the backend home is an Orca folder project). */
+  selector: string
+  /** Absolute backend home on the host. */
   path: string
-  label: string
-  isMain: boolean
 }
 
-function baseName(path: string): string {
-  return path.replace(/\/+$/, '').split('/').pop() ?? path
-}
-
-/** Orca projects that are ai-setup checkouts (named ai-setup), main checkout first, then its worktrees. */
-export function findAiSetupWorktrees(repos: RepoSummary[], worktrees: WorktreeSummary[]): AiSetupCandidate[] {
-  const repoIds = new Set(
-    repos
-      .filter((r) => r.kind !== 'folder' && [r.name, r.displayName, baseName(r.path ?? '')].some((n) => n === 'ai-setup'))
-      .map((r) => r.id)
-  )
-  return worktrees
-    .filter((w) => repoIds.has(w.repoId) && w.workspaceKind !== 'folder-workspace' && !w.archived && !w.isArchived && w.path)
-    .map((w) => {
-      const isMain = Boolean(w.isMainWorktree ?? w.isMain)
-      return { worktreeId: w.id, path: w.path, isMain, label: `${isMain ? 'main' : w.branch || w.name} · ${w.path}` }
-    })
-    .sort((a, b) => Number(b.isMain) - Number(a.isMain) || a.label.localeCompare(b.label))
+/** The Orca project that holds the ai-setup backend home (`…/.local/state/ai-setup/app`). */
+export function findAiSetupBackend(repos: RepoSummary[]): AiSetupBackend | null {
+  const found = repos.find((r) => typeof r.path === 'string' && r.path.replace(/\/+$/, '').endsWith(`/${BACKEND_HOME_SUFFIX}`))
+  if (!found?.path) return null
+  const path = found.path.replace(/\/+$/, '')
+  return { selector: `path:${path}`, path }
 }

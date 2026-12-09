@@ -72,7 +72,7 @@ export function RulesTab() {
         </div>
         {!ready ? (
           <p className="flex items-center gap-1.5 text-[11.5px] text-warning-text">
-            <AlertTriangle className="w-3.5 h-3.5" /> Switches are saved but have no effect until both badges are green. Commit the source change in Publish.
+            <AlertTriangle className="w-3.5 h-3.5" /> Switches are saved but have no effect until both badges are green. Publish the source change in Releases, then install global.
           </p>
         ) : null}
       </Card>

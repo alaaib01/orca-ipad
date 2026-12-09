@@ -7,8 +7,6 @@ import {
 } from '@/rpc/aiSetupHelper'
 import type { HelperStatus, Overview, RulesResult, RunResult } from './types'
 
-const TARGET_STORAGE_KEY = 'orca.agentSetup.targetWorktree.v1'
-
 export interface AgentSetupJob {
   id: number
   title: string
@@ -33,9 +31,9 @@ interface AgentSetupState {
   consoleOpen: boolean
   setTarget: (target: AiSetupTarget | null) => void
   refresh: (opts?: { quiet?: boolean }) => Promise<void>
-  /** A short helper call; errors land in `error` and are rethrown. */
+  /** A short backend call; errors land in `error` and are rethrown. */
   call: <T>(op: string, params?: Record<string, unknown>) => Promise<T>
-  /** A long helper call (installer, tests, pull) shown in the console with live output. */
+  /** A long backend call (installer, tests) shown in the console with live output. */
   runJob: (title: string, op: string, params?: Record<string, unknown>) => Promise<RunResult | null>
   redeploy: () => Promise<void>
   setError: (error: string | null) => void
@@ -44,23 +42,6 @@ interface AgentSetupState {
 }
 
 let jobCounter = 0
-
-export function storedTargetWorktree(): string | null {
-  try {
-    return localStorage.getItem(TARGET_STORAGE_KEY)
-  } catch {
-    return null
-  }
-}
-
-export function storeTargetWorktree(id: string | null): void {
-  try {
-    if (id) localStorage.setItem(TARGET_STORAGE_KEY, id)
-    else localStorage.removeItem(TARGET_STORAGE_KEY)
-  } catch {
-    // Storage may be unavailable (private mode); the choice then lasts for this session.
-  }
-}
 
 function message(err: unknown): string {
   if (err instanceof AiSetupHelperError) return err.message
@@ -116,7 +97,7 @@ export const useAgentSetupStore = create<AgentSetupState>((set, get) => ({
 
   call: async <T,>(op: string, params: Record<string, unknown> = {}) => {
     const client = get().client
-    if (!client) throw new Error('Choose the ai-setup checkout first.')
+    if (!client) throw new Error('Set up the ai-setup backend first.')
     try {
       return await client.call<T>(op, params)
     } catch (err) {

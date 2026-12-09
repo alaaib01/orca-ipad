@@ -1,5 +1,5 @@
 import React from 'react'
-import { AlertTriangle, CheckCircle2, GitBranch, PackageCheck, ShieldCheck } from 'lucide-react'
+import { AlertTriangle, CheckCircle2, Database, PackageCheck, ShieldCheck } from 'lucide-react'
 import { Badge, Button } from '@/components/ui'
 import { useAgentSetupStore } from './useAgentSetupStore'
 import { Card, FileList, Stat } from './parts'
@@ -16,7 +16,8 @@ export function OverviewTab({ onOpen, onNavigate }: { onOpen: (path: string) => 
   const skills = overview.sets.reduce((n, s) => n + s.skills.length, 0)
   const installedRepos = overview.assignments.filter((a) => a.installed).length
   const switchedOff = (rules?.switches.off.length ?? 0) + Object.values(rules?.switches.projects ?? {}).flat().length
-  const changes = status.git.files.length
+  const changes = status.store.files.length
+  const release = status.store.release
 
   return (
     <div className="space-y-4">
@@ -30,23 +31,23 @@ export function OverviewTab({ onOpen, onNavigate }: { onOpen: (path: string) => 
       </div>
 
       <div className="grid gap-4 lg:grid-cols-2">
-        <Card title="Source checkout" icon={<GitBranch className="w-3.5 h-3.5" />}>
+        <Card title="Database store" icon={<Database className="w-3.5 h-3.5" />}>
           <dl className="grid grid-cols-[120px_1fr] gap-y-1.5 text-xs">
-            <dt className="text-muted-foreground">Path</dt>
-            <dd className="font-mono truncate" title={status.root}>{status.root}</dd>
-            <dt className="text-muted-foreground">Branch</dt>
+            <dt className="text-muted-foreground">Latest release</dt>
+            <dd className="truncate">{release ? `#${release.id} ${release.message}` : 'none yet'}</dd>
+            <dt className="text-muted-foreground">Published</dt>
+            <dd>{release ? `${release.createdAt.slice(0, 16).replace('T', ' ')} by ${release.author}` : '—'}</dd>
+            <dt className="text-muted-foreground">Draft</dt>
             <dd>
-              {status.git.branch}{' '}
-              {status.git.ahead ? <Badge variant="warning">{status.git.ahead} ahead</Badge> : null}{' '}
-              {status.git.behind ? <Badge variant="warning">{status.git.behind} behind</Badge> : null}
-              {status.git.isLinkedWorktree ? <Badge variant="outline">worktree</Badge> : null}
+              {status.store.draftFiles} files{' '}
+              {changes ? <Badge variant="warning">{changes} unpublished</Badge> : <Badge variant="success">published</Badge>}
             </dd>
-            <dt className="text-muted-foreground">Last commit</dt>
-            <dd className="truncate">{status.git.head ? `${status.git.head.hash} ${status.git.head.subject}` : '—'}</dd>
-            <dt className="text-muted-foreground">Installed from</dt>
-            <dd className="truncate">
-              {status.sourceLink ?? 'not installed yet'}{' '}
-              {status.isActiveSource ? <Badge variant="success">this checkout</Badge> : status.sourceLink ? <Badge variant="warning">other checkout</Badge> : null}
+            <dt className="text-muted-foreground">Installed</dt>
+            <dd>
+              {status.store.installedRelease ? `release #${status.store.installedRelease}` : 'not installed from the store yet'}{' '}
+              {release && status.store.installedRelease && status.store.installedRelease !== release.id ? (
+                <Badge variant="warning">older than latest</Badge>
+              ) : null}
             </dd>
             <dt className="text-muted-foreground">Host</dt>
             <dd>{status.user}@{status.platform} · Python {status.python}</dd>
@@ -54,9 +55,6 @@ export function OverviewTab({ onOpen, onNavigate }: { onOpen: (path: string) => 
           <div className="flex flex-wrap gap-2">
             <Button size="xs" variant="outline" onClick={() => onNavigate('publish')}>
               Review {changes} change{changes === 1 ? '' : 's'}
-            </Button>
-            <Button size="xs" variant="outline" onClick={() => void runJob('git pull --ff-only', 'git.pull')}>
-              Pull
             </Button>
           </div>
         </Card>

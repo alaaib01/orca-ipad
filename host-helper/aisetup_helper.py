@@ -1,32 +1,43 @@
 #!/usr/bin/env python3
-"""Orca app helper for ai-setup: runs on the remote Orca host, next to the ai-setup checkout it manages.
+"""Orca app backend for ai-setup: runs on the Orca host and keeps ai-setup in the agent-store Postgres database.
 
-The Orca iPad/macOS app ships this file and writes it to `<ai-setup checkout>/.orca-app/bin/aisetup_helper.py` through
-the host's `files.write` RPC (the folder is added to the checkout's `.git/info/exclude`, so Git never sees it).
-The app and the helper talk through a mailbox folder, `<checkout>/.orca-app/`:
+ai-setup (rule sets, docs, skills, hooks, the installer and its tests) has no Git repo any more: its files live in the
+`ai_setup_*` tables (see aisetup_store.py). The app edits a draft, publishes it as a numbered release and installs
+releases into the agent homes and repos with ai-setup's own installer.
 
-    inbox/<id>.json     request  {"id", "op", "params", "root"}             written by the app
-    outbox/<id>.json    response {"id", "ok", "result" | "error", ...}      written by the helper (atomic rename)
+The backend home is `~/.local/state/ai-setup/app/` (inside the hook state folder, which agents cannot write,
+R-MACHINERY). The Orca iPad/macOS app ships this file and aisetup_store.py, writes them to `<home>/bin/` through the
+host's `files.*` RPC (the home is an Orca folder project), and talks to it through a mailbox in the home:
+
+    inbox/<id>.json     request  {"id", "op", "params", "root": <home>}      written by the app
+    outbox/<id>.json    response {"id", "ok", "result" | "error", ...}      written by the backend (atomic rename)
     outbox/<id>.log     live output of long operations (installer, tests)
     daemon.json         heartbeat of `serve` (optional background service)
+    draft/              the draft, materialized from the database (rebuilt whenever it drifts; never edit it)
+    releases/<id>/      published releases, materialized for the installer; ~/.local/share/ai-setup/source links one
+    backups/            one .tar.gz per release, a second copy outside the database
 
 A request is executed either by the background service (`serve`, installed as a launchd agent or systemd user unit
 with `service-install`) or, when no service is running, by a short-lived host terminal the app opens with
 `aisetup_helper.py run <id>`. Both paths claim a request by renaming it, so it never runs twice.
 
-Python 3.9+ standard library only. Every path is checked to stay inside the checkout; installer and test commands are
-built from a fixed list of arguments, never from free text.
+Python 3.9+ standard library plus the `psql` client. Every path is checked to stay inside the draft; installer and
+test commands are built from a fixed list of arguments, never from free text.
 
 CLI:
     aisetup_helper.py version
-    aisetup_helper.py run <id> --mailbox <dir>
-    aisetup_helper.py serve --mailbox <dir>
-    aisetup_helper.py call '<json request>' [--root <checkout>]      (manual use and tests; prints the response)
-    aisetup_helper.py service-install|service-uninstall --mailbox <dir>
+    aisetup_helper.py migrate                           (once, as the agent-store owner: ORCA_UTIL_MIGRATE_USER)
+    aisetup_helper.py run <id> --mailbox <home>
+    aisetup_helper.py serve --mailbox <home>
+    aisetup_helper.py call '<json request>' [--root <home>]       (manual use and tests; prints the response)
+    aisetup_helper.py service-install|service-uninstall --mailbox <home>
 """
 from __future__ import annotations
 
+import fcntl
+import getpass
 import hashlib
+import importlib.util
 import json
 import os
 import platform
@@ -34,16 +45,32 @@ import re
 import shutil
 import subprocess
 import sys
+import tarfile
 import tempfile
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Optional
+from typing import Any, Callable, Dict, Iterator, List, Optional
 
-HELPER_VERSION = "1.0.0"
-MAILBOX_NAME = ".orca-app"
+
+def _load_store() -> Any:
+    """aisetup_store.py ships next to this file (the app deploys both)."""
+    spec = importlib.util.spec_from_file_location("aisetup_store", Path(__file__).resolve().with_name("aisetup_store.py"))
+    if spec is None or spec.loader is None:
+        raise ImportError("aisetup_store.py is missing next to aisetup_helper.py")
+    module = importlib.util.module_from_spec(spec)
+    sys.modules["aisetup_store"] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+store_mod = _load_store()
+
+HELPER_VERSION = "2.0.0"
 SERVICE_LABEL = "com.orca.aisetup-helper"
+KEEP_BACKUPS = 30
 MAX_READ_BYTES = 2 * 1024 * 1024
 MAX_LIST_ENTRIES = 4000
 RUN_TIMEOUT = 20 * 60
@@ -57,7 +84,9 @@ SKILL_MAX_NAME_DESCRIPTION = 130
 SKILL_MODES = ("auto", "name-only", "explicit-only")
 SKIP_NAMES = {"__pycache__", ".DS_Store", ".pytest_cache"}
 # Guards that consult user_override.allowed() before blocking: a switched-off rule passes through them.
-SWITCHABLE_GUARDS = ("guard_bash", "guard_edit", "watch_bash", "guard_linear", "guard_browser")
+# stop_check asks it for R-CLEAN, whose scan cleanup_scan runs inside stop_check.
+SWITCHABLE_GUARDS = ("guard_bash", "guard_edit", "watch_bash", "guard_linear", "guard_browser", "stop_check",
+                     "cleanup_scan")
 SWITCH_MARK_BEGIN = "# >>> orca-app rule switches"
 SWITCH_MARK_END = "# <<< orca-app rule switches"
 SWITCH_FUNCTION = '''# >>> orca-app rule switches (added by the Orca app's ai-setup helper; the switch file is written only by the app)
@@ -335,40 +364,34 @@ def run(argv: List[str], cwd: Path, timeout: int = 60, log: Optional[Path] = Non
             "durationMs": int((time.time() - started) * 1000)}
 
 
-def git(root: Path, *args: str, timeout: int = 60) -> Dict[str, Any]:
-    return run(["git", "-C", str(root), *args], root, timeout=timeout)
-
-
-def git_ok(root: Path, *args: str) -> str:
-    done = git(root, *args)
-    if done["code"] != 0:
-        raise HelperError("git_failed", done["output"].strip()[-600:] or f"git {' '.join(args)} failed")
-    return done["output"]
-
-
 # ---------------------------------------------------------------------------
-# checkout validation
+# backend home and draft paths
 # ---------------------------------------------------------------------------
 
-def validate_root(raw: Any) -> Path:
+def default_backend_home() -> Path:
+    return state_base() / "app"
+
+
+def backend_home(raw: Any) -> Path:
+    """The backend home named by a request: an absolute, existing folder holding bin/aisetup_helper.py."""
     if not isinstance(raw, str) or not raw.startswith("/"):
-        raise HelperError("invalid_root", "the ai-setup checkout path must be absolute")
+        raise HelperError("invalid_root", "the backend home must be an absolute path")
     root = Path(raw).resolve()
-    if not (root / "rule-sets" / "rule-sets.json").is_file() or not (root / "setup.sh").is_file():
-        raise HelperError("not_ai_setup", f"{root} is not an ai-setup checkout (rule-sets/rule-sets.json, setup.sh)")
+    if not root.is_dir() or not (root / "bin" / "aisetup_helper.py").is_file():
+        raise HelperError("not_backend_home", f"{root} is not the ai-setup backend home (bin/aisetup_helper.py)")
     return root
 
 
 def safe_rel(root: Path, rel: Any, allow_missing: bool = True) -> Path:
     if not isinstance(rel, str) or not rel or rel.startswith("/") or "\0" in rel:
-        raise HelperError("invalid_path", "a relative path inside the checkout is required")
+        raise HelperError("invalid_path", "a relative path inside ai-setup is required")
     parts = Path(rel).parts
-    if any(p in ("..", ".git", MAILBOX_NAME) for p in parts):
+    if any(p in ("..", ".") or p in store_mod.SKIP_DIRS for p in parts):
         raise HelperError("invalid_path", f"{rel}: not allowed")
     target = (root / rel)
     resolved = target.resolve()
     if resolved != root and root not in resolved.parents:
-        raise HelperError("invalid_path", f"{rel}: leaves the checkout")
+        raise HelperError("invalid_path", f"{rel}: leaves ai-setup")
     if not allow_missing and not target.exists():
         raise HelperError("not_found", f"{rel} does not exist")
     return target
@@ -376,26 +399,6 @@ def safe_rel(root: Path, rel: Any, allow_missing: bool = True) -> Path:
 
 def rel_of(root: Path, path: Path) -> str:
     return path.relative_to(root).as_posix()
-
-
-def ensure_mailbox_excluded(root: Path) -> None:
-    """Keep `.orca-app/` out of Git: add it to the checkout's info/exclude (shared by its worktrees)."""
-    done = git(root, "rev-parse", "--git-common-dir")
-    if done["code"] != 0:
-        return
-    common = Path(done["output"].strip())
-    if not common.is_absolute():
-        common = (root / common).resolve()
-    exclude = common / "info" / "exclude"
-    line = f"/{MAILBOX_NAME}/"
-    try:
-        text = exclude.read_text(encoding="utf-8") if exclude.is_file() else ""
-        if line not in text.splitlines():
-            exclude.parent.mkdir(parents=True, exist_ok=True)
-            with open(exclude, "a", encoding="utf-8") as handle:
-                handle.write(("" if text.endswith("\n") or not text else "\n") + line + "\n")
-    except OSError:
-        pass
 
 
 # ---------------------------------------------------------------------------
@@ -611,35 +614,44 @@ def parse_rules(root: Path) -> List[Dict[str, Any]]:
 # operations
 # ---------------------------------------------------------------------------
 
+def installed_release(ctx: "Context") -> Optional[int]:
+    """The release ~/.local/share/ai-setup/source points at, when it is one of this backend's releases."""
+    try:
+        target = source_link().resolve() if source_link().exists() else None
+    except OSError:
+        return None
+    if target is not None and target.parent == ctx.home / "releases" and target.name.isdigit():
+        return int(target.name)
+    return None
+
+
+def store_status(ctx: "Context") -> Dict[str, Any]:
+    """Where the store stands: migrated, imported, the latest release and the draft's unpublished changes."""
+    if ctx.store_error is not None and ctx.store_error.code == "store_unavailable":
+        return {"migrated": False, "imported": False, "draftRev": 0, "draftFiles": 0, "release": None, "files": [],
+                "installedRelease": installed_release(ctx), "error": ctx.store_error.message,
+                "location": store_mod.location()}
+    state = ctx.store.state()
+    latest = state.get("release")
+    files: List[Dict[str, str]] = []
+    if state["migrated"] and ctx.ready:
+        base = ctx.store.release()
+        files = store_mod.changes(base["files"] if base else {}, ctx.draft.files)
+    return {"migrated": state["migrated"], "imported": bool(state.get("files")) or bool(latest),
+            "draftRev": state.get("rev", 0), "draftFiles": state.get("files", 0), "release": latest,
+            "files": files, "installedRelease": installed_release(ctx), "error": None, "location": state["location"]}
+
+
 def op_status(root: Path, params: Dict[str, Any], ctx: "Context") -> Dict[str, Any]:
-    branch_line, files = "", []
-    done = git(root, "status", "--porcelain=v1", "--branch", "--untracked-files=all")
-    for line in done["output"].splitlines():
-        if line.startswith("## "):
-            branch_line = line[3:]
-        elif len(line) > 3:
-            path = line[3:]
-            if " -> " in path:
-                path = path.split(" -> ", 1)[1]
-            files.append({"path": path.strip('"'), "status": line[:2]})
-    ahead = re.search(r"ahead (\d+)", branch_line)
-    behind = re.search(r"behind (\d+)", branch_line)
-    head = git(root, "log", "-1", "--format=%h%x1f%s%x1f%an%x1f%cI")["output"].strip().split("\x1f")
     link = None
     try:
         link = str(source_link().resolve()) if source_link().exists() else None
     except OSError:
         pass
-    common = git(root, "rev-parse", "--git-common-dir")["output"].strip()
     return {
-        "helperVersion": HELPER_VERSION, "root": str(root), "python": platform.python_version(),
+        "helperVersion": HELPER_VERSION, "root": str(ctx.home), "python": platform.python_version(),
         "platform": platform.system(), "user": os.environ.get("USER", ""), "home": str(home()),
-        "git": {"branch": branch_line.split("...")[0].split(" ")[0], "upstream": branch_line, "files": files,
-                "ahead": int(ahead.group(1)) if ahead else 0, "behind": int(behind.group(1)) if behind else 0,
-                "head": {"hash": head[0], "subject": head[1], "author": head[2], "date": head[3]}
-                if len(head) == 4 else None,
-                "isLinkedWorktree": (root / ".git").is_file(), "commonDir": common},
-        "sourceLink": link, "isActiveSource": link == str(root),
+        "store": store_status(ctx), "sourceLink": link,
         "installed": {"global": (state_base() / "install" / "global.json").is_file(),
                       "hooksDir": installed_hooks_dir().is_dir(),
                       "repoManifests": sum(1 for m in list_manifests() if m["target"] != "global")},
@@ -732,9 +744,13 @@ def op_rules(root: Path, params: Dict[str, Any], ctx: "Context") -> Dict[str, An
 
 
 def op_snapshot(root: Path, params: Dict[str, Any], ctx: "Context") -> Dict[str, Any]:
-    """Everything the app's page shows, in one round trip (a terminal-launched request costs about a second)."""
-    return {"status": op_status(root, params, ctx), "overview": op_overview(root, params, ctx),
-            "rules": op_rules(root, params, ctx)}
+    """Everything the app's page shows, in one round trip (a terminal-launched request costs about a second).
+
+    Before the store is migrated and imported there is nothing to show but the status."""
+    status = op_status(root, params, ctx)
+    if not ctx.ready or not (root / "rule-sets" / "rule-sets.json").is_file():
+        return {"status": status, "overview": None, "rules": None}
+    return {"status": status, "overview": op_overview(root, params, ctx), "rules": op_rules(root, params, ctx)}
 
 
 def op_set_switch(root: Path, params: Dict[str, Any], ctx: "Context") -> Dict[str, Any]:
@@ -845,8 +861,17 @@ def op_save_config(root: Path, params: Dict[str, Any], ctx: "Context") -> Dict[s
         raise HelperError("invalid_config", "; ".join(errors[:12]))
     sha = save_json_file(root, "rule-sets/rule-sets.json", config, params.get("expectedSha"))
     for item in config["sets"]:
-        (root / "rule-sets" / item["name"]).mkdir(parents=True, exist_ok=True)
+        if not (root / "rule-sets" / item["name"]).is_dir():      # the store keeps files, not empty folders
+            starter_doc(root, item["name"], str(item.get("description") or ""))
     return {"configSha": sha}
+
+
+def starter_doc(root: Path, name: str, description: str) -> Path:
+    doc = root / "rule-sets" / name / ".ai" / "rules" / f"{name.upper()}-RULES.md"
+    if not doc.exists():
+        atomic_write(doc, f"# {name} rules\n\n{description or 'Rules for repos assigned the ' + name + ' set.'}"
+                          "\n\n- \n")
+    return doc
 
 
 def op_save_catalog(root: Path, params: Dict[str, Any], ctx: "Context") -> Dict[str, Any]:
@@ -877,12 +902,7 @@ def op_create_rule_set(root: Path, params: Dict[str, Any], ctx: "Context") -> Di
     if errors:
         raise HelperError("invalid_config", "; ".join(errors))
     folder = root / "rule-sets" / name
-    rules = folder / ".ai" / "rules"
-    rules.mkdir(parents=True, exist_ok=True)
-    doc = rules / f"{name.upper()}-RULES.md"
-    if not doc.exists():
-        atomic_write(doc, f"# {name} rules\n\n{entry['description'] or 'Rules for repos assigned the ' + name + ' set.'}"
-                          "\n\n- \n")
+    doc = starter_doc(root, name, entry["description"])
     sha = save_json_file(root, "rule-sets/rule-sets.json", config, None)
     return {"created": rel_of(root, folder), "doc": rel_of(root, doc), "configSha": sha}
 
@@ -1101,93 +1121,166 @@ def setup_argv(root: Path, params: Dict[str, Any]) -> List[str]:
 
 
 def op_setup(root: Path, params: Dict[str, Any], ctx: "Context") -> Dict[str, Any]:
-    argv = setup_argv(root, params)
-    return run(argv, root, timeout=RUN_TIMEOUT, log=ctx.log)
+    """Run ai-setup's installer from the latest release (never from the draft)."""
+    release = ctx.store.release()
+    if release is None:
+        raise HelperError("no_release", "publish a release first: installs always run from a published release")
+    folder = store_mod.materialize_release(ctx.home, ctx.store, release)
+    argv = setup_argv(folder, params)
+    result = run(argv, folder, timeout=RUN_TIMEOUT, log=ctx.log)
+    if result["code"] == 0 and params.get("action") in ("install", "repair") and params.get("scope") != "repo":
+        link_source(folder)
+    store_mod.prune_releases(ctx.home, [release["id"], installed_release(ctx) or 0])
+    return {**result, "release": release["id"]}
 
 
 def op_tests(root: Path, params: Dict[str, Any], ctx: "Context") -> Dict[str, Any]:
+    """List the test suites, or run one on a throwaway copy of the draft (so it can test unpublished changes)."""
     suites = sorted(p.name for p in (root / "scripts").glob("test_*.py"))
     suite = params.get("suite")
     if suite is None:
         return {"suites": suites}
     if not isinstance(suite, str) or not TEST_SUITE_RE.match(suite) or suite not in suites:
         raise HelperError("invalid_request", "unknown test suite")
-    return run([sys.executable, "-B", str(root / "scripts" / suite)], root, timeout=RUN_TIMEOUT, log=ctx.log)
+    with tempfile.TemporaryDirectory(prefix="aisetup-test-") as tmp:
+        copy = Path(tmp) / "ai-setup"
+        with ctx.lock():
+            shutil.copytree(root, copy)
+        return run([sys.executable, "-B", str(copy / "scripts" / suite)], copy, timeout=RUN_TIMEOUT, log=ctx.log)
 
 
-def op_git_diff(root: Path, params: Dict[str, Any], ctx: "Context") -> Dict[str, Any]:
+def op_release_diff(root: Path, params: Dict[str, Any], ctx: "Context") -> Dict[str, Any]:
+    """The draft against the latest release (or against release `against`), as a Git-style diff."""
+    against = params.get("against")
+    base = ctx.store.release(against if isinstance(against, int) else None)
+    base_files = base["files"] if base else {}
     path = params.get("path")
-    args = ["diff", "HEAD", "--no-color", "--no-ext-diff"]
     if path is not None:
         safe_rel(root, path)
-        args += ["--", str(path)]
-    diff = git(root, *args)["output"]
-    untracked = git(root, "ls-files", "--others", "--exclude-standard", *(["--", str(path)] if path else []))
-    for rel in untracked["output"].splitlines()[:50]:
-        file = root / rel
-        try:
-            if file.stat().st_size > 200_000:
-                diff += f"\nnew file {rel} (large, not shown)\n"
-                continue
-            lines = file.read_text(encoding="utf-8", errors="replace").splitlines()
-        except OSError:
-            continue
-        diff += f"diff --git a/{rel} b/{rel}\nnew file\n--- /dev/null\n+++ b/{rel}\n@@ -0,0 +1,{len(lines)} @@\n"
-        diff += "".join(f"+{line}\n" for line in lines)
-    return {"diff": diff[:1_500_000]}
+    changed = [c for c in store_mod.changes(base_files, ctx.draft.files) if path is None or c["path"] == path]
+    shown = changed[:200]
+    bodies = ctx.store.blobs({base_files[c["path"]][0] for c in shown if c["status"] != "A"})
+    diff = ""
+    for change in shown:
+        rel = change["path"]
+        old = bodies[base_files[rel][0]] if change["status"] != "A" else None
+        new = (root / rel).read_bytes() if change["status"] != "D" else None
+        diff += store_mod.unified_diff(rel, old, new)
+    if len(changed) > len(shown):
+        diff += f"\n… {len(changed) - len(shown)} more changed files not shown\n"
+    return {"diff": diff[:1_500_000], "files": changed, "against": base["id"] if base else None}
 
 
-def op_git_commit(root: Path, params: Dict[str, Any], ctx: "Context") -> Dict[str, Any]:
+def op_release_publish(root: Path, params: Dict[str, Any], ctx: "Context") -> Dict[str, Any]:
+    """Validate the draft, then snapshot it as a new release and back the release up as a .tar.gz."""
     message = params.get("message")
     if not isinstance(message, str) or not message.strip():
-        raise HelperError("invalid_request", "a commit message is required")
-    paths = params.get("paths")
-    if paths:
-        if not isinstance(paths, list):
-            raise HelperError("invalid_request", "paths must be a list")
-        for p in paths:
-            safe_rel(root, p)
-        git_ok(root, "add", "-A", "--", *paths)
-    else:
-        git_ok(root, "add", "-A")
-    done = run(["git", "-C", str(root), "commit", "-m", message.strip()], root, timeout=120)
-    if done["code"] != 0:
-        raise HelperError("commit_failed", done["output"].strip()[-1500:])
-    head = git_ok(root, "log", "-1", "--format=%h %s").strip()
-    return {"commit": head, "output": done["output"]}
+        raise HelperError("invalid_request", "a release message is required")
+    latest = ctx.store.release()
+    if latest and not store_mod.changes(latest["files"], ctx.draft.files):
+        raise HelperError("nothing_to_publish", f"the draft equals release {latest['id']}")
+    problems = op_validate(root, {}, ctx)["problems"]
+    if problems:
+        raise HelperError("invalid_draft", "fix these before publishing: " + "; ".join(problems[:12]))
+    release = ctx.store.publish(ctx.draft.rev, message.strip()[:2000], author())
+    full = ctx.store.release(int(release["id"]))
+    folder = store_mod.materialize_release(ctx.home, ctx.store, full)
+    return {"release": release, "backup": str(backup_release(ctx.home, folder, int(release["id"])))}
 
 
-def op_git_discard(root: Path, params: Dict[str, Any], ctx: "Context") -> Dict[str, Any]:
+def op_release_list(root: Path, params: Dict[str, Any], ctx: "Context") -> Dict[str, Any]:
+    limit = params.get("limit") if isinstance(params.get("limit"), int) else 30
+    return {"releases": ctx.store.releases(limit), "installedRelease": installed_release(ctx)}
+
+
+def op_release_discard(root: Path, params: Dict[str, Any], ctx: "Context") -> Dict[str, Any]:
+    """Put draft paths back to the latest release (a path new in the draft is removed)."""
     paths = params.get("paths")
-    if not isinstance(paths, list) or not paths:
+    if not isinstance(paths, list) or not paths or not all(isinstance(p, str) for p in paths):
         raise HelperError("invalid_request", "name the paths to discard")
-    tracked, untracked = [], []
     for p in paths:
         safe_rel(root, p)
-        known = git(root, "ls-files", "--error-unmatch", "--", p)
-        (tracked if known["code"] == 0 else untracked).append(p)
-    if tracked:
-        git_ok(root, "restore", "--staged", "--worktree", "--source=HEAD", "--", *tracked)
-    for p in untracked:
-        target = safe_rel(root, p)
-        if target.is_file():
-            target.unlink()
-    return {"discarded": paths}
+    latest = ctx.store.release()
+    rev = ctx.store.reset(ctx.draft.rev, latest["files"] if latest else {}, paths)
+    ctx.draft.sync()
+    return {"discarded": paths, "draftRev": rev}
 
 
-def op_git_log(root: Path, params: Dict[str, Any], ctx: "Context") -> Dict[str, Any]:
-    limit = params.get("limit") if isinstance(params.get("limit"), int) else 30
-    out = git_ok(root, "log", f"-{max(1, min(limit, 200))}", "--format=%h%x1f%s%x1f%an%x1f%cI")
-    commits = []
-    for line in out.splitlines():
-        parts = line.split("\x1f")
-        if len(parts) == 4:
-            commits.append({"hash": parts[0], "subject": parts[1], "author": parts[2], "date": parts[3]})
-    return {"commits": commits}
+def op_release_restore(root: Path, params: Dict[str, Any], ctx: "Context") -> Dict[str, Any]:
+    """Make the draft equal to an earlier release (roll back); publishing it makes that the latest release."""
+    release_id = params.get("id")
+    release = ctx.store.release(release_id) if isinstance(release_id, int) else None
+    if release is None:
+        raise HelperError("not_found", f"no release {release_id!r}")
+    ctx.store.reset(ctx.draft.rev, release["files"])
+    ctx.draft.sync()
+    return {"restored": release["id"], "draftRev": ctx.draft.rev}
 
 
-def op_git_pull(root: Path, params: Dict[str, Any], ctx: "Context") -> Dict[str, Any]:
-    return run(["git", "-C", str(root), "pull", "--ff-only"], root, timeout=180, log=ctx.log)
+def op_store_import(root: Path, params: Dict[str, Any], ctx: "Context") -> Dict[str, Any]:
+    """Replace the draft with a folder's files: an ai-setup checkout (its tracked and staged files) or an export.
+
+    Into an empty store the import is published at once as release 1, so it can be installed right away."""
+    folder = params.get("path")
+    if not isinstance(folder, str) or not folder.startswith("/") or not Path(folder).is_dir():
+        raise HelperError("invalid_request", "path must be an existing absolute folder")
+    source = Path(folder).resolve()
+    if source == ctx.home or ctx.home in source.parents:
+        raise HelperError("invalid_request", "import from a folder outside the backend home")
+    files = store_mod.read_folder(source)
+    if "rule-sets/rule-sets.json" not in files or "setup.sh" not in files:
+        raise HelperError("not_ai_setup", f"{source} has no rule-sets/rule-sets.json and setup.sh")
+    first = ctx.store.release() is None
+    ctx.draft.replace(files)
+    result: Dict[str, Any] = {"imported": len(files), "draftRev": ctx.draft.rev, "release": None, "problems": None}
+    if first:
+        try:
+            result["release"] = op_release_publish(ctx.draft.dir, {"message": f"Import from {source}"},
+                                                   ctx)["release"]
+        except HelperError as exc:      # the draft holds the import; the user fixes it and publishes
+            result["problems"] = exc.message
+    return result
+
+
+def op_store_export(root: Path, params: Dict[str, Any], ctx: "Context") -> Dict[str, Any]:
+    """Write the draft (or release `release`) to a new folder, e.g. for an agent to work on; import it back after."""
+    folder = params.get("path")
+    if not isinstance(folder, str) or not folder.startswith("/"):
+        raise HelperError("invalid_request", "path must be absolute")
+    target = Path(folder)
+    if target.exists() and any(target.iterdir()):
+        raise HelperError("exists", f"{target} is not empty")
+    release_id = params.get("release")
+    if isinstance(release_id, int):
+        release = ctx.store.release(release_id)
+        if release is None:
+            raise HelperError("not_found", f"no release {release_id}")
+        files = release["files"]
+    else:
+        files = ctx.draft.files
+    target.mkdir(parents=True, exist_ok=True)
+    store_mod.write_tree(target, files, ctx.store.blobs(sha for sha, _m in files.values()), {})
+    return {"path": str(target), "files": len(files)}
+
+
+def author() -> str:
+    try:
+        return getpass.getuser()
+    except (KeyError, OSError):
+        return os.environ.get("USER", "unknown")
+
+
+def backup_release(home_dir: Path, folder: Path, release_id: int) -> Path:
+    backups = home_dir / "backups"
+    backups.mkdir(parents=True, exist_ok=True)
+    target = backups / f"release-{release_id:05d}.tar.gz"
+    tmp = target.with_suffix(".tmp")
+    with tarfile.open(tmp, "w:gz") as archive:
+        archive.add(str(folder), arcname=f"ai-setup-release-{release_id}")
+    os.replace(tmp, target)
+    for old in sorted(backups.glob("release-*.tar.gz"))[:-KEEP_BACKUPS]:
+        old.unlink()
+    return target
 
 
 def op_blocks(root: Path, params: Dict[str, Any], ctx: "Context") -> Dict[str, Any]:
@@ -1215,16 +1308,15 @@ def op_blocks(root: Path, params: Dict[str, Any], ctx: "Context") -> Dict[str, A
     return {"blocks": rows[:limit], "byRule": counts}
 
 
-def op_set_source(root: Path, params: Dict[str, Any], ctx: "Context") -> Dict[str, Any]:
-    """Point ~/.local/share/ai-setup/source at this checkout (what setup.sh records as the installed source)."""
+def link_source(folder: Path) -> None:
+    """Point ~/.local/share/ai-setup/source at the release folder that was installed."""
     link = source_link()
     link.parent.mkdir(parents=True, exist_ok=True)
     tmp = link.with_name(".source.tmp")
     if tmp.is_symlink() or tmp.exists():
         tmp.unlink()
-    os.symlink(str(root), str(tmp))
+    os.symlink(str(folder), str(tmp))
     os.replace(tmp, link)
-    return {"source": str(root)}
 
 
 def op_service(root: Path, params: Dict[str, Any], ctx: "Context") -> Dict[str, Any]:
@@ -1245,17 +1337,64 @@ OPS: Dict[str, Callable[[Path, Dict[str, Any], "Context"], Dict[str, Any]]] = {
     "file.read": op_file_read, "file.write": op_file_write, "file.delete": op_file_delete,
     "file.rename": op_file_rename,
     "setup.run": op_setup, "tests.run": op_tests,
-    "git.diff": op_git_diff, "git.commit": op_git_commit, "git.discard": op_git_discard, "git.log": op_git_log,
-    "git.pull": op_git_pull, "blocks.recent": op_blocks, "source.activate": op_set_source, "service": op_service,
+    "release.diff": op_release_diff, "release.publish": op_release_publish, "release.list": op_release_list,
+    "release.discard": op_release_discard, "release.restore": op_release_restore,
+    "store.import": op_store_import, "store.export": op_store_export,
+    "blocks.recent": op_blocks, "service": op_service,
 }
-READ_ONLY = {"status", "overview", "validate", "snapshot", "rules.list", "file.read", "git.diff", "git.log", "blocks.recent"}
-MUTATION_LOCK = threading.Lock()
+# Ops that change files in the draft folder: their changes are sent to the database right after (one transaction).
+DRAFT_WRITES = {"rules.enableSupport", "config.save", "catalog.save", "ruleSet.create", "ruleSet.delete",
+                "doc.create", "skill.create", "skill.move", "skill.delete", "file.write", "file.delete", "file.rename"}
+NO_STORE = {"blocks.recent", "service"}            # host-only ops: no database needed
+STATUS_OPS = {"status", "snapshot"}                # still answer before the store is migrated or imported
+LONG_OPS = {"setup.run", "tests.run"}              # minutes long: hold the draft lock only while preparing
 
 
 class Context:
-    def __init__(self, mailbox: Optional[Path], log: Optional[Path]) -> None:
-        self.mailbox = mailbox
+    def __init__(self, home_dir: Path, mailbox: Optional[Path], log: Optional[Path]) -> None:
+        self.home = home_dir
+        self.mailbox = mailbox or home_dir
         self.log = log
+        self.store = store_mod.Store()
+        self.draft = store_mod.Draft(home_dir, self.store)
+        self.ready = False                  # the draft folder matches the database
+        self.store_error: Optional[store_mod.StoreError] = None
+
+    @contextmanager
+    def lock(self) -> Iterator[None]:
+        """One writer for the draft folder across the service's threads and terminal-run processes."""
+        with open(self.home / ".draft.lock", "a+") as handle:
+            fcntl.flock(handle, fcntl.LOCK_EX)
+            try:
+                yield
+            finally:
+                fcntl.flock(handle, fcntl.LOCK_UN)
+
+
+def dispatch(op: str, params: Dict[str, Any], ctx: Context) -> Dict[str, Any]:
+    root = ctx.draft.dir
+    if op in NO_STORE:
+        return OPS[op](root, params, ctx)
+    if op in LONG_OPS:
+        with ctx.lock():
+            ctx.draft.sync()
+        return OPS[op](root, params, ctx)
+    with ctx.lock():
+        try:
+            ctx.draft.sync(verify=op in DRAFT_WRITES)
+            ctx.ready = True
+        except store_mod.StoreError as exc:
+            if op not in STATUS_OPS or exc.code not in ("store_not_migrated", "store_unavailable"):
+                raise
+            ctx.store_error = exc
+            return OPS[op](root, params, ctx)
+        if op not in STATUS_OPS and op not in ("store.import", "store.export") and not (
+                root / "rule-sets" / "rule-sets.json").is_file():
+            raise HelperError("store_empty", "the ai-setup store is empty: import an ai-setup folder first")
+        result = OPS[op](root, params, ctx)
+        if op in DRAFT_WRITES:
+            result = {**result, "draft": ctx.draft.push()}
+        return result
 
 
 def execute(request: Dict[str, Any], mailbox: Optional[Path] = None, log: Optional[Path] = None) -> Dict[str, Any]:
@@ -1270,16 +1409,13 @@ def execute(request: Dict[str, Any], mailbox: Optional[Path] = None, log: Option
         params = request.get("params") or {}
         if not isinstance(params, dict):
             raise HelperError("invalid_request", "params must be an object")
-        root = validate_root(request.get("root"))
-        ensure_mailbox_excluded(root)
-        ctx = Context(mailbox, log)
-        if op in READ_ONLY:
-            result = OPS[op](root, params, ctx)
-        else:
-            with MUTATION_LOCK:
-                result = OPS[op](root, params, ctx)
+        ctx = Context(backend_home(request.get("root")), mailbox, log)
+        result = dispatch(op, params, ctx)
         return {"id": rid, "ok": True, "result": result, "startedAt": started, "finishedAt": now_iso(),
                 "helperVersion": HELPER_VERSION}
+    except store_mod.StoreError as exc:
+        return {"id": rid, "ok": False, "error": {"code": exc.code, "message": exc.message}, "startedAt": started,
+                "finishedAt": now_iso(), "helperVersion": HELPER_VERSION}
     except HelperError as exc:
         return {"id": rid, "ok": False, "error": {"code": exc.code, "message": exc.message}, "startedAt": started,
                 "finishedAt": now_iso(), "helperVersion": HELPER_VERSION}
@@ -1424,6 +1560,13 @@ def main(argv: List[str]) -> int:
     if command == "version":
         print(json.dumps({"helperVersion": HELPER_VERSION}))
         return 0
+    if command == "migrate":
+        try:
+            print(json.dumps(store_mod.migrate()))
+        except store_mod.StoreError as exc:
+            print(f"{exc.code}: {exc.message}", file=sys.stderr)
+            return 1
+        return 0
     if command == "run" and len(argv) > 1 and mailbox:
         ok = process(mailbox, argv[1])
         sweep(mailbox)
@@ -1432,6 +1575,7 @@ def main(argv: List[str]) -> int:
         return serve(mailbox)
     if command == "call" and len(argv) > 1:
         request = json.loads(argv[1])
+        request.setdefault("root", str(default_backend_home()))
         if "--root" in argv:
             request["root"] = argv[argv.index("--root") + 1]
         print(json.dumps(execute(request, mailbox), indent=2))

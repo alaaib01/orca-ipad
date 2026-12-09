@@ -2,24 +2,30 @@ import { describe, expect, it } from 'vitest'
 import {
   BUNDLED_HELPER_SOURCE,
   BUNDLED_HELPER_VERSION,
+  BUNDLED_STORE_SOURCE,
+  backendHomeFor,
   compareVersions,
+  guessUserHome,
   helperRunCommand,
   isDaemonFresh,
+  makeHomeCommand,
+  migrateCommand,
   newRequestId,
   parseHelperVersion,
   shellQuote
 } from '../src/rpc/aiSetupHelper'
 import {
+  changeLabel,
   expandSets,
   removeAssignment,
   ruleOffFor,
   skillDescriptionProblems,
-  suggestCommitMessage,
+  suggestReleaseMessage,
   updateRuleSet,
   upsertAssignment,
   type RuleSetsConfig
 } from '../src/pages/core/agent-setup/types'
-import { findAiSetupWorktrees } from '../src/pages/core/agent-setup/locate'
+import { findAiSetupBackend } from '../src/pages/core/agent-setup/locate'
 
 const config: RuleSetsConfig = {
   sets: [
@@ -34,22 +40,33 @@ const config: RuleSetsConfig = {
   ]
 }
 
-describe('ai-setup helper transport', () => {
-  it('ships the helper source with a version', () => {
+describe('ai-setup backend transport', () => {
+  it('ships the backend and its store with a version', () => {
     expect(BUNDLED_HELPER_SOURCE).toContain('def op_snapshot')
+    expect(BUNDLED_STORE_SOURCE).toContain('class Store')
     expect(BUNDLED_HELPER_VERSION).toMatch(/^\d+\.\d+\.\d+$/)
     expect(parseHelperVersion('x\nHELPER_VERSION = "2.3.4"\n')).toBe('2.3.4')
     expect(parseHelperVersion('nothing')).toBeNull()
   })
 
-  it('builds a quoted, single-request terminal command', () => {
+  it('builds quoted host commands for the backend home', () => {
     const id = newRequestId(1700000000000)
     expect(id).toMatch(/^1700000000000-[0-9a-f]{16}$/)
-    expect(helperRunCommand("/Volumes/my dev/ai-setup/", id)).toBe(
-      `python3 -B '/Volumes/my dev/ai-setup/.orca-app/bin/aisetup_helper.py' run ${id} --mailbox '/Volumes/my dev/ai-setup/.orca-app'; exit`
+    const home = "/Users/my name/.local/state/ai-setup/app/"
+    expect(helperRunCommand(home, id)).toBe(
+      `python3 -B '/Users/my name/.local/state/ai-setup/app/bin/aisetup_helper.py' run ${id} --mailbox '/Users/my name/.local/state/ai-setup/app'; exit`
     )
+    expect(makeHomeCommand(home)).toBe(`mkdir -p '/Users/my name/.local/state/ai-setup/app/bin'; exit`)
+    expect(migrateCommand(home)).toContain(`'/Users/my name/.local/state/ai-setup/app/bin/aisetup_helper.py' migrate`)
     expect(shellQuote("it's")).toBe(`'it'\\''s'`)
     expect(() => helperRunCommand('/x', 'bad id; rm -rf /')).toThrow()
+  })
+
+  it('derives the backend home from the host user home', () => {
+    expect(guessUserHome(['/Volumes/dev/x', '/Users/me/orca/workspaces/a'])).toBe('/Users/me')
+    expect(guessUserHome(['/home/dev/src'])).toBe('/home/dev')
+    expect(guessUserHome(['/Users/Shared/x', '/opt/x'])).toBeNull()
+    expect(backendHomeFor('/Users/me/')).toBe('/Users/me/.local/state/ai-setup/app')
   })
 
   it('treats only a recent heartbeat as a running service', () => {
@@ -91,25 +108,23 @@ describe('agent setup model helpers', () => {
     expect(ruleOffFor(switches, 'R-GIT', '/r/ab')).toBeNull()
   })
 
-  it('suggests a Conventional Commit subject', () => {
-    expect(suggestCommitMessage([{ path: 'rule-sets/frontend/skills/x/SKILL.md', status: '??' }])).toBe('feat(skills): update x')
-    expect(suggestCommitMessage([{ path: 'rule-sets/frontend/.ai/rules/FE-RULES.md', status: ' M' }])).toBe(
+  it('suggests a release message and labels draft changes', () => {
+    expect(suggestReleaseMessage([{ path: 'rule-sets/frontend/skills/x/SKILL.md', status: 'A' }])).toBe('feat(skills): update x')
+    expect(suggestReleaseMessage([{ path: 'rule-sets/frontend/.ai/rules/FE-RULES.md', status: 'M' }])).toBe(
       'docs(rules): update FE-RULES.md'
     )
+    expect(changeLabel('A').label).toBe('added')
+    expect(changeLabel('D').tone).toBe('danger')
+    expect(changeLabel('M').label).toBe('modified')
   })
 
-  it('finds ai-setup checkouts among Orca projects, main first', () => {
-    const found = findAiSetupWorktrees(
-      [
+  it('finds the backend project by its home path', () => {
+    expect(
+      findAiSetupBackend([
         { id: 'r1', name: 'ai-setup', path: '/Volumes/dev/ai-setup' },
-        { id: 'r2', name: 'other', path: '/x/other' }
-      ],
-      [
-        { id: 'w2', repoId: 'r1', name: 'fixes', branch: 'fixes', path: '/wt/fixes' },
-        { id: 'w1', repoId: 'r1', name: 'main', branch: 'main', path: '/Volumes/dev/ai-setup', isMainWorktree: true },
-        { id: 'w3', repoId: 'r2', name: 'main', branch: 'main', path: '/x/other' }
-      ]
-    )
-    expect(found.map((c) => c.worktreeId)).toEqual(['w1', 'w2'])
+        { id: 'r2', name: 'ai-setup', path: '/Users/me/.local/state/ai-setup/app/', kind: 'folder' }
+      ])
+    ).toEqual({ selector: 'path:/Users/me/.local/state/ai-setup/app', path: '/Users/me/.local/state/ai-setup/app' })
+    expect(findAiSetupBackend([{ id: 'r3', name: 'x', path: '/Users/me/notes' }])).toBeNull()
   })
 })

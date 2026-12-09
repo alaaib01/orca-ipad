@@ -130,26 +130,38 @@ What `tests/e2e-orcad.test.ts` verifies against live `orcad`:
 - Remote PTY creation (`terminal.create`), real shell execution (`echo ORCA_IPAD_E2E_VERIFIED`), binary `TerminalStreamFrame` v1 streaming, resize, and disconnect/reconnect PTY survival
 - `settings.get`, `agentSession.agents`, and `fork.plans.call`
 
-`tests/e2e-agent-setup.test.ts` runs the **Agent Setup** host helper against live `orcad` with an isolated HOME. It
-deploys the helper with `files.write`, answers requests through a short-lived host terminal, and then runs them through
-the background `serve` loop, with installer output streamed and rule switches saved. The helper's own tests run with
-`python3 -B host-helper/test_aisetup_helper.py`.
+`tests/e2e-agent-setup.test.ts` runs the **Agent Setup** backend against live `orcad` with an isolated HOME and a
+throwaway PostgreSQL cluster (`host-helper/pg_fixture.py`). It deploys the backend with `files.write`, imports a fixture
+ai-setup folder and edits it through short-lived host terminals, then publishes and installs through the background
+`serve` loop. Every request first checks it uses the throwaway database. The backend's own tests run with
+`python3 -B host-helper/test_aisetup_helper.py` (they need the PostgreSQL server binaries, `initdb` and `pg_ctl`).
 
 ---
 
-## Agent Setup (ai-setup management)
+## Agent Setup (ai-setup in the database)
 
-The **Agent Setup** page (rail group *AI & Agents*) manages the host's ai-setup checkout from the app. It covers rule
-sets and their documents, skills and the skill catalog, repo assignments and installs, hard-rule switches, hooks,
-validation, tests, and commit-and-publish. Setup takes three steps:
+The **Agent Setup** page (rail group *AI & Agents*) is where ai-setup lives now: rule sets and their documents, skills
+and the skill catalog, repo assignments and installs, hard-rule switches, hooks, validation, tests and releases. The
+files are kept in the host's agent-store Postgres database (`ai_setup_*` tables), not in a Git repo. You edit a draft,
+publish it as a numbered release, and install releases with ai-setup's own installer. Setup takes four steps, and the
+page guides each one:
 
-1. Add the ai-setup checkout as an Orca project (the page offers this when none is found).
-2. Open **Agent Setup**. The app deploys its helper to `<checkout>/.orca-app/bin/aisetup_helper.py`, and Git ignores
-   that folder.
-3. Optional: open **Host helper → Install service** for answers in under 1 s. Without the service, each request opens a
-   host terminal for 2–3 s.
+1. **Set up backend**: the app creates `~/.local/state/ai-setup/app/` on the host, adds it to Orca as a folder project
+   named `ai-setup`, and deploys the backend (`aisetup_helper.py`, `aisetup_store.py`) to its `bin/`.
+2. **Create the tables once**: run the command the page shows on the host, as the agent-store owner
+   (`ORCA_UTIL_MIGRATE_USER=<owner> python3 -B ~/.local/state/ai-setup/app/bin/aisetup_helper.py migrate`).
+3. **Import**: point it at the old ai-setup folder (default `/Volumes/dev/ai-setup`). It becomes release 1.
+4. **Install global** from the Overview tab. After that the old ai-setup folder can be deleted (see below).
 
-See [host-helper/README.md](./host-helper/README.md) for the protocol, operations and rule switches.
+Optional: **Backend → Install service** for answers in under 1 s. Without the service, each request opens a host
+terminal for 2–3 s.
+
+Retiring the old ai-setup repo: first unassign `/Volumes/dev/ai-setup` on the **Repos** tab, uninstall its repo install,
+publish, and install global again. Then delete the folder and its Orca project. Larger changes (for example by an
+agent) go through **Releases → Work on ai-setup in a folder**: export the draft, change the folder, and import it back
+for review.
+
+See [host-helper/README.md](./host-helper/README.md) for the protocol, operations, tables and rule switches.
 
 ### Start a Local Standalone Test Host
 

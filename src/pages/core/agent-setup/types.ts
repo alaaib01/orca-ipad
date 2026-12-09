@@ -1,4 +1,4 @@
-// Result shapes of the ai-setup host helper (host-helper/aisetup_helper.py) and pure helpers for the Agent Setup page.
+// Result shapes of the ai-setup backend (host-helper/aisetup_helper.py) and pure helpers for the Agent Setup page.
 
 export type FileKind = 'doc' | 'rule' | 'skill' | 'hook' | 'config' | 'other'
 
@@ -114,9 +114,38 @@ export interface Overview {
   hooks: { scripts: HookScript[]; wiring: HookWiring[] }
 }
 
+/** A draft path that differs from the latest release: A(dded), M(odified) or D(eleted). */
 export interface GitFile {
   path: string
   status: string
+}
+
+export interface ReleaseInfo {
+  id: number
+  message: string
+  author: string
+  createdAt: string
+  files: number
+}
+
+/** Where the Postgres store stands (`store` in the backend's status). */
+export interface StoreStatus {
+  /** The ai_setup tables exist (the owner ran `aisetup_helper.py migrate`). */
+  migrated: boolean
+  /** The store holds ai-setup content (a draft or a release). */
+  imported: boolean
+  draftRev: number
+  draftFiles: number
+  /** The latest release. */
+  release: ReleaseInfo | null
+  /** Unpublished draft changes against the latest release. */
+  files: GitFile[]
+  /** The release the agent homes were last installed from. */
+  installedRelease: number | null
+  /** Set when the database could not be reached. */
+  error: string | null
+  /** The database the backend uses (host:port/database). */
+  location: string
 }
 
 export interface SwitchSupport {
@@ -133,17 +162,9 @@ export interface HelperStatus {
   platform: string
   user: string
   home: string
-  git: {
-    branch: string
-    upstream: string
-    files: GitFile[]
-    ahead: number
-    behind: number
-    head: { hash: string; subject: string; author: string; date: string } | null
-    isLinkedWorktree: boolean
-  }
+  store: StoreStatus
+  /** Where ~/.local/share/ai-setup/source points (the installed release folder). */
   sourceLink: string | null
-  isActiveSource: boolean
   installed: { global: boolean; hooksDir: boolean; repoManifests: number }
   switchSupport: SwitchSupport
   switchFile: string
@@ -188,13 +209,6 @@ export interface BlockRow {
   rule: string
   harness?: string
   workspace: string
-}
-
-export interface CommitInfo {
-  hash: string
-  subject: string
-  author: string
-  date: string
 }
 
 // ---------------------------------------------------------------------------
@@ -280,17 +294,16 @@ export function ruleOffFor(switches: RuleSwitches, rule: string, repo?: string |
   return null
 }
 
-export function gitStatusLabel(code: string): { label: string; tone: 'success' | 'warning' | 'danger' | 'neutral' } {
+export function changeLabel(code: string): { label: string; tone: 'success' | 'warning' | 'danger' | 'neutral' } {
   const c = code.trim()
-  if (c === '??' || c.includes('A')) return { label: 'added', tone: 'success' }
-  if (c.includes('D')) return { label: 'deleted', tone: 'danger' }
-  if (c.includes('R')) return { label: 'renamed', tone: 'warning' }
-  if (c.includes('M')) return { label: 'modified', tone: 'warning' }
+  if (c === 'A') return { label: 'added', tone: 'success' }
+  if (c === 'D') return { label: 'deleted', tone: 'danger' }
+  if (c === 'M') return { label: 'modified', tone: 'warning' }
   return { label: c || 'changed', tone: 'neutral' }
 }
 
-/** A Conventional Commit subject from the changed paths (the user can edit it). */
-export function suggestCommitMessage(files: GitFile[]): string {
+/** A Conventional Commit style release message from the changed paths (the user can edit it). */
+export function suggestReleaseMessage(files: GitFile[]): string {
   if (files.length === 0) return ''
   const scopes = new Set<string>()
   let kind: 'feat' | 'fix' | 'chore' | 'docs' = 'chore'
@@ -303,7 +316,7 @@ export function suggestCommitMessage(files: GitFile[]): string {
       else scopes.add('rules')
     } else if (parts[0] === 'scripts') scopes.add('install')
     else scopes.add('docs')
-    if (f.status.trim() === '??' || f.status.includes('A')) kind = 'feat'
+    if (f.status.trim() === 'A') kind = 'feat'
   }
   if (kind !== 'feat' && [...scopes].every((s) => s === 'docs' || s === 'rules')) kind = 'docs'
   const scope = [...scopes].sort().join(',')

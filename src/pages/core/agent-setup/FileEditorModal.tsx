@@ -25,7 +25,7 @@ function frontmatterValue(text: string, key: string): string | null {
   return /^(["']).*\1$/.test(value) ? value.slice(1, -1).replace(/\\"/g, '"') : value
 }
 
-/** Opens one ai-setup file from the host checkout for reading and editing (saves through `files.write`). */
+/** Opens one ai-setup draft file for reading and editing (saves through the backend's `file.write` into the database). */
 export function FileEditorModal({ path, onClose }: { path: string | null; onClose: () => void }) {
   const target = useAgentSetupStore((s) => s.target)
   const refresh = useAgentSetupStore((s) => s.refresh)
@@ -116,7 +116,7 @@ export function FileEditorModal({ path, onClose }: { path: string | null; onClos
               ]}
             />
           ) : null}
-          <span className="text-[11px] text-muted-foreground">⌘S / Ctrl+S saves to the host checkout</span>
+          <span className="text-[11px] text-muted-foreground">⌘S / Ctrl+S saves to the draft</span>
           {savedAt ? <Badge variant="success">Saved</Badge> : null}
           {skillName && skillProblems.length === 0 ? <Badge variant="success">Skill frontmatter OK</Badge> : null}
         </div>

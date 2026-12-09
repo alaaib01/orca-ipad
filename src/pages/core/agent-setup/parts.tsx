@@ -177,7 +177,7 @@ export function FileList({
   )
 }
 
-/** Bottom drawer with the output of installer, test and git runs (live while they run). */
+/** Bottom drawer with the output of installer and test runs (live while they run). */
 export function JobConsole() {
   const jobs = useAgentSetupStore((s) => s.jobs)
   const open = useAgentSetupStore((s) => s.consoleOpen)
