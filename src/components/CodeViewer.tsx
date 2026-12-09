@@ -90,6 +90,8 @@ export interface CodeViewerProps {
   filePath?: string;
   language?: string;
   editable?: boolean;
+  /** Open in edit mode (only with `editable`), for openers whose own UI already chose editing. */
+  initialEditing?: boolean;
   saving?: boolean;
   onSave?: (nextContent: string) => Promise<void> | void;
   className?: string;
@@ -102,12 +104,13 @@ export function CodeViewer({
   filePath,
   language,
   editable = false,
+  initialEditing = false,
   saving = false,
   onSave,
   className,
 }: CodeViewerProps) {
   const editorFontSize = useUiStore((s) => s.appearanceSettings.editorFontSize);
-  const [editing, setEditing] = useState(false);
+  const [editing, setEditing] = useState(editable && initialEditing);
   const [draft, setDraft] = useState(content);
   const [wrap, setWrap] = useState(false);
   const [copied, setCopied] = useState(false);

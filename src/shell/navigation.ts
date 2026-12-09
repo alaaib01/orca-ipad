@@ -2,6 +2,7 @@ import type { LucideIcon } from 'lucide-react';
 import {
   Activity,
   BarChart3,
+  BookMarked,
   BookOpen,
   Bot,
   Brain,
@@ -61,6 +62,7 @@ export const RAIL_NAV_GROUPS: RailNavGroupDef[] = [
     itemIds: [
       'fork:orchestra',
       'fork:prompt-refiner',
+      'agent-setup',
       'skills',
       'fork:skills-context',
       'plugins',
@@ -137,6 +139,13 @@ export const CORE_NAV_ITEMS: NavItemDef[] = [
     icon: Sparkles,
     group: 'core',
     description: 'Reusable agent skills',
+  },
+  {
+    id: 'agent-setup',
+    label: 'Agent Setup',
+    icon: BookMarked,
+    group: 'core',
+    description: 'ai-setup rules, skills, hooks, repo installs & publishing',
   },
   {
     id: 'plugins',

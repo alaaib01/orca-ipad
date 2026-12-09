@@ -2301,6 +2301,34 @@ function splitWorktreeAndRelativePath(
   return { worktree: worktreeOrPath, relativePath: '' }
 }
 
+/** Host capability: file mutations must name the execution host they expect (orca-new `files.mutation-ownership.v1`). */
+export const FILE_MUTATION_OWNERSHIP_CAPABILITY = 'files.mutation-ownership.v1'
+
+/**
+ * The owner fence a host with mutation ownership requires on `files.write/createFile/createDir/delete/rename`
+ * (without it the host answers "Remote file changes require a newer Orca client"). Worktrees this client edits live
+ * on the paired host itself, so the expected execution host is `local`; older hosts get no extra key.
+ */
+export function fileMutationOwner(expectedExecutionHostId = 'local'): { expectedExecutionHostId?: string } {
+  return orcaRpc.hasServerCapability(FILE_MUTATION_OWNERSHIP_CAPABILITY) ? { expectedExecutionHostId } : {}
+}
+
+const OWNER_REQUIRED = /require a newer Orca client/i
+
+/** A file mutation; when the host demands the owner fence but did not advertise it, retry once with it. */
+async function fileMutation(method: string, params: Record<string, unknown>): Promise<void> {
+  const owner = fileMutationOwner()
+  try {
+    await orcaRpc.call<void>(method, { ...params, ...owner })
+  } catch (err) {
+    if (!owner.expectedExecutionHostId && err instanceof Error && OWNER_REQUIRED.test(err.message)) {
+      await orcaRpc.call<void>(method, { ...params, expectedExecutionHostId: 'local' })
+      return
+    }
+    throw err
+  }
+}
+
 export const filesApi = {
   readDir: async (worktree: string, relativePath = ''): Promise<FileEntry[]> => {
     const raw = (await orcaRpc.call<unknown>('files.readDir', {
@@ -2333,27 +2361,27 @@ export const filesApi = {
     ),
   write: (worktreeOrPath: string, relativePathOrContent: string, content?: string) => {
     if (content !== undefined) {
-      return orcaRpc.call<void>('files.write', {
+      return fileMutation('files.write', {
         worktree: worktreeOrPath,
         relativePath: relativePathOrContent,
         content
       })
     }
     const target = splitWorktreeAndRelativePath(worktreeOrPath)
-    return orcaRpc.call<void>('files.write', {
+    return fileMutation('files.write', {
       worktree: target.worktree,
       relativePath: target.relativePath,
       content: relativePathOrContent
     })
   },
   createFile: (worktree: string, relativePath: string, content = '') =>
-    orcaRpc.call<void>('files.createFile', { worktree, relativePath, content }),
+    fileMutation('files.createFile', { worktree, relativePath, content }),
   createDir: (worktree: string, relativePath: string) =>
-    orcaRpc.call<void>('files.createDir', { worktree, relativePath }),
+    fileMutation('files.createDir', { worktree, relativePath }),
   delete: (worktree: string, relativePath: string) =>
-    orcaRpc.call<void>('files.delete', { worktree, relativePath }),
+    fileMutation('files.delete', { worktree, relativePath }),
   rename: (worktree: string, oldRelativePath: string, newRelativePath: string) =>
-    orcaRpc.call<void>('files.rename', { worktree, oldRelativePath, newRelativePath }),
+    fileMutation('files.rename', { worktree, oldRelativePath, newRelativePath }),
   stat: (worktreeOrPath: string, relativePath?: string) =>
     orcaRpc.call<FileEntry>(
       'files.stat',

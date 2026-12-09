@@ -125,6 +125,7 @@ export type TopLevelViewId =
   | 'plugins'
   | 'space'
   | 'monitor'
+  | 'agent-setup'
   | 'bots'
   | 'settings'
   | 'fork:git-control'

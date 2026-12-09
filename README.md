@@ -130,6 +130,27 @@ What `tests/e2e-orcad.test.ts` verifies against live `orcad`:
 - Remote PTY creation (`terminal.create`), real shell execution (`echo ORCA_IPAD_E2E_VERIFIED`), binary `TerminalStreamFrame` v1 streaming, resize, and disconnect/reconnect PTY survival
 - `settings.get`, `agentSession.agents`, and `fork.plans.call`
 
+`tests/e2e-agent-setup.test.ts` runs the **Agent Setup** host helper against live `orcad` with an isolated HOME. It
+deploys the helper with `files.write`, answers requests through a short-lived host terminal, and then runs them through
+the background `serve` loop, with installer output streamed and rule switches saved. The helper's own tests run with
+`python3 -B host-helper/test_aisetup_helper.py`.
+
+---
+
+## Agent Setup (ai-setup management)
+
+The **Agent Setup** page (rail group *AI & Agents*) manages the host's ai-setup checkout from the app. It covers rule
+sets and their documents, skills and the skill catalog, repo assignments and installs, hard-rule switches, hooks,
+validation, tests, and commit-and-publish. Setup takes three steps:
+
+1. Add the ai-setup checkout as an Orca project (the page offers this when none is found).
+2. Open **Agent Setup**. The app deploys its helper to `<checkout>/.orca-app/bin/aisetup_helper.py`, and Git ignores
+   that folder.
+3. Optional: open **Host helper → Install service** for answers in under 1 s. Without the service, each request opens a
+   host terminal for 2–3 s.
+
+See [host-helper/README.md](./host-helper/README.md) for the protocol, operations and rule switches.
+
 ### Start a Local Standalone Test Host
 
 ```bash
