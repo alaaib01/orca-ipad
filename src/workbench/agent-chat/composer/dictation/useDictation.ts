@@ -21,6 +21,8 @@ export interface UseDictationArgs {
   onText: (text: string) => void
   /** Identifies the chat and tab this composer shows; a change drops any dictation in progress. */
   scope?: string
+  /** False while the composer's tab is hidden: a recording stops (keeping its text). */
+  active?: boolean
 }
 
 export interface DictationState {
@@ -41,7 +43,7 @@ export interface DictationState {
 }
 
 /** Mic capture to host dictation. Insert-on-finish: nothing touches the draft until the final text. */
-export function useDictation({ connected, worktreeId, onText, scope }: UseDictationArgs): DictationState {
+export function useDictation({ connected, worktreeId, onText, scope, active }: UseDictationArgs): DictationState {
   const [gate, setGate] = useState<DictationGate>({ available: false })
   const [phase, setPhase] = useState<DictationPhase>('idle')
   const [bars, setBars] = useState(0)
@@ -164,7 +166,18 @@ export function useDictation({ connected, worktreeId, onText, scope }: UseDictat
               if (dictationRef.current === created) onTextRef.current(text)
             },
             onError: (message) => {
-              if (dictationRef.current === created) setError(message)
+              if (dictationRef.current !== created) return
+              setError(message)
+              // A failed chunk ends the host side (its text already came through onFinal); stop the
+              // mic and timer too instead of recording into nothing next to the error.
+              if (phaseRef.current === 'recording') {
+                dictationRef.current = null
+                teardown()
+                void created.cancel().catch(() => undefined)
+                setPartial('')
+                setElapsedMs(0)
+                setPhaseBoth('idle')
+              }
             },
             onAudioLimit: () => {
               if (dictationRef.current === created) stop()
@@ -266,6 +279,13 @@ export function useDictation({ connected, worktreeId, onText, scope }: UseDictat
   }, [stop])
   // Unmount, and a change of chat or tab, drop the dictation: its text belongs to the old draft.
   useEffect(() => cancel, [cancel, scope])
+  // Inactive tabs stay mounted (hidden): leaving one must not keep the mic live out of sight.
+  // Like backgrounding, it keeps what was said (it lands in that tab's own draft).
+  useEffect(() => {
+    if (active !== false) return
+    if (phaseRef.current === 'recording') stop()
+    else if (phaseRef.current === 'starting') cancel()
+  }, [active, stop, cancel])
   useEffect(() => {
     if (!connected && phaseRef.current !== 'idle') cancel()
   }, [connected, cancel])

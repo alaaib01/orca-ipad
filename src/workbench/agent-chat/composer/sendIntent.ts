@@ -14,7 +14,17 @@ export type SendAction = 'send' | 'queue' | 'steer'
  */
 export type ComposerSendFn = (
   overrideText?: string,
-  options?: { steer?: boolean; restoreInput?: boolean; onRefused?: (stale?: boolean) => void }
+  options?: {
+    steer?: boolean
+    restoreInput?: boolean
+    onRefused?: (stale?: boolean) => void
+    /**
+     * Send the composer's attached images and skills with this text. Defaults to true only for the
+     * composer's own text (no `overrideText`); canned prompts (Regenerate, starter cards, auto-submit)
+     * never take attachments meant for the next message. The reply path passes true.
+     */
+    composerAttachments?: boolean
+  }
 ) => Promise<void>
 
 /** Whether the session's send takes `{ steer, restoreInput }`: its explicit `supportsSendOptions` field. */

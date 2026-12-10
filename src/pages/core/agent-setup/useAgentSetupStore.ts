@@ -35,6 +35,8 @@ interface AgentSetupState {
   call: <T>(op: string, params?: Record<string, unknown>) => Promise<T>
   /** A long backend call (installer, tests) shown in the console with live output. */
   runJob: (title: string, op: string, params?: Record<string, unknown>) => Promise<RunResult | null>
+  /** Stops waiting for a running job; a request the host has not picked up yet is withdrawn. */
+  cancelJob: (id: number) => void
   redeploy: () => Promise<void>
   setError: (error: string | null) => void
   setConsoleOpen: (open: boolean) => void
@@ -42,6 +44,8 @@ interface AgentSetupState {
 }
 
 let jobCounter = 0
+/** Abort handles of running jobs, so the console can stop waiting for one. */
+const jobControllers = new Map<number, AbortController>()
 
 function message(err: unknown): string {
   if (err instanceof AiSetupHelperError) return err.message
@@ -81,6 +85,8 @@ export const useAgentSetupStore = create<AgentSetupState>((set, get) => ({
     try {
       await client.ensureDeployed()
       const deploy = await client.deployState()
+      // The page may have moved to another backend home meanwhile: never mix its state in.
+      if (get().client !== client) return
       set({ deploy })
       const { status, overview, rules } = await client.call<{
         status: HelperStatus
@@ -101,7 +107,7 @@ export const useAgentSetupStore = create<AgentSetupState>((set, get) => ({
     try {
       return await client.call<T>(op, params)
     } catch (err) {
-      set({ error: message(err) })
+      if (get().client === client) set({ error: message(err) })
       throw err
     }
   },
@@ -114,17 +120,33 @@ export const useAgentSetupStore = create<AgentSetupState>((set, get) => ({
     const update = (patch: Partial<AgentSetupJob>) =>
       set((s) => ({ jobs: s.jobs.map((j) => (j.id === id ? { ...j, ...patch } : j)) }))
     set((s) => ({ jobs: [job, ...s.jobs].slice(0, 20), consoleOpen: true }))
+    const controller = new AbortController()
+    jobControllers.set(id, controller)
     try {
       const result = await client.call<RunResult>(op, params, {
         timeoutMs: 25 * 60_000,
-        onLog: (log) => update({ log })
+        onLog: (log) => update({ log }),
+        signal: controller.signal
       })
       update({ running: false, result, log: result.output, finishedAt: Date.now() })
       return result
     } catch (err) {
-      update({ running: false, error: message(err), finishedAt: Date.now() })
+      const cancelled = err instanceof AiSetupHelperError && err.code === 'aborted'
+      update({
+        running: false,
+        error: cancelled
+          ? 'Stopped waiting. A run the host had already started may still finish; refresh to see its effect.'
+          : message(err),
+        finishedAt: Date.now()
+      })
       return null
+    } finally {
+      jobControllers.delete(id)
     }
+  },
+
+  cancelJob: (id) => {
+    jobControllers.get(id)?.abort()
   },
 
   redeploy: async () => {

@@ -206,7 +206,7 @@ export class AiSetupHelperClient {
     const request = { id, op, params, root: this.target.root, createdAt: new Date().toISOString() }
     await filesApi.write(this.target.selector, `inbox/${id}.json`, JSON.stringify(request))
     if (await this.daemonRunning()) {
-      return this.await<T>(id, opts)
+      return this.awaitOrWithdraw<T>(id, opts)
     }
     // No background service: run one request per short-lived terminal, one at a time.
     const run = this.terminalQueue.then(async () => {
@@ -218,13 +218,29 @@ export class AiSetupHelperClient {
           command: helperRunCommand(this.target.root, id)
         })
         handle = info.handle ?? info.terminal ?? info.id ?? null
-        return await this.await<T>(id, opts)
+        return await this.awaitOrWithdraw<T>(id, opts)
       } finally {
         if (handle) void terminalApi.close(handle).catch(() => undefined)
       }
     })
     this.terminalQueue = run.catch(() => undefined)
     return run
+  }
+
+  /**
+   * Waits for the answer. A request the app gave up on (timed out or cancelled) is taken back out
+   * of the inbox, so a service that starts later never runs an operation the page reported as failed
+   * (a claimed request is already renamed away, and the delete then does nothing).
+   */
+  private async awaitOrWithdraw<T>(id: string, opts: CallOptions): Promise<T> {
+    try {
+      return await this.await<T>(id, opts)
+    } catch (err) {
+      if (err instanceof AiSetupHelperError && (err.code === 'timed_out' || err.code === 'aborted')) {
+        await filesApi.delete(this.target.selector, `inbox/${id}.json`).catch(() => undefined)
+      }
+      throw err
+    }
   }
 
   private async await<T>(id: string, opts: CallOptions): Promise<T> {

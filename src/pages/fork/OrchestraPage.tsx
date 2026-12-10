@@ -96,6 +96,8 @@ export function OrchestraPage() {
 
   // Selection & UI state
   const [selectedKey, setSelectedKey] = useState<string | null>(null);
+  /** A workflow the designer should open next (set by a run's "Edit workflow"). */
+  const [focusTemplateId, setFocusTemplateId] = useState<string | null>(null);
   const [showLegacy, setShowLegacy] = useState(false);
   const [coordinator, setCoordinator] = useState<string>(readRememberedCoordinator);
   const [observing, setObserving] = useState(true);
@@ -294,6 +296,21 @@ export function OrchestraPage() {
     return () => window.clearInterval(timer);
   }, [connStatus, mode, observing, activeServerRunId, activeServerRunObj, loadAll, loadSnapshotForRun]);
 
+  // In Workflows mode only the workflow runs refresh (every 15 s), for the designer's stats and recent runs.
+  useEffect(() => {
+    if (connStatus !== 'connected' || mode !== 'workflows') return;
+    const refresh = () => {
+      if (document.visibilityState !== 'visible') return;
+      forkApi.orchestra
+        .listRuns()
+        .then((res) => setWorkflowRuns(parseWorkflowRuns(res)))
+        .catch(() => undefined);
+    };
+    refresh();
+    const timer = window.setInterval(refresh, 15_000);
+    return () => window.clearInterval(timer);
+  }, [connStatus, mode]);
+
   /* ---------------------------- Handlers ----------------------------------- */
 
   const handleSelectRun = (key: string) => {
@@ -304,6 +321,25 @@ export function OrchestraPage() {
       setRunTab(entry.workflow ? 'workflow' : 'dag');
     }
   };
+
+  /** The designer's "Recent runs" chips open a workflow run here. */
+  const handleOpenWorkflowRun = (runId: string) => {
+    const target = workflowRuns.find((w) => w.id === runId);
+    if (!target) return;
+    setMode('runs');
+    handleSelectRun(workflowRunKey(target));
+  };
+
+  /** A run's "Edit workflow" opens its template in the designer. */
+  const handleEditWorkflow = (templateId: string) => {
+    if (!templates.some((t) => t.id === templateId)) {
+      setNotice(`Workflow "${templateId}" is no longer saved, so there is nothing to edit.`);
+      return;
+    }
+    setFocusTemplateId(templateId);
+    setMode('workflows');
+  };
+  const clearFocusTemplate = useCallback(() => setFocusTemplateId(null), []);
 
   const handleCoordinatorChange = (handle: string) => {
     setCoordinator(handle);
@@ -611,6 +647,10 @@ export function OrchestraPage() {
           coordinator={coordinator}
           onTemplatesChanged={loadTemplates}
           onRunStarted={handleWorkflowRunStarted}
+          runs={workflowRuns}
+          onOpenRun={handleOpenWorkflowRun}
+          focusTemplateId={focusTemplateId}
+          onFocusHandled={clearFocusTemplate}
         />
       ) : (
         <div className="flex-1 min-h-0 grid grid-cols-1 lg:grid-cols-[310px_1fr] divide-y lg:divide-y-0 lg:divide-x divide-border overflow-hidden">
@@ -883,6 +923,7 @@ export function OrchestraPage() {
                     onCancel={handleCancelWorkflow}
                     onDecide={handleDecideApproval}
                     onRestart={handleRestartWorkflow}
+                    onEditWorkflow={handleEditWorkflow}
                     onOpenChildRun={(childId) => {
                       const target = workflowRuns.find((w) => w.id === childId);
                       if (target) handleSelectRun(workflowRunKey(target));
@@ -941,6 +982,7 @@ export function OrchestraPage() {
                         onCancel={handleCancelWorkflow}
                         onDecide={handleDecideApproval}
                         onRestart={handleRestartWorkflow}
+                        onEditWorkflow={handleEditWorkflow}
                         onOpenChildRun={(childId) => {
                           const target = workflowRuns.find((w) => w.id === childId);
                           if (target) handleSelectRun(workflowRunKey(target));

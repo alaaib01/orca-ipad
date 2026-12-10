@@ -207,14 +207,31 @@ export function QueuedMessagesRail({
                 {isEditing ? (
                   <div className="space-y-2">
                     <textarea
+                      // Focus on open so the iPad keyboard comes up without a second tap.
+                      autoFocus
+                      onFocus={(e) => {
+                        const end = e.currentTarget.value.length
+                        e.currentTarget.setSelectionRange(end, end)
+                      }}
                       value={editDraft}
                       onChange={(e) => setEditDraft(e.target.value)}
                       aria-label="Edit queued message"
                       onKeyDown={(e) => {
+                        if (e.nativeEvent.isComposing) return
                         if (e.key === 'Escape' && !isSaving) {
                           e.preventDefault()
                           e.stopPropagation()
                           cancelEdit(msg.messageId)
+                        } else if (
+                          e.key === 'Enter' &&
+                          (e.metaKey || e.ctrlKey) &&
+                          !isSaving &&
+                          editDraft.trim()
+                        ) {
+                          // Cmd/Ctrl+Enter saves, as in the composer.
+                          e.preventDefault()
+                          e.stopPropagation()
+                          void saveEdit(msg)
                         }
                       }}
                       rows={2}

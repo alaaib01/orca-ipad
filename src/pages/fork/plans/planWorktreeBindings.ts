@@ -66,9 +66,31 @@ export function bindPlanWorktree(planId: string, repoId: string, worktreeId: str
   }
 }
 
+function escapeRegExp(text: string): string {
+  return text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+/**
+ * How well a branch/name refers to the plan: 4 when its last segment is the plan id, 3 when it
+ * holds the id as a whole token, 2 when its last segment is the title slug, 1 when it holds the
+ * slug as a whole token, 0 otherwise. Token bounds keep `pl-4` off `feat/pl-42`.
+ */
+function planBranchScore(branch: string, planKey: string, slug: string, slugCut: boolean): number {
+  const last = branch.slice(branch.lastIndexOf('/') + 1);
+  if (last === planKey) return 4;
+  if (new RegExp(`(?:^|[^a-z0-9])${escapeRegExp(planKey)}(?![a-z0-9])`).test(branch)) return 3;
+  if (slug.length < 4) return 0;
+  if (last === slug) return 2;
+  // A slug cut at the length limit may end mid-word, so only its start must sit on a boundary.
+  const end = slugCut ? '' : '(?![a-z0-9])';
+  return new RegExp(`(?:^|[^a-z0-9])${escapeRegExp(slug)}${end}`).test(branch) ? 1 : 0;
+}
+
 /**
  * The plan's worktree in `repoId`: the recorded binding when that worktree
- * still exists, otherwise a branch/name containing the plan id or title slug.
+ * still exists, otherwise the one whose branch/name best names the plan id or
+ * title slug. A tie at the best score is ambiguous and returns null, so a run
+ * never starts in another plan's worktree.
  */
 export function findPlanWorktree<T extends PlanWorktreeCandidate>(
   plan: { id: string; title: string },
@@ -84,15 +106,24 @@ export function findPlanWorktree<T extends PlanWorktreeCandidate>(
     if (bound) return bound;
   }
   const planKey = plan.id.toLowerCase();
-  const slug = plan.title
+  const fullSlug = plan.title
     .toLowerCase()
     .replace(/[^a-z0-9]+/g, '-')
-    .replace(/^-|-$/g, '')
-    .slice(0, 24);
-  return (
-    repoWorktrees.find((w) => {
-      const br = (w.branch || w.name || '').toLowerCase();
-      return br.includes(planKey) || (slug.length >= 4 && br.includes(slug));
-    }) ?? null
-  );
+    .replace(/^-|-$/g, '');
+  const slug = fullSlug.slice(0, 24).replace(/-$/, '');
+  const slugCut = slug.length < fullSlug.length;
+  let best: T | null = null;
+  let bestScore = 0;
+  let tied = false;
+  for (const w of repoWorktrees) {
+    const score = planBranchScore((w.branch || w.name || '').toLowerCase(), planKey, slug, slugCut);
+    if (score > bestScore) {
+      best = w;
+      bestScore = score;
+      tied = false;
+    } else if (score > 0 && score === bestScore) {
+      tied = true;
+    }
+  }
+  return tied ? null : best;
 }

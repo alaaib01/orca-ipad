@@ -84,6 +84,94 @@ final class WebViewCoordinator: NSObject, ObservableObject, WKNavigationDelegate
             webView.reload()
         }
     }
+
+    // MARK: JavaScript dialogs
+    // Without these delegates WebKit answers window.alert/confirm/prompt silently
+    // (confirm is always false, prompt always null). Only the bundled app may open them.
+
+    private static func isAppFrame(_ frame: WKFrameInfo) -> Bool {
+        frame.isMainFrame
+            && frame.securityOrigin.protocol.lowercased() == AppSchemeHandler.scheme
+            && frame.securityOrigin.host.lowercased() == AppSchemeHandler.host
+    }
+
+    func webView(
+        _ webView: WKWebView,
+        runJavaScriptAlertPanelWithMessage message: String,
+        initiatedByFrame frame: WKFrameInfo,
+        completionHandler: @escaping () -> Void
+    ) {
+        guard Self.isAppFrame(frame) else { return completionHandler() }
+        presentDialog(in: webView, message: message, cancelTitle: nil, text: nil) { _, _ in completionHandler() }
+    }
+
+    func webView(
+        _ webView: WKWebView,
+        runJavaScriptConfirmPanelWithMessage message: String,
+        initiatedByFrame frame: WKFrameInfo,
+        completionHandler: @escaping (Bool) -> Void
+    ) {
+        guard Self.isAppFrame(frame) else { return completionHandler(false) }
+        presentDialog(in: webView, message: message, cancelTitle: "Cancel", text: nil) { ok, _ in completionHandler(ok) }
+    }
+
+    func webView(
+        _ webView: WKWebView,
+        runJavaScriptTextInputPanelWithPrompt prompt: String,
+        defaultText: String?,
+        initiatedByFrame frame: WKFrameInfo,
+        completionHandler: @escaping (String?) -> Void
+    ) {
+        guard Self.isAppFrame(frame) else { return completionHandler(nil) }
+        presentDialog(in: webView, message: prompt, cancelTitle: "Cancel", text: defaultText ?? "") { ok, value in
+            completionHandler(ok ? (value ?? "") : nil)
+        }
+    }
+
+    /// Shows one native dialog and calls `done` exactly once (WebKit requires it): `ok` is true for
+    /// the OK button, `value` is the text field's content when `text` is given.
+    private func presentDialog(
+        in webView: WKWebView,
+        message: String,
+        cancelTitle: String?,
+        text: String?,
+        done: @escaping (_ ok: Bool, _ value: String?) -> Void
+    ) {
+        #if os(iOS)
+        guard var presenter = webView.window?.rootViewController else { return done(false, nil) }
+        while let next = presenter.presentedViewController { presenter = next }
+        if presenter.isBeingDismissed || presenter is UIAlertController { return done(false, nil) }
+        let alert = UIAlertController(title: nil, message: message, preferredStyle: .alert)
+        if let text { alert.addTextField { $0.text = text } }
+        if let cancelTitle {
+            alert.addAction(UIAlertAction(title: cancelTitle, style: .cancel) { _ in done(false, nil) })
+        }
+        alert.addAction(UIAlertAction(title: "OK", style: .default) { [weak alert] _ in
+            done(true, alert?.textFields?.first?.text)
+        })
+        presenter.present(alert, animated: true)
+        #elseif os(macOS)
+        let alert = NSAlert()
+        alert.messageText = message
+        alert.addButton(withTitle: "OK")
+        if let cancelTitle { alert.addButton(withTitle: cancelTitle) }
+        var field: NSTextField?
+        if let text {
+            let input = NSTextField(frame: NSRect(x: 0, y: 0, width: 280, height: 24))
+            input.stringValue = text
+            alert.accessoryView = input
+            field = input
+        }
+        let finish: (NSApplication.ModalResponse) -> Void = { response in
+            done(response == .alertFirstButtonReturn, field?.stringValue)
+        }
+        if let window = webView.window {
+            alert.beginSheetModal(for: window, completionHandler: finish)
+        } else {
+            finish(alert.runModal())
+        }
+        #endif
+    }
 }
 
 #if os(iOS)

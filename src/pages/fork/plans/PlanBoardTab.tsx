@@ -1,5 +1,5 @@
-import React, { useState } from 'react';
-import { Columns3, GitBranch, GripVertical, Link2, Play } from 'lucide-react';
+import React, { useMemo, useState } from 'react';
+import { Columns3, GitBranch, GripVertical, Hourglass, Link2, Play } from 'lucide-react';
 import { Badge, SegmentedControl, cn } from '@/components/ui';
 import { FORK_TASK_STATUSES, type ForkPlanTask, type ForkTaskStatus } from './types';
 import {
@@ -7,6 +7,7 @@ import {
   TASK_STATUS_BADGE,
   TASK_STATUS_DOT,
   TASK_STATUS_LABELS,
+  blockedByDependencies,
   priorityBadgeVariant,
 } from './utils';
 import { PlanDependencyGraph } from './PlanDependencyGraph';
@@ -17,7 +18,7 @@ export interface PlanBoardTabProps {
   tasks: readonly ForkPlanTask[];
   readOnly: boolean;
   busy: boolean;
-  onMoveStatus: (task: ForkPlanTask, status: ForkTaskStatus) => Promise<void>;
+  onMoveStatus: (task: ForkPlanTask, status: ForkTaskStatus) => Promise<unknown>;
   onOpenTask: (task: ForkPlanTask) => void;
   onRunTask: (task: ForkPlanTask) => void;
 }
@@ -35,6 +36,8 @@ export function PlanBoardTab({
   const [dragOverCol, setDragOverCol] = useState<ForkTaskStatus | null>(null);
 
   const canDrag = !readOnly && !busy;
+  const waitingOn = useMemo(() => blockedByDependencies(tasks), [tasks]);
+  const titleOf = useMemo(() => new Map(tasks.map((t) => [t.id, t.title])), [tasks]);
 
   const handleDropOnColumn = (e: React.DragEvent<HTMLDivElement>, targetStatus: ForkTaskStatus) => {
     e.preventDefault();
@@ -187,6 +190,15 @@ export function PlanBoardTab({
                                   {task.dependsOn.length}
                                 </span>
                               )}
+                              {waitingOn.has(task.id) && (
+                                <span
+                                  className="inline-flex items-center gap-1 text-[10px] px-1.5 py-0.5 rounded bg-warning/12 text-warning-text border border-warning/25 max-w-full truncate"
+                                  title={`Waiting on: ${(waitingOn.get(task.id) ?? []).map((id) => titleOf.get(id) ?? id).join(', ')}`}
+                                >
+                                  <Hourglass className="w-2.5 h-2.5 shrink-0" aria-hidden />
+                                  Waiting on {waitingOn.get(task.id)?.length}
+                                </span>
+                              )}
                               {task.labels.slice(0, 2).map((lbl) => (
                                 <span
                                   key={lbl}
@@ -209,6 +221,22 @@ export function PlanBoardTab({
                               />
                               <span className="truncate">{TASK_STATUS_LABELS[task.status]}</span>
                             </Badge>
+                            {!readOnly && (
+                              // Drag and drop is awkward on touch; this moves a card without it.
+                              <select
+                                aria-label={`Move "${task.title}" to`}
+                                value={task.status}
+                                disabled={busy}
+                                onChange={(e) => void onMoveStatus(task, e.target.value as ForkTaskStatus)}
+                                className="ml-auto min-w-0 max-w-[7.5rem] rounded-md border border-border bg-surface px-1.5 py-1 text-[10.5px] text-foreground cursor-pointer disabled:opacity-45 pointer-coarse:min-h-11"
+                              >
+                                {FORK_TASK_STATUSES.map((s) => (
+                                  <option key={s} value={s}>
+                                    {s === task.status ? TASK_STATUS_LABELS[s] : `Move to ${TASK_STATUS_LABELS[s]}`}
+                                  </option>
+                                ))}
+                              </select>
+                            )}
                             {!readOnly && (
                               <button
                                 type="button"

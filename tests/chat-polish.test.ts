@@ -47,7 +47,6 @@ describe('semantic text tokens meet WCAG AA (4.5:1) on cards and their own tints
     ['dark', DARK]
   ] as const) {
     for (const name of ['success-text', 'warning-text', 'destructive'] as const) {
-      if (mode === 'dark' && name === 'destructive') continue // dark red text is a known gap (see report)
       it(`${mode}: ${name}`, () => {
         const fg = token(scope, name)
         const card = token(scope, 'card')

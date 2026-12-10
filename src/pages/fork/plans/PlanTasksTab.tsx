@@ -47,8 +47,9 @@ export interface PlanTasksTabProps {
   onFiltersChange: (patch: Partial<ForkPlanTaskFilters>) => void;
   readOnly: boolean;
   busy: boolean;
-  onQuickAddTask: (title: string) => Promise<void>;
-  onChangeStatus: (task: ForkPlanTask, status: ForkTaskStatus) => Promise<void>;
+  /** Resolves true when the task was added; the typed title is kept otherwise. */
+  onQuickAddTask: (title: string) => Promise<boolean>;
+  onChangeStatus: (task: ForkPlanTask, status: ForkTaskStatus) => Promise<unknown>;
   onEditTask: (task: ForkPlanTask) => void;
   onRunTask: (task: ForkPlanTask) => void;
   onDeleteTask: (task: ForkPlanTask) => Promise<void>;
@@ -116,8 +117,10 @@ export function PlanTasksTab({
   const handleQuickAdd = async () => {
     const trimmed = quickTitle.trim();
     if (!trimmed || readOnly || busy) return;
-    await onQuickAddTask(trimmed);
-    setQuickTitle('');
+    if (await onQuickAddTask(trimmed)) {
+      // Keep whatever was typed meanwhile; clear only the title that was added.
+      setQuickTitle((current) => (current.trim() === trimmed ? '' : current));
+    }
   };
 
   const selectClass =

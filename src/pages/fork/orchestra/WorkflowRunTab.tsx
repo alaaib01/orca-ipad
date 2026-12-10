@@ -5,7 +5,9 @@ import {
   ChevronDown,
   ChevronRight,
   Clock,
+  ClipboardCopy,
   ExternalLink,
+  PencilRuler,
   Play,
   RotateCcw,
   ShieldAlert,
@@ -24,6 +26,8 @@ import {
   type ForkWorkflowRun,
 } from './types';
 import { STEP_META_BY_TYPE, autoLayoutNodes } from './workflowTemplates';
+import { runReportMarkdown } from './workflowInsights';
+import { nativeBridge } from '@/native/bridge';
 
 export interface WorkflowRunTabProps {
   run: ForkWorkflowRun;
@@ -37,6 +41,8 @@ export interface WorkflowRunTabProps {
   ) => Promise<void>;
   onRestart: (run: ForkWorkflowRun, mode: 'resume' | 'rerun') => Promise<void>;
   onOpenChildRun?: (childRunId: string) => void;
+  /** Opens the run's workflow in the designer. */
+  onEditWorkflow?: (templateId: string) => void;
 }
 
 const NODE_STATUS_STYLE: Record<
@@ -58,8 +64,16 @@ export function WorkflowRunTab({
   onDecide,
   onRestart,
   onOpenChildRun,
+  onEditWorkflow,
 }: WorkflowRunTabProps) {
   const [confirmCancel, setConfirmCancel] = useState(false);
+  const [reportCopied, setReportCopied] = useState<boolean | null>(null);
+
+  const copyReport = async () => {
+    const ok = await nativeBridge.copyText(runReportMarkdown(run));
+    setReportCopied(ok);
+    window.setTimeout(() => setReportCopied(null), 2000);
+  };
   const [answers, setAnswers] = useState<Record<string, string>>({});
   const [expandedSteps, setExpandedSteps] = useState<Record<string, boolean>>({});
   const [selectedStepId, setSelectedStepId] = useState<string | null>(null);
@@ -173,7 +187,26 @@ export function WorkflowRunTab({
             <span className="font-mono text-[11px] text-muted-foreground">id: {run.id}</span>
           </div>
 
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
+            <Button
+              size="xs"
+              variant="ghost"
+              onClick={() => void copyReport()}
+              icon={<ClipboardCopy className="w-3 h-3" />}
+              title="Copy a Markdown report of this run: status, inputs, steps and outputs"
+            >
+              {reportCopied === null ? 'Report' : reportCopied ? 'Copied' : 'Copy failed'}
+            </Button>
+            {onEditWorkflow && (
+              <Button
+                size="xs"
+                variant="ghost"
+                onClick={() => onEditWorkflow(run.templateId)}
+                icon={<PencilRuler className="w-3 h-3" />}
+              >
+                Edit workflow
+              </Button>
+            )}
             {active ? (
               <Button
                 size="xs"

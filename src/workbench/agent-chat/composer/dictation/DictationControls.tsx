@@ -96,7 +96,18 @@ export function DictationStrip({ state }: { state: DictationState }) {
           ) : (
             <>
               <Loader2 aria-hidden className="h-3.5 w-3.5 shrink-0 animate-spin motion-reduce:animate-none" />
-              <span>{phase === 'starting' ? 'Starting microphone…' : 'Transcribing…'}</span>
+              <span className="min-w-0 flex-1">
+                {phase === 'starting' ? 'Starting microphone…' : 'Transcribing…'}
+              </span>
+              {/* A slow or hung host finish must not hold the mic hostage until its deadline. */}
+              <button
+                type="button"
+                aria-label={phase === 'starting' ? 'Cancel dictation' : 'Cancel transcription'}
+                onClick={state.cancel}
+                className="inline-flex h-6 w-6 shrink-0 cursor-pointer items-center justify-center rounded-md text-muted-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring pointer-coarse:h-11 pointer-coarse:w-11"
+              >
+                <X aria-hidden className="h-3.5 w-3.5" />
+              </button>
             </>
           )}
         </div>

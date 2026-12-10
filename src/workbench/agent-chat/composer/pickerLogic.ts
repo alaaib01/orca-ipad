@@ -80,11 +80,13 @@ export type RankableCommand = Pick<AgentSessionSlashCommand, 'name' | 'descripti
   aliases?: readonly string[]
 }
 
-/** 0 name prefix, 1 name substring, 2 alias, 3 description; -1 no match. Empty query = 0. */
+/** -0.5 exact name, 0 name prefix, 1 name substring, 2 alias, 3 description; -1 no match. Empty query = 0. */
 export function commandRank(cmd: RankableCommand, query: string): number {
   const q = query.toLowerCase()
   if (!q) return 0
   const name = cmd.name.replace(/^\//, '').toLowerCase()
+  // A fully typed name beats longer names it prefixes (`/review` before `/review-pr`).
+  if (name === q.replace(/^\//, '')) return -0.5
   if (name.startsWith(q)) return 0
   if (name.includes(q)) return 1
   if (cmd.aliases?.some((a) => a.replace(/^\//, '').toLowerCase().includes(q))) return 2
@@ -100,7 +102,7 @@ export function rankSlashItems<T extends RankableCommand>(
 ): T[] {
   const ranked = commands
     .map((cmd, order) => ({ cmd, order, rank: commandRank(cmd, query) }))
-    .filter((r) => r.rank >= 0)
+    .filter((r) => r.rank > -1)
     .sort((a, b) => a.rank - b.rank || a.order - b.order)
     .map((r) => r.cmd)
   const cmds = ranked.filter((c) => c.kind !== 'skill').slice(0, limits.commands ?? COMMAND_RESULT_LIMIT)

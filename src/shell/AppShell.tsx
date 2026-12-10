@@ -15,6 +15,9 @@ import { loadPushPrefs, syncPushRegistrationWithHost } from '@/native/push';
 import { CommandPalette } from '@/components/CommandPalette';
 import { DesktopPetOverlay } from '@/components/pet/DesktopPetOverlay';
 import { ErrorBoundary } from '@/components/ErrorBoundary';
+import { usePlanRunWatcher } from '@/pages/fork/plans/usePlanRunWatcher';
+import { HandsFreeSupervisor } from '@/components/handsfree/HandsFreeSupervisor';
+import { AwayDigestSheet } from '@/components/away/AwayDigestSheet';
 import { Button, LoadingState, StatusDot } from '@/components/ui';
 import { BottomStatusBar } from './BottomStatusBar';
 import { ContextSidebar } from './ContextSidebar';
@@ -35,6 +38,9 @@ const PluginsPage = lazy(() => import('@/pages/core/PluginsPage').then((m) => ({
 const SpacePage = lazy(() => import('@/pages/core/SpacePage').then((m) => ({ default: m.SpacePage })));
 const MonitorPage = lazy(() => import('@/pages/core/MonitorPage').then((m) => ({ default: m.MonitorPage })));
 const AgentSetupPage = lazy(() => import('@/pages/core/AgentSetupPage').then((m) => ({ default: m.AgentSetupPage })));
+const ReviewDeckPage = lazy(() =>
+  import('@/pages/core/review/ReviewDeckPage').then((m) => ({ default: m.ReviewDeckPage })),
+);
 const BotsPage = lazy(() => import('@/pages/core/BotsPage').then((m) => ({ default: m.BotsPage })));
 const SettingsPage = lazy(() => import('@/pages/core/SettingsPage').then((m) => ({ default: m.SettingsPage })));
 
@@ -79,6 +85,8 @@ function ActivePageRouter({ viewId }: { viewId: Exclude<TopLevelViewId, 'workben
       return <MonitorPage />;
     case 'agent-setup':
       return <AgentSetupPage />;
+    case 'review':
+      return <ReviewDeckPage />;
     case 'bots':
       return <BotsPage />;
     case 'settings':
@@ -124,6 +132,9 @@ export function AppShell() {
 
   // Keep the projects sidebar current as worktrees, repos and their rows change on the host
   useWorkspaceLiveRefresh();
+
+  // Record how plan runs launched here end, even while the Plans page is closed
+  usePlanRunWatcher();
 
   // Auto-collapse sidebar when switching to drawer mode so the workbench gets full width
   useEffect(() => {
@@ -347,6 +358,8 @@ export function AppShell() {
 
       {/* Floating Spotlight Command Palette (⌘K) */}
       <CommandPalette />
+      <HandsFreeSupervisor />
+      <AwayDigestSheet />
 
       {/* Interactive Desktop Pet Companion (enabled by default on macOS / desktop) */}
       <DesktopPetOverlay />

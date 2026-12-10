@@ -1,4 +1,5 @@
 import { useEffect, useRef } from 'react'
+import { create } from 'zustand'
 import {
   agentApi,
   sessionTabsApi,
@@ -175,6 +176,19 @@ function extractSnapshotsFromListAll(raw: unknown): HostSessionTabsSnapshot[] {
 let cachedAgentStatuses: AgentSessionStatusSummary[] = []
 
 /**
+ * Every structured chat's live status (all worktrees) from `agentSession.subscribeStatus`, for
+ * readers outside the workbench such as the plan run watcher. Written only by `useHostSessionSync`.
+ */
+export const useAgentStatusStore = create<{ sessions: AgentSessionStatusSummary[] }>(() => ({
+  sessions: []
+}))
+
+function setAgentStatuses(next: AgentSessionStatusSummary[]): void {
+  cachedAgentStatuses = next
+  useAgentStatusStore.setState({ sessions: next })
+}
+
+/**
  * Forces an immediate re-sync of the active worktree's remote host tabs,
  * restoring any tabs previously closed locally on iPad.
  */
@@ -237,7 +251,7 @@ export function useHostSessionSync(): void {
   // 1. Global agentSession.subscribeStatus + session.tabs.listAll inventory counts
   useEffect(() => {
     if (connStatus !== 'connected') {
-      cachedAgentStatuses = []
+      setAgentStatuses([])
       return
     }
     let cancelled = false
@@ -292,16 +306,17 @@ export function useHostSessionSync(): void {
       onData: (evt) => {
         if (cancelled || !evt || typeof evt !== 'object') return
         if (evt.type === 'snapshot' && Array.isArray(evt.sessions)) {
-          cachedAgentStatuses = evt.sessions
+          setAgentStatuses(evt.sessions)
         } else if (evt.type === 'status' && evt.session) {
           const idx = cachedAgentStatuses.findIndex((s) => s.sessionId === evt.session.sessionId)
-          cachedAgentStatuses =
+          setAgentStatuses(
             idx >= 0
               ? cachedAgentStatuses.map((s, i) => (i === idx ? evt.session : s))
               : [...cachedAgentStatuses, evt.session]
+          )
         } else if (evt.type === 'removed' && Array.isArray(evt.sessionIds)) {
           const removed = new Set(evt.sessionIds)
-          cachedAgentStatuses = cachedAgentStatuses.filter((s) => !removed.has(s.sessionId))
+          setAgentStatuses(cachedAgentStatuses.filter((s) => !removed.has(s.sessionId)))
         }
         recomputeAllCounts(cachedSnapshots)
 

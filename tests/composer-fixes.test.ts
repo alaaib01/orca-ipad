@@ -257,9 +257,11 @@ describe('refused reply send', () => {
     expect(restored).toEqual([target])
   })
 
-  it('does not overwrite text typed meanwhile, and does nothing once unmounted', () => {
-    expect(draftAfterRefusal('new words', 'old')).toBe('new words')
+  it('keeps both the refused words and text typed meanwhile, and does nothing once unmounted', () => {
+    expect(draftAfterRefusal('new words', 'old')).toBe('old\n\nnew words')
     expect(draftAfterRefusal('  ', 'old')).toBe('old')
+    expect(draftAfterRefusal('old and more', 'old')).toBe('old and more')
+    expect(draftAfterRefusal('kept', '  ')).toBe('kept')
     let called = 0
     makeRefusedRestorer({
       typed: 'x',

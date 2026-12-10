@@ -90,6 +90,19 @@ export function FileEditorModal({ path, onClose }: { path: string | null; onClos
     [original, path, refresh, target]
   )
 
+  // Closing with unsaved edits asks first, inline, with Save as one of the answers.
+  const dirty = original !== null && current !== original
+  const [closeArmed, setCloseArmed] = React.useState(false)
+  React.useEffect(() => setCloseArmed(false), [path, current, original])
+  const requestClose = () => {
+    if (dirty && !closeArmed) {
+      setCloseArmed(true)
+      return
+    }
+    setCloseArmed(false)
+    onClose()
+  }
+
   const skillName = path?.endsWith('/SKILL.md') ? path.split('/').slice(-2, -1)[0] : null
   const description = skillName ? frontmatterValue(current, 'description') : null
   const skillProblems = skillName ? skillDescriptionProblems(skillName, description ?? '') : []
@@ -97,13 +110,31 @@ export function FileEditorModal({ path, onClose }: { path: string | null; onClos
   return (
     <Modal
       open={Boolean(path)}
-      onClose={onClose}
+      onClose={requestClose}
       blockClose={saving}
       title={path?.split('/').pop() ?? ''}
       subtitle={path ?? undefined}
       maxWidthClass="max-w-6xl"
     >
       <div className="flex flex-col gap-3 min-h-[60vh]">
+        {closeArmed ? (
+          <div
+            role="alert"
+            className="flex flex-wrap items-center gap-2 rounded-xl border border-warning/40 bg-warning/10 px-3 py-2 text-[11.5px] text-warning-text"
+          >
+            <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+            <span className="flex-1 min-w-0">This file has unsaved changes.</span>
+            <Button size="xs" variant="primary" loading={saving} onClick={() => void save(current)}>
+              Save
+            </Button>
+            <Button size="xs" variant="danger" onClick={requestClose}>
+              Discard and close
+            </Button>
+            <Button size="xs" variant="ghost" onClick={() => setCloseArmed(false)}>
+              Keep editing
+            </Button>
+          </div>
+        ) : null}
         <div className="flex items-center gap-2 flex-wrap">
           {isMarkdown ? (
             <SegmentedControl

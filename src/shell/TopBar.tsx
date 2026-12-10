@@ -1,7 +1,9 @@
 import React, { useEffect, useRef, useState } from 'react';
+import { useHandsFreeStore } from '@/components/handsfree/HandsFreeSupervisor';
 import {
   AlertTriangle,
   ArrowLeft,
+  Headphones,
   Bot,
   ChevronDown,
   ChevronRight,
@@ -69,6 +71,8 @@ export function TopBar({ tier }: TopBarProps) {
   const toggleSidebar = useUiStore((s) => s.toggleSidebar);
   const inspectorOpen = useUiStore((s) => s.inspectorOpen);
   const toggleInspector = useUiStore((s) => s.toggleInspector);
+  const handsFree = useHandsFreeStore((s) => s.enabled);
+  const setHandsFree = useHandsFreeStore((s) => s.setEnabled);
   const setCommandPaletteOpen = useUiStore((s) => s.setCommandPaletteOpen);
 
   const repos = useWorkspaceStore((s) => s.repos);
@@ -515,6 +519,21 @@ export function TopBar({ tier }: TopBarProps) {
             <Search className="w-4 h-4" />
           </IconButton>
         )}
+
+        {/* Hands-free supervisor: reads waiting agents aloud and takes spoken answers */}
+        <IconButton
+          label={handsFree ? 'Turn hands-free off' : 'Hands-free: hear and answer waiting agents'}
+          size="sm"
+          active={handsFree}
+          aria-pressed={handsFree}
+          className="pointer-coarse:h-11 pointer-coarse:w-11"
+          onClick={() => {
+            nativeBridge.haptic('light');
+            setHandsFree(!handsFree);
+          }}
+        >
+          <Headphones className="w-4 h-4" />
+        </IconButton>
 
         {/* Right Inspector Toggle */}
         <IconButton

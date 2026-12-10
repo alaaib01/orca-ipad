@@ -244,9 +244,8 @@ function RuleSetDetail({ set, onOpen }: { set: RuleSetInfo; onOpen: (path: strin
           stripPrefix={`${set.folder}/`}
           onOpen={onOpen}
           onDelete={(path) => {
-            if (window.confirm(`Delete ${path}?`)) {
-              void call('file.delete', { path }).then(() => refresh({ quiet: true })).catch(() => undefined)
-            }
+            // FileList asks for a second tap before calling this.
+            void call('file.delete', { path }).then(() => refresh({ quiet: true })).catch(() => undefined)
           }}
         />
       </Card>

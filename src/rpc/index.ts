@@ -429,6 +429,9 @@ export function optionsCurrentModel(
   return typeof model === 'string' && model.trim() ? model : undefined
 }
 
+/** One line of a line diff: kept (' '), removed ('-') or added ('+'), with 1-based line numbers. */
+export type LineDiffOp = { type: ' ' | '-' | '+'; line: string; oldLine: number; newLine: number }
+
 /**
  * Computes a clean unified diff (`--- a/...`, `+++ b/...`, `@@ ... @@`) from
  * original and modified file contents using an LCS line-diff algorithm.
@@ -444,11 +447,18 @@ export function createUnifiedDiff(
   }
   const origLines = original === '' ? [] : original.split('\n')
   const modLines = modified === '' ? [] : modified.split('\n')
+  const ops = diffLineOps(origLines, modLines)
+  return unifiedDiffFromOps(filePath, ops, contextLines)
+}
 
+/**
+ * The LCS line diff of two line lists (common prefix and suffix trimmed first). Inputs over
+ * 2M line pairs fall back to one replacement block: every old line removed, every new one added.
+ */
+export function diffLineOps(origLines: readonly string[], modLines: readonly string[]): LineDiffOp[] {
   // Guard against huge files by falling back to a single replacement hunk
   const maxMatrix = 2_000_000
-  type EditOp = { type: ' ' | '-' | '+'; line: string; oldLine: number; newLine: number }
-  const ops: EditOp[] = []
+  const ops: LineDiffOp[] = []
 
   if (origLines.length * modLines.length > maxMatrix) {
     for (let i = 0; i < origLines.length; i++) {
@@ -529,7 +539,10 @@ export function createUnifiedDiff(
       ops.push({ type: ' ', line: origLines[oi]!, oldLine: oi + 1, newLine: mi + 1 })
     }
   }
+  return ops
+}
 
+function unifiedDiffFromOps(filePath: string, ops: readonly LineDiffOp[], contextLines: number): string {
   // Group into hunks with `contextLines` surrounding each change
   const changeIndices: number[] = []
   for (let idx = 0; idx < ops.length; idx++) {

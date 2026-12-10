@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Archive,
   GitBranch,
@@ -11,7 +11,7 @@ import {
   X,
 } from 'lucide-react';
 import type { RepoSummary } from '@/rpc';
-import { Badge, Button, Modal, SegmentedControl, cn } from '@/components/ui';
+import { Badge, Button, ErrorBanner, Modal, SegmentedControl, cn } from '@/components/ui';
 import { MarkdownEditor } from '@/components/MarkdownEditor';
 import { deriveEffortState, getAgentLaunchDefault, useAiCatalog } from '@/state';
 import {
@@ -38,14 +38,25 @@ import {
   buildDefaultPlanPrompt,
   buildDefaultTaskPrompt,
   fillPromptTemplate,
+  hasStructuredEvidence,
   isModelWithinCeiling,
+  isStructuredEvidence,
   makePresetId,
   sanitizeModelForCeiling,
+  wouldCreateCycle,
 } from './utils';
 
 const INPUT_CLASS =
   'w-full rounded-lg border border-border bg-surface px-3 py-2 text-xs text-foreground placeholder:text-muted-foreground focus:outline-none focus:ring-2 focus:ring-ring/40 disabled:opacity-60';
 const LABEL_CLASS = 'block text-[11px] font-medium text-muted-foreground mb-1';
+const EVIDENCE_HINT =
+  'Done needs one structured entry: "<command> -> exit <n>" (e.g. "pnpm test -> exit 0") or "manual: <check you ran>".';
+
+/** The page's error/conflict, shown inside the modal that covers the page banners. */
+function ModalAlert({ error }: { error?: string | null }) {
+  if (!error) return null;
+  return <ErrorBanner message={error} className="mb-3.5" />;
+}
 
 /* -------------------------------------------------------------------------- */
 /* 1. Create / Edit Plan Modal                                                */
@@ -63,12 +74,14 @@ export function PlanFormModal({
   open,
   plan,
   busy,
+  error,
   onClose,
   onSubmit,
 }: {
   open: boolean;
   plan: ForkPlanDetail | null;
   busy: boolean;
+  error?: string | null;
   onClose: () => void;
   onSubmit: (values: PlanFormSubmit) => Promise<boolean>;
 }) {
@@ -78,14 +91,19 @@ export function PlanFormModal({
   const [description, setDescription] = useState('');
   const [status, setStatus] = useState<ForkPlanStatus>('draft');
 
+  // Reset only when the modal opens or targets another plan: a background reload that replaces
+  // the plan object must not wipe what the user is typing.
+  const planRef = useRef(plan);
+  planRef.current = plan;
   useEffect(() => {
     if (!open) return;
-    setTitle(plan?.title ?? '');
-    setSummary(plan?.summary ?? '');
-    setKeywords(plan ? plan.keywords.join(', ') : '');
-    setDescription(plan?.description ?? '');
-    setStatus(plan?.status ?? 'draft');
-  }, [open, plan]);
+    const p = planRef.current;
+    setTitle(p?.title ?? '');
+    setSummary(p?.summary ?? '');
+    setKeywords(p ? p.keywords.join(', ') : '');
+    setDescription(p?.description ?? '');
+    setStatus(p?.status ?? 'draft');
+  }, [open, plan?.id]);
 
   const valid = Boolean(title.trim() && summary.trim() && keywords.trim());
 
@@ -141,6 +159,7 @@ export function PlanFormModal({
         </>
       }
     >
+      <ModalAlert error={error} />
       <form className="space-y-3.5" onSubmit={(e) => void handleSubmit(e)}>
         <div>
           <label className={LABEL_CLASS} htmlFor="plan-form-title">
@@ -249,6 +268,7 @@ export function TaskFormModal({
   presets,
   readOnly,
   busy,
+  error,
   onClose,
   onSubmit,
   onDelete,
@@ -261,6 +281,7 @@ export function TaskFormModal({
   presets: ForkAgentPreset[];
   readOnly: boolean;
   busy: boolean;
+  error?: string | null;
   onClose: () => void;
   onSubmit: (values: TaskFormSubmit) => Promise<boolean>;
   onDelete?: (task: ForkPlanTask) => Promise<boolean>;
@@ -279,32 +300,57 @@ export function TaskFormModal({
   const [newEvidence, setNewEvidence] = useState('');
   const [confirmDelete, setConfirmDelete] = useState(false);
 
+  // Reset only when the modal opens or targets another task: a sidecar or detail reload that
+  // lands while the user types must not wipe the form.
+  const seedRef = useRef({ task, sidecar });
+  seedRef.current = { task, sidecar };
   useEffect(() => {
     if (!open) return;
-    setTitle(task?.title ?? '');
-    setDescription(task?.description ?? '');
-    setPhase(task?.phase ?? '');
-    setPriorityText(typeof task?.priority === 'number' ? String(task.priority) : '');
-    setLabelsText(task ? task.labels.join(', ') : '');
-    setStatus(task?.status ?? 'open');
-    setDependsOn(task?.dependsOn ?? []);
-    setRepoId(task ? (sidecar.taskRepoIds[task.id] ?? '') : '');
-    setPresetId(task ? (sidecar.taskPresetIds[task.id] ?? '') : '');
-    setResult(task?.result ?? '');
-    setEvidence(task?.evidence ?? []);
+    const { task: t, sidecar: sc } = seedRef.current;
+    setTitle(t?.title ?? '');
+    setDescription(t?.description ?? '');
+    setPhase(t?.phase ?? '');
+    setPriorityText(typeof t?.priority === 'number' ? String(t.priority) : '');
+    setLabelsText(t ? t.labels.join(', ') : '');
+    setStatus(t?.status ?? 'open');
+    setDependsOn(t?.dependsOn ?? []);
+    setRepoId(t ? (sc.taskRepoIds[t.id] ?? '') : '');
+    setPresetId(t ? (sc.taskPresetIds[t.id] ?? '') : '');
+    setResult(t?.result ?? '');
+    setEvidence(t?.evidence ?? []);
     setNewEvidence('');
     setConfirmDelete(false);
-  }, [open, task, sidecar.taskRepoIds, sidecar.taskPresetIds]);
+  }, [open, task?.id]);
 
   const siblingTasks = useMemo(
     () => allTasks.filter((t) => t.id !== task?.id),
     [allTasks, task?.id],
   );
 
+  // With this form's dependencies, would ticking `id` make the plan unrunnable (a cycle)?
+  const cyclicDeps = useMemo(() => {
+    const self = task?.id;
+    if (!self) return new Set<string>();
+    const graph = allTasks.map((t) => (t.id === self ? { ...t, dependsOn } : t));
+    return new Set(
+      siblingTasks
+        .filter((t) => !dependsOn.includes(t.id) && wouldCreateCycle(graph, self, t.id))
+        .map((t) => t.id),
+    );
+  }, [allTasks, siblingTasks, dependsOn, task?.id]);
+
   const toggleDep = (id: string) => {
     if (readOnly) return;
+    if (!dependsOn.includes(id) && cyclicDeps.has(id)) return;
     setDependsOn((prev) => (prev.includes(id) ? prev.filter((d) => d !== id) : [...prev, id]));
   };
+
+  // Stored evidence stays on the host (it only appends); only entries added here can be removed.
+  const storedEvidenceCount = task?.evidence.length ?? 0;
+  const doneNeedsEvidence =
+    status === 'done' &&
+    task?.status !== 'done' &&
+    !hasStructuredEvidence([...evidence, ...(newEvidence.trim() ? [newEvidence.trim()] : [])]);
 
   const addEvidenceEntry = () => {
     const trimmed = newEvidence.trim();
@@ -341,7 +387,7 @@ export function TaskFormModal({
     };
   };
 
-  const valid = Boolean(title.trim());
+  const valid = Boolean(title.trim()) && !doneNeedsEvidence;
 
   const handleSave = async () => {
     if (!valid || busy || readOnly) return;
@@ -416,6 +462,7 @@ export function TaskFormModal({
         </div>
       }
     >
+      <ModalAlert error={error} />
       <div className="space-y-3.5">
         <div>
           <label className={LABEL_CLASS} htmlFor="task-form-title">
@@ -556,23 +603,29 @@ export function TaskFormModal({
             <div className="max-h-36 overflow-y-auto orca-scroll rounded-lg border border-border bg-surface/50 p-2 space-y-1">
               {siblingTasks.map((sib) => {
                 const checked = dependsOn.includes(sib.id);
+                const cyclic = !checked && cyclicDeps.has(sib.id);
                 return (
                   <label
                     key={sib.id}
+                    title={cyclic ? `${sib.title} already depends on this task` : undefined}
                     className={cn(
                       'flex items-center gap-2 px-2 py-1 rounded-md text-xs hover-surface cursor-pointer',
-                      readOnly && 'cursor-default',
+                      (readOnly || cyclic) && 'cursor-default',
+                      cyclic && 'opacity-55',
                     )}
                   >
                     <input
                       type="checkbox"
-                      disabled={readOnly}
+                      disabled={readOnly || cyclic}
                       checked={checked}
                       onChange={() => toggleDep(sib.id)}
                       className="rounded border-border"
                     />
                     <span className={cn('w-2 h-2 rounded-full shrink-0', TASK_STATUS_DOT[sib.status])} />
-                    <span className="truncate flex-1 text-foreground">{sib.title}</span>
+                    <span className="truncate flex-1 text-foreground">
+                      {sib.title}
+                      {cyclic && <span className="text-muted-foreground"> · would form a cycle</span>}
+                    </span>
                     <span className="text-[10px] font-mono text-muted-foreground shrink-0">
                       {sib.id}
                     </span>
@@ -600,6 +653,11 @@ export function TaskFormModal({
 
             <div className="space-y-1.5">
               <span className={LABEL_CLASS}>Evidence ({evidence.length})</span>
+              {doneNeedsEvidence && (
+                <p role="status" className="text-[11px] text-warning-text leading-snug">
+                  {EVIDENCE_HINT}
+                </p>
+              )}
               {evidence.length > 0 && (
                 <div className="space-y-1">
                   {evidence.map((ev, idx) => (
@@ -610,7 +668,12 @@ export function TaskFormModal({
                       <span className="text-xs font-mono text-foreground flex-1 break-all">
                         {ev}
                       </span>
-                      {!readOnly && (
+                      {isStructuredEvidence(ev) && (
+                        <Badge variant="success" className="shrink-0">
+                          structured
+                        </Badge>
+                      )}
+                      {!readOnly && idx >= storedEvidenceCount && (
                         <button
                           type="button"
                           onClick={() =>
@@ -637,8 +700,9 @@ export function TaskFormModal({
                         addEvidenceEntry();
                       }
                     }}
-                    placeholder="Add evidence entry (e.g., pnpm typecheck -> 0 errors)…"
+                    placeholder="Add evidence (e.g., pnpm typecheck -> exit 0, or manual: checked on iPad)…"
                     className={INPUT_CLASS}
+                    aria-label="New evidence entry"
                   />
                   <Button
                     size="sm"
@@ -667,6 +731,7 @@ export function PresetsModal({
   open,
   presets,
   busy,
+  error,
   onClose,
   onSavePreset,
   onDeletePreset,
@@ -674,6 +739,7 @@ export function PresetsModal({
   open: boolean;
   presets: ForkAgentPreset[];
   busy: boolean;
+  error?: string | null;
   onClose: () => void;
   onSavePreset: (preset: ForkAgentPreset) => Promise<boolean>;
   onDeletePreset: (presetId: string) => Promise<boolean>;
@@ -760,6 +826,7 @@ export function PresetsModal({
         </Button>
       }
     >
+      <ModalAlert error={error} />
       <div className="grid grid-cols-1 md:grid-cols-[240px_1fr] gap-4">
         {/* Preset List */}
         <div className="space-y-2">
@@ -954,6 +1021,7 @@ export function RunPlanModal({
   initialAgent,
   worktreeWarning,
   busy,
+  error,
   onClose,
   onLaunch,
 }: {
@@ -967,6 +1035,7 @@ export function RunPlanModal({
   /** Shown when the plan has no worktree and the run falls back to another one. */
   worktreeWarning?: string | null;
   busy: boolean;
+  error?: string | null;
   onClose: () => void;
   onLaunch: (payload: RunLaunchPayload) => Promise<void>;
 }) {
@@ -1074,6 +1143,7 @@ export function RunPlanModal({
         </>
       }
     >
+      <ModalAlert error={error} />
       <div className="space-y-3.5">
         {worktreeWarning && (
           <div
@@ -1232,10 +1302,12 @@ export function CreateWorktreeModal({
   defaultRepoId,
   missingRepoIds = [],
   busy,
+  error,
   onClose,
   onCreate,
 }: {
   open: boolean;
+  error?: string | null;
   plan: ForkPlanDetail | null;
   repos: RepoSummary[];
   defaultRepoId: string | null;
@@ -1316,6 +1388,7 @@ export function CreateWorktreeModal({
         </>
       }
     >
+      <ModalAlert error={error} />
       <div className="space-y-3.5">
         <div>
           <label className={LABEL_CLASS} htmlFor="wt-repo">
@@ -1414,12 +1487,14 @@ export function ArchivePlanModal({
   open,
   plan,
   busy,
+  error,
   onClose,
   onConfirm,
 }: {
   open: boolean;
   plan: ForkPlanDetail | null;
   busy: boolean;
+  error?: string | null;
   onClose: () => void;
   onConfirm: () => Promise<boolean>;
 }) {
@@ -1451,11 +1526,92 @@ export function ArchivePlanModal({
         </>
       }
     >
+      <ModalAlert error={error} />
       <p className="text-xs text-muted-foreground leading-relaxed">
         Archive <span className="font-semibold text-foreground">{plan?.title}</span>? Archived plans
         are hidden from the default list until <span className="text-foreground">Show archived</span>{' '}
         is enabled.
       </p>
+    </Modal>
+  );
+}
+
+/* -------------------------------------------------------------------------- */
+/* 7. Evidence Prompt (move to Done)                                          */
+/* -------------------------------------------------------------------------- */
+
+/**
+ * Asks for the structured evidence the host requires to close a work item (orca-util's
+ * completion gate) when a board drop or status change moves a task to Done without any.
+ */
+export function EvidencePromptModal({
+  task,
+  busy,
+  error,
+  onClose,
+  onSubmit,
+}: {
+  task: ForkPlanTask | null;
+  busy: boolean;
+  error?: string | null;
+  onClose: () => void;
+  onSubmit: (entry: string) => Promise<boolean>;
+}) {
+  const [entry, setEntry] = useState('');
+  useEffect(() => {
+    if (task) setEntry('');
+  }, [task?.id]);
+
+  const trimmed = entry.trim();
+  const valid = isStructuredEvidence(trimmed);
+  const submit = async () => {
+    if (!valid || busy) return;
+    if (await onSubmit(trimmed)) onClose();
+  };
+
+  return (
+    <Modal
+      open={task !== null}
+      onClose={onClose}
+      blockClose={busy}
+      title="Mark task done"
+      subtitle={task?.title}
+      maxWidthClass="max-w-md"
+      footer={
+        <>
+          <Button variant="ghost" onClick={onClose} disabled={busy}>
+            Cancel
+          </Button>
+          <Button variant="primary" loading={busy} disabled={!valid} onClick={() => void submit()}>
+            Mark Done
+          </Button>
+        </>
+      }
+    >
+      <ModalAlert error={error} />
+      <label className={LABEL_CLASS} htmlFor="evidence-prompt-entry">
+        Evidence
+      </label>
+      <input
+        id="evidence-prompt-entry"
+        autoFocus
+        value={entry}
+        onChange={(e) => setEntry(e.target.value)}
+        onKeyDown={(e) => {
+          if (e.key === 'Enter') {
+            e.preventDefault();
+            void submit();
+          }
+        }}
+        placeholder="pnpm test -> exit 0"
+        className={INPUT_CLASS}
+      />
+      <p className="mt-2 text-[11px] text-muted-foreground leading-snug">{EVIDENCE_HINT}</p>
+      <div className="mt-2 flex flex-wrap gap-1.5">
+        <Button size="xs" variant="outline" onClick={() => setEntry('manual: ')}>
+          manual: …
+        </Button>
+      </div>
     </Modal>
   );
 }

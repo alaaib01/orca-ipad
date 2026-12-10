@@ -1,9 +1,9 @@
 import React from 'react'
 import { FileDiff, FlaskConical, FolderInput, FolderOutput, History, Rocket, Undo2 } from 'lucide-react'
 import { DiffViewer } from '@/components/DiffViewer'
-import { Badge, Button, IconButton, LoadingState, cn } from '@/components/ui'
+import { Badge, Button, LoadingState, cn } from '@/components/ui'
 import { useAgentSetupStore } from './useAgentSetupStore'
-import { Card, ConfirmButton, Field, inputClass, selectClass, textareaClass } from './parts'
+import { ArmedIconButton, Card, ConfirmButton, Field, inputClass, selectClass, textareaClass } from './parts'
 import { changeLabel, suggestReleaseMessage, type ReleaseInfo } from './types'
 
 /**
@@ -96,20 +96,18 @@ export function PublishTab() {
                       {f.path}
                     </button>
                     <Badge variant={tag.tone}>{tag.label}</Badge>
-                    <IconButton
-                      label={`Discard ${f.path}`}
-                      size="xs"
-                      onClick={() => {
-                        if (window.confirm(`Put ${f.path} back to release ${latest?.id ?? '—'}?`)) {
-                          void act('discard', async () => {
-                            await call('release.discard', { paths: [f.path] })
-                            if (active === f.path) setActive(null)
-                          })
-                        }
+                    <ArmedIconButton
+                      label={`Put ${f.path} back to release ${latest?.id ?? '—'}`}
+                      confirmLabel="Discard?"
+                      onConfirm={() => {
+                        void act('discard', async () => {
+                          await call('release.discard', { paths: [f.path] })
+                          if (active === f.path) setActive(null)
+                        })
                       }}
                     >
                       <Undo2 className="w-3.5 h-3.5" />
-                    </IconButton>
+                    </ArmedIconButton>
                   </li>
                 )
               })}

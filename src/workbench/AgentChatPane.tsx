@@ -149,7 +149,7 @@ export function AgentChatPane({ paneId, tab }: AgentChatPaneProps) {
 
       <RecoveryCards recovery={session.recovery} />
 
-      <ChatComposer session={session} tab={tab} reserveRight={reserveRight} />
+      <ChatComposer session={session} tab={tab} paneId={paneId} reserveRight={reserveRight} />
 
       {openSubagentId && (
         <SubagentSheet

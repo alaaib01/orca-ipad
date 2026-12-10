@@ -1,8 +1,19 @@
 import React from 'react'
 import { ChevronDown, ChevronUp, FileCode2, FileText, Loader2, ScrollText, Settings2, Sparkles, Trash2, X } from 'lucide-react'
 import { Badge, Button, IconButton, cn } from '@/components/ui'
+import { nativeBridge } from '@/native/bridge'
 import { useAgentSetupStore } from './useAgentSetupStore'
 import { formatBytes, type FileKind, type SetFile } from './types'
+
+/** Seconds a running job has taken, ticking in its own leaf so the console does not re-render. */
+function LiveSeconds({ since }: { since: number }) {
+  const [now, setNow] = React.useState(() => Date.now())
+  React.useEffect(() => {
+    const timer = window.setInterval(() => setNow(Date.now()), 1000)
+    return () => window.clearInterval(timer)
+  }, [])
+  return <span className="tabular-nums">Running {Math.max(0, Math.round((now - since) / 1000))}s</span>
+}
 
 export const inputClass =
   'w-full h-9 px-3 rounded-xl bg-card border border-border text-xs text-foreground placeholder:text-muted-foreground focus:outline-none focus:ring-2 focus:ring-ring/40'
@@ -164,9 +175,13 @@ export function FileList({
                   </button>
                   <span className="text-[10.5px] text-muted-foreground shrink-0">{formatBytes(f.size)}</span>
                   {onDelete ? (
-                    <IconButton label={`Delete ${f.path}`} size="xs" onClick={() => onDelete(f.path)}>
+                    <ArmedIconButton
+                      label={`Delete ${f.path}`}
+                      confirmLabel="Delete?"
+                      onConfirm={() => onDelete(f.path)}
+                    >
                       <Trash2 className="w-3.5 h-3.5" />
-                    </IconButton>
+                    </ArmedIconButton>
                   ) : null}
                 </li>
               ))}
@@ -183,6 +198,7 @@ export function JobConsole() {
   const open = useAgentSetupStore((s) => s.consoleOpen)
   const setOpen = useAgentSetupStore((s) => s.setConsoleOpen)
   const clearJobs = useAgentSetupStore((s) => s.clearJobs)
+  const cancelJob = useAgentSetupStore((s) => s.cancelJob)
   const [selected, setSelected] = React.useState<number | null>(null)
   const logRef = React.useRef<HTMLPreElement>(null)
   const job = jobs.find((j) => j.id === selected) ?? jobs[0]
@@ -234,10 +250,26 @@ export function JobConsole() {
       </div>
       {open && job ? (
         <div className="px-4 pb-3">
-          <div className="text-[11px] text-muted-foreground mb-1">
+          <div className="flex items-center gap-2 text-[11px] text-muted-foreground mb-1">
+            <span className="min-w-0 flex-1">
+            {job.running ? <LiveSeconds since={job.startedAt} /> : null}
             {job.result ? `${job.result.argv.join(' ')} · exit ${job.result.code} · ${(job.result.durationMs / 1000).toFixed(1)}s` : null}
             {job.result?.timedOut ? ' · timed out' : null}
             {job.error ? <span className="text-destructive">{job.error}</span> : null}
+            </span>
+            {job.running ? (
+              <Button size="xs" variant="outline" onClick={() => cancelJob(job.id)}>
+                Stop waiting
+              </Button>
+            ) : job.log || job.result?.output ? (
+              <Button
+                size="xs"
+                variant="ghost"
+                onClick={() => void nativeBridge.copyText(job.log || job.result?.output || '')}
+              >
+                Copy output
+              </Button>
+            ) : null}
           </div>
           <pre
             ref={logRef}
@@ -248,6 +280,49 @@ export function JobConsole() {
         </div>
       ) : null}
     </div>
+  )
+}
+
+/**
+ * An icon action that needs a second tap within 4 s: an inline confirm that stays next to the
+ * row, instead of a modal `window.confirm`.
+ */
+export function ArmedIconButton({
+  label,
+  confirmLabel,
+  onConfirm,
+  children
+}: {
+  label: string
+  confirmLabel: string
+  onConfirm: () => void
+  children: React.ReactNode
+}) {
+  const [armed, setArmed] = React.useState(false)
+  React.useEffect(() => {
+    if (!armed) return
+    const t = setTimeout(() => setArmed(false), 4000)
+    return () => clearTimeout(t)
+  }, [armed])
+  if (armed) {
+    return (
+      <Button
+        size="xs"
+        variant="danger"
+        aria-label={`Confirm: ${label}`}
+        onClick={() => {
+          setArmed(false)
+          onConfirm()
+        }}
+      >
+        {confirmLabel}
+      </Button>
+    )
+  }
+  return (
+    <IconButton label={label} size="xs" onClick={() => setArmed(true)}>
+      {children}
+    </IconButton>
   )
 }
 

@@ -37,7 +37,7 @@ import type {
   PetPendingDetail,
   PetWorktreeOption,
 } from './petBridgeTypes';
-import { buildPendingDetail, PET_OPTION_ANSWER_PREFIX } from './petInline';
+import { answerStructuredSession, loadPendingDetail } from './sessionAnswer';
 
 function formatBytesShort(bytes?: number): string | undefined {
   if (!bytes || !Number.isFinite(bytes) || bytes <= 0) return undefined;
@@ -1118,9 +1118,7 @@ export function usePetHostController(): PetHostControllerResult {
     async (item: PetAttentionItem): Promise<PetPendingDetail | null> => {
       if (!item.sessionId || item.terminalId) return null;
       try {
-        const hist = await agentApi.history(item.sessionId, 'tail', undefined, 30);
-        const rawItems = Array.isArray(hist?.page?.items) ? hist.page.items : [];
-        return buildPendingDetail(projectJournalItems(rawItems));
+        return await loadPendingDetail(item.sessionId);
       } catch {
         return null;
       }
@@ -1150,67 +1148,7 @@ export function usePetHostController(): PetHostControllerResult {
       // Case B: Structured remote agent session
       if (item.sessionId) {
         try {
-          const hist = await agentApi.history(item.sessionId, 'tail', undefined, 30);
-          const rawItems = Array.isArray(hist?.page?.items) ? hist.page.items : [];
-          const proj = projectJournalItems(rawItems);
-          const pendingApp = proj.pendingApprovals[0];
-          const pendingQ = proj.pendingQuestions[0];
-
-          if (pendingApp && clean.startsWith(PET_OPTION_ANSWER_PREFIX)) {
-            const optionId = clean.slice(PET_OPTION_ANSWER_PREFIX.length);
-            if (!pendingApp.options.some((o) => o.id === optionId)) {
-              return { ok: false, error: 'This approval is no longer pending' };
-            }
-            await agentApi.respondToApproval({
-              sessionId: item.sessionId,
-              itemId: pendingApp.itemId,
-              expectedRevision: pendingApp.revision,
-              optionId,
-              expectedRuntimeFence: hist?.fence ?? 1,
-            });
-          } else if (pendingApp && (clean === '__approve__' || clean === '__deny__')) {
-            const wantDeny = clean === '__deny__';
-            const opt =
-              pendingApp.options.find((o) =>
-                wantDeny
-                  ? o.intent === 'reject_once' ||
-                    o.intent === 'reject_always' ||
-                    /deny|reject|decline|no/i.test(o.label)
-                  : o.intent === 'allow_once' ||
-                    o.intent === 'allow_always' ||
-                    /approve|allow|yes|accept/i.test(o.label)
-              ) ??
-              (wantDeny
-                ? pendingApp.options[pendingApp.options.length - 1]
-                : pendingApp.options[0]);
-            await agentApi.respondToApproval({
-              sessionId: item.sessionId,
-              itemId: pendingApp.itemId,
-              expectedRevision: pendingApp.revision,
-              optionId: opt?.id || (wantDeny ? 'deny' : 'approve'),
-              expectedRuntimeFence: hist?.fence ?? 1,
-            });
-          } else if (pendingQ) {
-            const qDef = pendingQ.questions[0];
-            const matchedOpt = (qDef?.options ?? pendingQ.options).find(
-              (o) => o.label.toLowerCase() === clean.toLowerCase() || o.id === clean
-            );
-            await agentApi.respondToQuestion({
-              sessionId: item.sessionId,
-              itemId: pendingQ.itemId,
-              expectedRevision: pendingQ.revision,
-              ...(matchedOpt
-                ? { optionId: matchedOpt.id }
-                : { answers: [{ questionId: qDef?.id || 'q1', optionIds: [], other: clean }] }),
-            });
-          } else {
-            await agentApi.send({
-              sessionId: item.sessionId,
-              text: clean === '__approve__' ? 'yes' : clean === '__deny__' ? 'no' : clean,
-              delivery: 'queue-if-active',
-            });
-          }
-
+          await answerStructuredSession(item.sessionId, clean);
           clearWaitingNotificationForKey(item.id);
           nativeBridge.haptic('success');
           return { ok: true };

@@ -104,6 +104,17 @@ export function formatUpdatedAt(ts: number | undefined | null): string {
   }
 }
 
+/** "42s", "12m", "1h 05m" between a run's start and end; null when the times make no sense. */
+export function formatRunDuration(startedAt: number, endedAt: number): string | null {
+  const ms = endedAt - startedAt;
+  if (!Number.isFinite(ms) || ms < 0 || startedAt <= 0) return null;
+  const s = Math.round(ms / 1000);
+  if (s < 60) return `${s}s`;
+  const m = Math.floor(s / 60);
+  if (m < 60) return `${m}m`;
+  return `${Math.floor(m / 60)}h ${String(m % 60).padStart(2, '0')}m`;
+}
+
 /* -------------------------------------------------------------------------- */
 /* Model Ceiling Enforcement (Binding: <= claude-sonnet-5-5, effort <= med)   */
 /* -------------------------------------------------------------------------- */
@@ -227,6 +238,10 @@ export function groupTasks(
     label: key || (groupBy === 'phase' ? 'No phase' : 'No priority'),
     tasks: grouped,
   }));
+  // Priority groups read P0, P1, P2… whatever order the tasks arrive in.
+  if (groupBy === 'priority') {
+    entries.sort((a, b) => Number(a.key.slice(1)) - Number(b.key.slice(1)));
+  }
   return [
     ...entries.filter((e) => e.key !== '__none__'),
     ...entries.filter((e) => e.key === '__none__'),
@@ -444,4 +459,175 @@ export function makePresetId(name: string): string {
     .slice(0, 32);
   const suffix = Date.now().toString(36).slice(-5);
   return `${slug || 'preset'}-${suffix}`;
+}
+
+/* -------------------------------------------------------------------------- */
+/* Evidence, Labels & Diff-Based Updates                                      */
+/* -------------------------------------------------------------------------- */
+
+const EVIDENCE_EXIT = /\bexit(?:\s+code)?\s*[:=]?\s*-?\d+\b/i;
+
+/**
+ * Mirrors orca-util `structured_evidence`: the host closes a work item only with at least one
+ * `<command> -> exit <n>` (any text naming an exit code) or `manual: <check>` entry, sent or stored.
+ */
+export function isStructuredEvidence(text: string): boolean {
+  const t = text.trim();
+  if (t.toLowerCase().startsWith('manual:')) return t.slice(7).trim().length > 0;
+  return EVIDENCE_EXIT.test(t);
+}
+
+export function hasStructuredEvidence(entries: readonly string[]): boolean {
+  return entries.some(isStructuredEvidence);
+}
+
+/** Labels the host contract accepts: trimmed, no commas, 1–40 chars, at most 20, no duplicates. */
+export function cleanLabels(labels: readonly string[]): string[] {
+  const out: string[] = [];
+  for (const raw of labels) {
+    const label = raw.trim().replace(/,/g, '').trim();
+    if (label.length === 0 || label.length > 40 || out.includes(label)) continue;
+    out.push(label);
+    if (out.length === 20) break;
+  }
+  return out;
+}
+
+export interface TaskEditValues {
+  title: string;
+  description: string;
+  phase: string;
+  priority: number | null;
+  labels: string[];
+  status: ForkTaskStatus;
+  dependsOn: string[];
+  result: string;
+  evidence: string[];
+}
+
+export interface TaskUpdateFields {
+  title?: string;
+  description?: string;
+  phase?: string;
+  priority?: number | null;
+  labels?: string[];
+  status?: ForkTaskStatus;
+  dependsOn?: string[];
+  result?: string;
+  evidence?: string[];
+}
+
+const sameList = (a: readonly string[], b: readonly string[]) =>
+  a.length === b.length && a.every((v, i) => v === b[i]);
+const sameSet = (a: readonly string[], b: readonly string[]) =>
+  a.length === b.length && a.every((v) => b.includes(v));
+
+/**
+ * Only the fields the user changed against the task they opened. The host appends `evidence`
+ * (it never replaces the list), so only entries that are not stored yet are sent; an unchanged
+ * `status` is left out so editing a done task never re-runs the host's completion gate, and a
+ * retry after a version conflict never overwrites what an agent changed meanwhile.
+ */
+export function diffTaskUpdate(original: ForkPlanTask, values: TaskEditValues): TaskUpdateFields {
+  const out: TaskUpdateFields = {};
+  const title = values.title.trim();
+  if (title && title !== original.title) out.title = title;
+  if (values.description !== (original.description ?? '')) out.description = values.description;
+  if (values.phase !== (original.phase ?? '')) out.phase = values.phase;
+  const priorBefore = typeof original.priority === 'number' ? original.priority : null;
+  if (values.priority !== priorBefore) out.priority = values.priority;
+  const labels = cleanLabels(values.labels);
+  if (!sameList(labels, original.labels)) out.labels = labels;
+  if (values.status !== original.status) out.status = values.status;
+  if (!sameSet(values.dependsOn, original.dependsOn)) out.dependsOn = values.dependsOn;
+  if (values.result !== (original.result ?? '')) out.result = values.result;
+  const added = values.evidence
+    .map((e) => e.trim())
+    .filter((e) => e.length > 0 && !original.evidence.includes(e));
+  if (added.length > 0) out.evidence = [...new Set(added)].slice(0, 20);
+  return out;
+}
+
+export interface PlanEditValues {
+  title: string;
+  summary: string;
+  keywords: string;
+  description: string;
+  status: ForkPlanStatus;
+}
+
+export interface PlanUpdateFields {
+  title?: string;
+  summary?: string;
+  keywords?: string;
+  description?: string;
+  status?: ForkPlanStatus;
+}
+
+/** Only the plan fields the user changed against the plan they opened (see `diffTaskUpdate`). */
+export function diffPlanUpdate(original: ForkPlanDetail, values: PlanEditValues): PlanUpdateFields {
+  const out: PlanUpdateFields = {};
+  const title = values.title.trim();
+  const summary = values.summary.trim();
+  const keywords = values.keywords.trim();
+  if (title && title !== original.title) out.title = title;
+  if (summary && summary !== original.summary) out.summary = summary;
+  const keywordList = keywords.split(',').map((k) => k.trim()).filter(Boolean);
+  if (keywords && !sameList(keywordList, original.keywords)) out.keywords = keywords;
+  if (values.description !== (original.description ?? '')) out.description = values.description;
+  if (values.status !== original.status) out.status = values.status;
+  return out;
+}
+
+/** True when `taskId` depending on `depId` closes a cycle (depId already reaches taskId). */
+export function wouldCreateCycle(
+  tasks: readonly ForkPlanTask[],
+  taskId: string,
+  depId: string,
+): boolean {
+  if (taskId === depId) return true;
+  const deps = new Map(tasks.map((t) => [t.id, t.dependsOn]));
+  const seen = new Set<string>();
+  const stack = [depId];
+  while (stack.length > 0) {
+    const id = stack.pop() as string;
+    if (id === taskId) return true;
+    if (seen.has(id)) continue;
+    seen.add(id);
+    stack.push(...(deps.get(id) ?? []));
+  }
+  return false;
+}
+
+/** Open tasks whose dependencies are not all done yet, mapped to the unfinished dependency ids. */
+export function blockedByDependencies(tasks: readonly ForkPlanTask[]): Map<string, string[]> {
+  const status = new Map(tasks.map((t) => [t.id, t.status]));
+  const out = new Map<string, string[]>();
+  for (const task of tasks) {
+    if (task.status === 'done') continue;
+    const pending = task.dependsOn.filter((d) => status.has(d) && status.get(d) !== 'done');
+    if (pending.length > 0) out.set(task.id, pending);
+  }
+  return out;
+}
+
+/**
+ * The open task to run next: no unfinished dependency, no run of it still going, the lowest
+ * priority number first (unprioritised last), then plan order.
+ */
+export function nextReadyTask(
+  tasks: readonly ForkPlanTask[],
+  runsByTask: Record<string, ForkPlanRun[]>,
+): ForkPlanTask | null {
+  const blocked = blockedByDependencies(tasks);
+  const rank = (t: ForkPlanTask) =>
+    typeof t.priority === 'number' ? t.priority : Number.POSITIVE_INFINITY;
+  let best: ForkPlanTask | null = null;
+  for (const task of tasks) {
+    if (task.status !== 'open' || blocked.has(task.id)) continue;
+    const running = (runsByTask[task.id] ?? []).some((r) => !r.outcome || r.outcome === 'running');
+    if (running) continue;
+    if (!best || rank(task) < rank(best)) best = task;
+  }
+  return best;
 }

@@ -14,6 +14,7 @@ import {
   GraduationCap,
   HardDrive,
   Layers,
+  Layers3,
   ListChecks,
   Puzzle,
   Settings,
@@ -52,7 +53,7 @@ export const RAIL_NAV_GROUPS: RailNavGroupDef[] = [
     label: 'Code & Planning',
     icon: GitBranch,
     description: 'Git control, plans, tasks & build artifacts',
-    itemIds: ['fork:git-control', 'fork:plans', 'tasks', 'artifacts'],
+    itemIds: ['fork:git-control', 'review', 'fork:plans', 'tasks', 'artifacts'],
   },
   {
     key: 'agents',
@@ -146,6 +147,13 @@ export const CORE_NAV_ITEMS: NavItemDef[] = [
     icon: BookMarked,
     group: 'core',
     description: 'ai-setup rules, skills, hooks, repo installs & publishing',
+  },
+  {
+    id: 'review',
+    label: 'Review Deck',
+    icon: Layers3,
+    group: 'core',
+    description: "Swipe through an agent's changes: keep, discard or send a note",
   },
   {
     id: 'plugins',

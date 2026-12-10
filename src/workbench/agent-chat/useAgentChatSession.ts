@@ -59,6 +59,7 @@ import { chooseContextReport, contextPercentage, readContextUsage, type ContextR
 import { applyRefusedSend, requireAccepted } from './session/sendRefusal'
 import { mergeRestoredImages, stashStaleRestore, takeStaleRestore } from './session/staleRefusal'
 import { draftKey } from './composer/draftStorage'
+import { mergeRefusedText } from './composer/refusedSend'
 import { MESSAGE_IMAGE_MAX_COUNT } from './composer/attachmentRules'
 import { hostTakesUsageContinuation, useSessionRecovery } from './session/useSessionRecovery'
 import { useSessionStatus } from './session/useSessionStatus'
@@ -340,6 +341,14 @@ export function useAgentChatSession({ paneId, tab }: UseAgentChatSessionArgs) {
   const sessionIdRef = useRef<string | null>(tab.sessionId ?? null)
   /** Session for which appends were refused after a reader mismatch (until the session changes). */
   const appendsOffRef = useRef<string | null>(null)
+  /** A typed built-in slash command is running: a second Enter must not run it again. */
+  const slashRunningRef = useRef(false)
+  /**
+   * The chat's first send is creating its session. A message sent before the create answers waits
+   * for it and then goes to the created session (queued behind the first turn) instead of making
+   * a second, hidden session.
+   */
+  const creatingRef = useRef<Promise<void> | null>(null)
   const cursorRef = useRef<AgentJournalCursor | null>(null)
   const submissionsRef = useRef<Map<string, Record<string, unknown>>>(new Map())
   const editHoldsRef = useRef<Map<string, () => void>>(new Map())
@@ -641,12 +650,23 @@ export function useAgentChatSession({ paneId, tab }: UseAgentChatSessionArgs) {
   const switchSession = useCallback(
     (next: string | null) => {
       if (sessionIdRef.current === next) return
+      const previous = sessionIdRef.current
+      // The composer belongs to the session it was typed in. Its text is saved under that
+      // session's draft key (the draft hook flushes it on the key change); its image chips wait
+      // in the stale-restore stash for that session. The new session's own draft then loads.
+      if (attachedImagesRef.current.length > 0) {
+        stashStaleRestore(draftKey(previous, tab.id), { images: attachedImagesRef.current })
+      }
+      setInput('')
+      setAttachedSkills([])
+      setAttachedImages([])
+      creatingRef.current = null
       sessionIdRef.current = next
       appendsOffRef.current = null
       resetSessionState()
       setSessionId(next)
     },
-    [resetSessionState]
+    [resetSessionState, tab.id]
   )
 
   /** The chat's own first send created its session: keep the state already applied from the reply. */
@@ -1427,36 +1447,58 @@ export function useAgentChatSession({ paneId, tab }: UseAgentChatSessionArgs) {
 
   const handleSend = async (
     overrideText?: string,
-    options?: { steer?: boolean; restoreInput?: boolean; onRefused?: (stale?: boolean) => void }
+    options?: {
+      steer?: boolean
+      restoreInput?: boolean
+      onRefused?: (stale?: boolean) => void
+      composerAttachments?: boolean
+    }
   ) => {
     const text = (overrideText ?? input).trim()
+    // Canned prompts (Regenerate, starter cards, auto-submit) never spend the chips attached for
+    // the next message; the composer's own text and the reply path do.
+    const takeAttachments = options?.composerAttachments ?? overrideText === undefined
+    const images = takeAttachments ? attachedImages : []
     if (connStatus !== 'connected') {
       setError('Remote host disconnected. Reconnect before sending; your draft is preserved.')
       return
     }
-    if (!text && attachedImages.length === 0) return
+    if (!text && images.length === 0) return
 
     setSlashOpen(false)
     setMentionOpen(false)
 
-    // Handle built-in slash commands before sending as chat message. A command that failed keeps
-    // the typed line (the error banner explains); only a handled success clears the composer.
+    // Handle built-in slash commands before sending as chat message. The line clears at once so a
+    // second Enter cannot run the command twice; a failed command gives the line back (the error
+    // banner explains) unless the user typed something new meanwhile.
     if (!overrideText && text.startsWith('/') && attachedImages.length === 0) {
-      const handled = await runSlashAction(text)
-      if (handled === 'failed') return
-      if (handled) {
-        setInput('')
+      if (slashRunningRef.current) return
+      slashRunningRef.current = true
+      setInput('')
+      let handled: boolean | 'failed'
+      try {
+        handled = await runSlashAction(text)
+      } catch {
+        handled = 'failed'
+      } finally {
+        slashRunningRef.current = false
+      }
+      if (handled === 'failed') {
+        setInput((cur) => (cur.trim() ? cur : text))
         return
       }
+      if (handled) return
     }
 
     setPromptSuggestion(null)
     setError(null)
     if (!overrideText) setInput('')
-    const sendSkills = [...attachedSkills]
-    const sendImages = [...attachedImages]
-    setAttachedSkills([])
-    setAttachedImages([])
+    const sendSkills = takeAttachments ? [...attachedSkills] : []
+    const sendImages = [...images]
+    if (takeAttachments) {
+      setAttachedSkills([])
+      setAttachedImages([])
+    }
     nativeBridge.haptic('light')
     await dispatchSend({
       text,
@@ -1496,15 +1538,34 @@ export function useAgentChatSession({ paneId, tab }: UseAgentChatSessionArgs) {
   }
 
   /** One user send: one operation id, optimistic bubble keyed by it, bounded unknown-outcome retry. */
-  const dispatchSend = async ({
+  const dispatchSend = async (args: DispatchSendArgs): Promise<boolean> => {
+    // A message sent while the chat's first send is still creating the session waits for it, then
+    // goes to that session queued behind the first turn: never a second create (a hidden session).
+    const pendingCreate = creatingRef.current
+    if (!sessionIdRef.current && pendingCreate) {
+      const tabSession = sessionIdRef.current
+      await pendingCreate.catch(() => undefined)
+      if (sessionIdRef.current && sessionIdRef.current !== tabSession) {
+        return dispatchSendNow({ ...args, afterCreate: true })
+      }
+    }
+    return dispatchSendNow(args)
+  }
+
+  type DispatchSendArgs = Parameters<typeof dispatchSendNow>[0]
+
+  const dispatchSendNow = async ({
     text,
     skills: sendSkills,
     images: sendImages,
     restoreInput,
     steer,
     usageLimitContinuationOfTurnItemId,
-    onRefused
+    onRefused,
+    afterCreate
   }: {
+    /** Sent right after the chat's first send created the session: queue behind its turn. */
+    afterCreate?: boolean
     /**
      * Called when the host refuses the send (see `applyRefusedSend`). It gets `true` when the pane
      * already moved to another session: it must then not write into the composer, which belongs to
@@ -1532,7 +1593,9 @@ export function useAgentChatSession({ paneId, tab }: UseAgentChatSessionArgs) {
     // Late results of a previous session (or a chat that moved on) must not touch state.
     let liveSid = sid
     const isCurrent = () => sessionIdRef.current === liveSid
-    const shouldQueue = Boolean(sid && streaming) && !steer
+    // `streaming` is this render's value; right after a create the first turn is running even
+    // though no frame said so yet, so such a send queues (the host delivers it at once when idle).
+    const shouldQueue = Boolean(sid && (streaming || afterCreate)) && !steer
     if (!shouldQueue) {
       const send = createOptimisticSend({
         clientMessageId,
@@ -1563,7 +1626,7 @@ export function useAgentChatSession({ paneId, tab }: UseAgentChatSessionArgs) {
         }
         // A retry must reuse both ids or the host sees a different create.
         const newSessionId = generateAgentSessionId()
-        const created = await retryWhileUnknown({
+        const creation = retryWhileUnknown({
           attempt: () =>
             agentApi.create({
               worktree: worktreeTarget,
@@ -1579,13 +1642,33 @@ export function useAgentChatSession({ paneId, tab }: UseAgentChatSessionArgs) {
           attempts: SEND_UNKNOWN_ATTEMPTS,
           baseDelayMs: SEND_RETRY_BASE_MS
         })
-        if (!isCurrent()) return true
+        // Later sends wait until the session is adopted below (or the create failed).
+        let releaseCreating: () => void = () => undefined
+        const creatingGate = new Promise<void>((resolve) => {
+          releaseCreating = resolve
+        })
+        creatingRef.current = creatingGate
+        let created: Awaited<typeof creation>
+        try {
+          created = await creation
+        } catch (err) {
+          if (creatingRef.current === creatingGate) creatingRef.current = null
+          releaseCreating()
+          throw err
+        }
+        if (!isCurrent()) {
+          if (creatingRef.current === creatingGate) creatingRef.current = null
+          releaseCreating()
+          return true
+        }
         fenceRef.current = created.fence ?? 1
         if (created.page) {
           applyPageState(created.page, 'replace')
         }
         liveSid = created.id
         adoptCreatedSession(created.id)
+        if (creatingRef.current === creatingGate) creatingRef.current = null
+        releaseCreating()
         updateTab(paneId, tab.id, {
           sessionId: created.id,
           agentId,
@@ -1649,7 +1732,8 @@ export function useAgentChatSession({ paneId, tab }: UseAgentChatSessionArgs) {
       applyRefusedSend({
         restoreInput,
         onRefused,
-        restoreText: () => setInput((cur) => (cur.trim() ? cur : text)),
+        // Never drop the refused words: anything typed meanwhile stays, after them.
+        restoreText: () => setInput((cur) => mergeRefusedText(cur, text)),
         restoreAttachments: () => {
           setAttachedSkills((cur) => (cur.length > 0 ? cur : sendSkills))
           // Images the user attached meanwhile stay; the refused ones join them within the cap.
@@ -1691,12 +1775,17 @@ export function useAgentChatSession({ paneId, tab }: UseAgentChatSessionArgs) {
     )
     if (!failed) return
     setOptimisticSends((prev) => prev.filter((s) => s.clientMessageId !== clientMessageId))
-    setInput(failed.message.text)
-    setAttachedSkills(failed.message.skills ?? [])
-    setAttachedImages(
-      (failed.message.images ?? []).flatMap((i) =>
-        i.path ? [{ path: i.path, name: i.alt ?? '' }] : []
-      )
+    // A draft in progress is kept: the failed words go first, the draft after them; chips merge.
+    setInput((cur) => mergeRefusedText(cur, failed.message.text))
+    const skills = failed.message.skills ?? []
+    setAttachedSkills((cur) => [...cur, ...skills.filter((s) => !cur.some((c) => c.name === s.name))])
+    setAttachedImages((cur) =>
+      mergeRestoredImages(
+        cur,
+        (failed.message.images ?? []).flatMap((i) =>
+          i.path ? [{ path: i.path, name: i.alt ?? '' }] : []
+        )
+      ).images
     )
     composerRef.current?.focus()
   }

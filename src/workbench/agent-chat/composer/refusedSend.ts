@@ -7,9 +7,21 @@
  */
 import type { ReplyTarget } from './replyStore'
 
-/** The draft to show after a refusal: anything typed meanwhile wins over the restored words. */
+/**
+ * The draft to show after a refusal. Neither side is dropped: the refused words come back first and
+ * anything typed meanwhile follows them; words already in the box are not added twice.
+ */
+export function mergeRefusedText(current: string, refused: string): string {
+  const back = refused.trim()
+  if (!back) return current
+  if (!current.trim()) return refused
+  if (current.includes(back)) return current
+  return `${refused.replace(/\s+$/, '')}\n\n${current.replace(/^\s+/, '')}`
+}
+
+/** The draft to show after a refused reply send (see `mergeRefusedText`). */
 export function draftAfterRefusal(current: string, typed: string): string {
-  return current.trim() ? current : typed
+  return mergeRefusedText(current, typed)
 }
 
 export function makeRefusedRestorer(args: {

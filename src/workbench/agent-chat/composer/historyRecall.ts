@@ -1,4 +1,5 @@
 /** Pure prompt-history recall for the composer (ArrowUp/ArrowDown on an empty draft). */
+import { replyQuoteOf } from './replyQuote'
 
 export interface HistorySourceItem {
   kind: string
@@ -6,12 +7,16 @@ export interface HistorySourceItem {
   text?: string
 }
 
-/** User prompts oldest→newest; blank ones dropped, back-to-back duplicates collapsed. */
+/**
+ * User prompts oldest→newest; blank ones dropped, back-to-back duplicates collapsed. A reply's
+ * `> Replying to …` quote is left out: resending the recalled words must not nest the quote.
+ */
 export function collectUserHistory(items: readonly HistorySourceItem[]): string[] {
   const out: string[] = []
   for (const it of items) {
     if (it.kind !== 'message' || it.role !== 'user') continue
-    const text = (it.text ?? '').trim()
+    const raw = it.text ?? ''
+    const text = (replyQuoteOf(raw)?.rest ?? raw).trim()
     if (!text) continue
     if (out[out.length - 1] === text) continue
     out.push(text)

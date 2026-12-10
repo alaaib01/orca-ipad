@@ -112,8 +112,11 @@
   --primary: #f4f5f8;
   --primary-foreground: #09090c;
 
-  --destructive: #ef4444;
-  --destructive-foreground: #fafafa;
+  /* AA for small red text on every dark surface: 4.75:1 on the lightest (#1f2838), 5.3:1 on
+     --surface and 4.6:1 on the 12% tinted danger fill (#ef4444 was 4.3:1). Solid red fills carry
+     dark text, since white on this red would be under 3:1. */
+  --destructive: #f26363;
+  --destructive-foreground: #1f0707;
   --success: #22c55e;
   --warning: #f59e0b;
   --success-text: #22c55e;

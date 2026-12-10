@@ -72,11 +72,19 @@ function writeDrafts(storage: DraftStorage, drafts: Record<string, StoredDraft>)
       .slice(MAX_DRAFT_ENTRIES)
       .forEach((k) => delete drafts[k])
   }
-  try {
-    if (Object.keys(drafts).length === 0) storage.removeItem(DRAFT_STORAGE_KEY)
-    else storage.setItem(DRAFT_STORAGE_KEY, JSON.stringify(drafts))
-  } catch {
-    // Quota or private mode: drafts are best-effort.
+  // On a quota error, evict the oldest drafts (the newest one, being typed now, goes last) and
+  // retry, instead of failing every later save silently. Private mode still ends best-effort.
+  const order = Object.keys(drafts).sort((a, b) => drafts[a]!.at - drafts[b]!.at)
+  for (;;) {
+    try {
+      if (Object.keys(drafts).length === 0) storage.removeItem(DRAFT_STORAGE_KEY)
+      else storage.setItem(DRAFT_STORAGE_KEY, JSON.stringify(drafts))
+      return
+    } catch {
+      const oldest = order.shift()
+      if (oldest === undefined || order.length === 0) return
+      delete drafts[oldest]
+    }
   }
 }
 

@@ -54,3 +54,34 @@ test('bindings are per repo and bounded to the most recent plans', () => {
   assert.equal(all.p0, undefined)
   assert.equal(all[`p${MAX_BOUND_PLANS}`]?.r1, `w${MAX_BOUND_PLANS}`)
 })
+
+test('branch matching needs whole tokens and prefers the closest match', () => {
+  const short = { id: 'pl-4', title: 'Fix login flow' }
+  const worktrees = [
+    { id: 'wt-42', repoId: 'r1', branch: 'feat/pl-42' },
+    { id: 'wt-slug', repoId: 'r1', branch: 'feat/fix-login-flow' }
+  ]
+  // `pl-4` is not a token of `feat/pl-42`; the title slug still finds the plan's worktree.
+  assert.equal(findPlanWorktree(short, 'r1', worktrees)?.id, 'wt-slug')
+  // The id beats the slug.
+  assert.equal(findPlanWorktree(plan, 'r1', worktrees)?.id, 'wt-42')
+  // A longer word that merely starts with the slug is not a match.
+  assert.equal(
+    findPlanWorktree(short, 'r1', [{ id: 'x', repoId: 'r1', branch: 'feat/fix-login-flows' }]),
+    null
+  )
+})
+
+test('an ambiguous branch match returns no worktree', () => {
+  const worktrees = [
+    { id: 'a', repoId: 'r1', branch: 'alice/fix-login-flow-v1' },
+    { id: 'b', repoId: 'r1', branch: 'bob/fix-login-flow-v2' }
+  ]
+  assert.equal(findPlanWorktree(plan, 'r1', worktrees), null)
+})
+
+test('a title slug cut at the length limit still matches the full branch', () => {
+  const long = { id: 'pl-9', title: 'Rework the login flow for mobile users' }
+  const worktrees = [{ id: 'w', repoId: 'r1', branch: 'feat/rework-the-login-flow-for-mobile-users' }]
+  assert.equal(findPlanWorktree(long, 'r1', worktrees)?.id, 'w')
+})

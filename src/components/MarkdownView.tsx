@@ -336,8 +336,11 @@ export function MarkdownView({ content, className, onOpenFile, worktreeRoot }: M
       },
       code({ className: codeClassName, children }) {
         const match = /language-([^\s]+)/.exec(codeClassName || '');
-        const text = String(children ?? '').replace(/\n$/, '');
-        const isBlock = Boolean(match) || text.includes('\n');
+        const raw = String(children ?? '');
+        const text = raw.replace(/\n$/, '');
+        // Fenced/indented blocks always end in "\n" (mdast-util-to-hast appends it); inline code
+        // never does. Testing before the strip keeps a one-line fence without a language a block.
+        const isBlock = Boolean(match) || raw.includes('\n');
 
         if (isBlock) {
           const lang = (match?.[1] ?? '').toLowerCase();

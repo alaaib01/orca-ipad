@@ -42,7 +42,7 @@ import { draftKey } from './composer/draftStorage'
 import { useComposerDraft } from './composer/useComposerDraft'
 import { composerBottomPadClass, decideEnter, enterKeyHintFor } from './composer/enterKey'
 import { useKeyboardOverlap, useSoftwareKeyboard } from './composer/useSoftwareKeyboard'
-import { useConnectionStore } from '@/state'
+import { useConnectionStore, useWorkbenchStore } from '@/state'
 import { useDictation } from './composer/dictation/useDictation'
 import { insertAtCaret } from './composer/dictation/dictationLogic'
 import { DictationButton, DictationStrip } from './composer/dictation/DictationControls'
@@ -50,7 +50,21 @@ import { DictationButton, DictationStrip } from './composer/dictation/DictationC
 interface ChatComposerProps {
   session: AgentChatSession
   tab: PaneTab
+  /** The pane holding this tab; its active tab decides whether this composer is on screen. */
+  paneId?: string
   reserveRight?: number
+}
+
+/** Whether `tabId` is the tab its pane shows (inactive tabs stay mounted, hidden with CSS). */
+function useTabShown(paneId: string | undefined, tabId: string): boolean {
+  return useWorkbenchStore((s) => {
+    if (!paneId) return true
+    const tabs = s.panes[paneId] ?? []
+    const active = s.activeTabByPane[paneId]
+    // Same fallback as WorkbenchLayout: an unknown active id shows the first tab.
+    const shown = tabs.some((t) => t.id === active) ? active : tabs[0]?.id
+    return shown === undefined || shown === tabId
+  })
 }
 
 const DEFAULT_PLACEHOLDER = 'Ask, build, review or debug…'
@@ -74,7 +88,8 @@ function useCoarsePointer(): boolean {
 }
 
 /** Prompt suggestion, slash/@ popovers, refiner, attachment chips, textarea and Send/Queue/Stop. */
-export function ChatComposer({ session, tab, reserveRight = 0 }: ChatComposerProps) {
+export function ChatComposer({ session, tab, paneId, reserveRight = 0 }: ChatComposerProps) {
+  const tabShown = useTabShown(paneId, tab.id)
   const [dragOverComposer, setDragOverComposer] = useState(false)
   const [libraryOpen, setLibraryOpen] = useState(false)
   const [caret, setCaret] = useState(0)
@@ -319,6 +334,7 @@ export function ChatComposer({ session, tab, reserveRight = 0 }: ChatComposerPro
     connected,
     worktreeId: tab.worktreeId,
     scope: `${tab.id}:${sessionId ?? ''}`,
+    active: tabShown,
     onText: (text) => {
       if (composingRef.current) pendingDictationRef.current.push(text)
       else insertDictated(text)
@@ -382,7 +398,7 @@ export function ChatComposer({ session, tab, reserveRight = 0 }: ChatComposerPro
       })
       clearReplyTarget(scope)
       setInput('')
-      void sendFn(quoted, { ...options, restoreInput: false, onRefused })
+      void sendFn(quoted, { ...options, restoreInput: false, onRefused, composerAttachments: true })
       return
     }
     void (options ? sendFn(undefined, options) : sendFn())
@@ -745,6 +761,9 @@ export function ChatComposer({ session, tab, reserveRight = 0 }: ChatComposerPro
                 }
               }
               if (files.length === 0) return
+              // Spreadsheets and some editors put a PNG preview next to the text they copied:
+              // the text is what was meant, so let it paste normally and attach nothing.
+              if ((e.clipboardData?.getData('text/plain') ?? '').trim()) return
               e.preventDefault()
               void attachments.addFiles(files, 'paste')
             }}

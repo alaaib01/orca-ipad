@@ -13,7 +13,9 @@ import {
   Sparkles,
   Sun,
   Terminal,
+  History,
 } from 'lucide-react';
+import { useAwayDigestStore } from './away/AwayDigestSheet';
 import {
   useConnectionStore,
   useUiStore,
@@ -206,6 +208,14 @@ export function CommandPalette() {
         keywords: 'files git search vault ports checks',
         icon: <PanelRight className="w-4 h-4" />,
         run: () => toggleInspector(),
+      },
+      {
+        id: 'action:away-digest',
+        section: 'Quick Actions',
+        label: 'What did I miss? (last 8 hours)',
+        keywords: 'away digest summary agents finished failed waiting',
+        icon: <History className="w-4 h-4" />,
+        run: () => useAwayDigestStore.getState().open(Date.now() - 8 * 60 * 60_000),
       },
       {
         id: 'action:toggle-theme',

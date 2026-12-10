@@ -1,5 +1,6 @@
 import React, { useMemo, useState } from 'react';
 import {
+  CheckCircle2,
   ChevronRight,
   Code2,
   Eye,
@@ -10,7 +11,9 @@ import {
   Sparkles,
 } from 'lucide-react';
 import type { RepoSummary } from '@/rpc';
-import { Badge, Button, cn } from '@/components/ui';
+import { Badge, Button, cn, type BadgeVariant } from '@/components/ui';
+import { RUN_LIVE_LABEL, type RunLiveState } from './runLiveState';
+import { usePlanRunLiveStates } from './usePlanRunLiveStates';
 import { MarkdownView } from '@/components/MarkdownView';
 import {
   FORK_TASK_STATUSES,
@@ -25,7 +28,9 @@ import {
   TASK_STATUS_BADGE,
   TASK_STATUS_DOT,
   TASK_STATUS_LABELS,
+  formatRunDuration,
   formatUpdatedAt,
+  nextReadyTask,
   planFocusEntries,
   planTaskTotal,
 } from './utils';
@@ -46,7 +51,22 @@ export interface PlanOverviewTabProps {
   onSetPlanRepos: (repoIds: string[]) => Promise<void>;
   onSetDefaultPreset: (presetId: string | null) => Promise<void>;
   onRerun: (run: ForkPlanRun) => void;
+  onEndRun: (run: ForkPlanRun, outcome: 'done' | 'failed' | 'stopped') => Promise<void>;
+  onRunTask: (task: ForkPlanTask) => void;
+  /** Moves a task to done (asks for evidence when it has none). */
+  onCloseTask: (task: ForkPlanTask) => void;
 }
+
+const LIVE_BADGE: Record<RunLiveState, BadgeVariant> = {
+  starting: 'warning',
+  working: 'warning',
+  waiting: 'danger',
+  idle: 'neutral',
+  finished: 'success',
+  failed: 'danger',
+  stopped: 'neutral',
+  untracked: 'warning',
+};
 
 function SectionLabel({ children }: { children: React.ReactNode }) {
   return (
@@ -102,6 +122,9 @@ export function PlanOverviewTab({
   onSetPlanRepos,
   onSetDefaultPreset,
   onRerun,
+  onEndRun,
+  onRunTask,
+  onCloseTask,
 }: PlanOverviewTabProps) {
   const [showDone, setShowDone] = useState(false);
   const [showAllRuns, setShowAllRuns] = useState(false);
@@ -132,6 +155,15 @@ export function PlanOverviewTab({
   }, [sidecar.runs]);
 
   const shownRuns = allRuns.slice(0, showAllRuns ? RUNS_EXPANDED : RUNS_COLLAPSED);
+  const liveStates = usePlanRunLiveStates(allRuns);
+  const nextTask = useMemo(
+    () => nextReadyTask(plan.workItems, sidecar.runs),
+    [plan.workItems, sidecar.runs],
+  );
+  const taskById = useMemo(
+    () => new Map(plan.workItems.map((t) => [t.id, t])),
+    [plan.workItems],
+  );
 
   const toggleRepo = (repoId: string) => {
     if (readOnly || busy) return;
@@ -175,6 +207,34 @@ export function PlanOverviewTab({
           />
         </div>
       </section>
+
+      {/* Next ready task: open, dependencies done, not already running */}
+      {!readOnly && nextTask && (
+        <section className="orca-card rounded-xl p-3.5 flex flex-wrap items-center gap-2.5">
+          <div className="min-w-0 flex-1 space-y-0.5">
+            <SectionLabel>Next ready task</SectionLabel>
+            <button
+              type="button"
+              onClick={() => onOpenTask(nextTask)}
+              className="block max-w-full text-left text-xs font-semibold text-foreground hover:underline truncate cursor-pointer"
+            >
+              {typeof nextTask.priority === 'number' && (
+                <span className="font-mono text-muted-foreground mr-1.5">P{nextTask.priority}</span>
+              )}
+              {nextTask.title}
+            </button>
+          </div>
+          <Button
+            size="xs"
+            variant="primary"
+            disabled={busy}
+            onClick={() => onRunTask(nextTask)}
+            icon={<Play className="w-3 h-3" />}
+          >
+            Run it
+          </Button>
+        </section>
+      )}
 
       {/* Now / Active & Blocked Focus */}
       {focusEntries.length > 0 && (
@@ -474,6 +534,11 @@ export function PlanOverviewTab({
                     : run.outcome === 'running'
                       ? 'warning'
                       : 'neutral';
+              const duration =
+                run.endedAt !== undefined ? formatRunDuration(run.startedAt, run.endedAt) : null;
+              const live = liveStates[run.runId];
+              const runTask = run.taskId ? taskById.get(run.taskId) : undefined;
+              const canClose = !readOnly && run.outcome === 'done' && runTask && runTask.status !== 'done';
               return (
                 <div
                   key={run.runId}
@@ -485,7 +550,20 @@ export function PlanOverviewTab({
                       <span className="text-xs font-medium text-foreground truncate">
                         {taskTitle}
                       </span>
-                      {run.outcome && <Badge variant={outcomeVariant}>{run.outcome}</Badge>}
+                      {live ? (
+                        <Badge
+                          variant={LIVE_BADGE[live]}
+                          title={
+                            live === 'untracked'
+                              ? 'Started on another device or its tab is closed here'
+                              : undefined
+                          }
+                        >
+                          {RUN_LIVE_LABEL[live]}
+                        </Badge>
+                      ) : (
+                        run.outcome && <Badge variant={outcomeVariant}>{run.outcome}</Badge>
+                      )}
                     </div>
                     <div className="flex flex-wrap items-center gap-x-2.5 text-[10.5px] text-muted-foreground pl-5">
                       <span>
@@ -494,8 +572,39 @@ export function PlanOverviewTab({
                       </span>
                       {presetName && <span>Preset: {presetName}</span>}
                       <span className="orca-tabular">{formatUpdatedAt(run.startedAt)}</span>
+                      {duration && <span className="orca-tabular">took {duration}</span>}
                     </div>
                   </div>
+                  {canClose && (
+                    <Button
+                      size="xs"
+                      variant="primary"
+                      disabled={busy}
+                      onClick={() => onCloseTask(runTask)}
+                      icon={<CheckCircle2 className="w-3 h-3" />}
+                    >
+                      Close task
+                    </Button>
+                  )}
+                  {!readOnly && run.outcome === 'running' && (
+                    <select
+                      aria-label={`End the run of ${taskTitle}`}
+                      value=""
+                      disabled={busy}
+                      onChange={(e) => {
+                        const next = e.target.value;
+                        if (next === 'done' || next === 'failed' || next === 'stopped') {
+                          void onEndRun(run, next);
+                        }
+                      }}
+                      className="rounded-md border border-border bg-surface px-1.5 py-1 text-[10.5px] text-foreground cursor-pointer disabled:opacity-45 pointer-coarse:min-h-11"
+                    >
+                      <option value="">End run…</option>
+                      <option value="done">Mark done</option>
+                      <option value="failed">Mark failed</option>
+                      <option value="stopped">Mark stopped</option>
+                    </select>
+                  )}
                   {!readOnly && (
                     <Button
                       size="xs"
