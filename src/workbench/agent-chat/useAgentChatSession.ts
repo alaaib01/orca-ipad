@@ -63,6 +63,7 @@ import { MESSAGE_IMAGE_MAX_COUNT } from './composer/attachmentRules'
 import { hostTakesUsageContinuation, useSessionRecovery } from './session/useSessionRecovery'
 import { useSessionStatus } from './session/useSessionStatus'
 import { STOP_SETTLE_FALLBACK_MS, nextStopPressed, stopDisplayStatus } from './session/stopState'
+import { backgroundTaskId } from './session/backgroundTasks'
 import {
   markSendFailed,
   applyJournalItems,
@@ -2057,7 +2058,9 @@ export function useAgentChatSession({ paneId, tab }: UseAgentChatSessionArgs) {
 
   const handleStopBackgroundTask = (task: AgentSessionBackgroundTask) => {
     const sid = sessionIdRef.current
-    if (!sid) return
+    // The roster row's `id`; a stop with no task id would stop every background task instead of this one.
+    const taskId = backgroundTaskId(task)
+    if (!sid || !taskId) return
     // A task can outlive its turn; the host only echoes turnId for this scope, so use the desktop's literal.
     const turnId = task.turnId || projection.activeTurn?.turnId || BACKGROUND_TASKS_TURN_ID
     void runMutation(
@@ -2066,7 +2069,7 @@ export function useAgentChatSession({ paneId, tab }: UseAgentChatSessionArgs) {
         agentApi.cancel(sid, fenceRef.current, {
           turnId,
           scope: 'background-tasks',
-          taskId: task.taskId
+          taskId
         }),
       'Failed to stop the task'
     ).catch(() => {})
@@ -2364,6 +2367,9 @@ export function useAgentChatSession({ paneId, tab }: UseAgentChatSessionArgs) {
     connected: connStatus === 'connected',
     handleRefreshContext,
     projection,
+    /** The raw journal behind `projection`; `journalVersion` changes whenever `readJournal()` does (subagent views project their own rows from it). */
+    journalVersion,
+    readJournal,
     visibleTimelineItems,
     streaming,
     /** A Stop is pressed or the host is still ending one; the turn has not ended yet. */

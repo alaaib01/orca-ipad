@@ -30,6 +30,7 @@ import {
   Wrench,
   XCircle
 } from 'lucide-react'
+import { reasoningOpen, reasoningPreview } from './transcript/disclosure'
 import { reasoningLabel, splitFailureText, userMessageFolds, foldedUserMessage } from './transcript/turns'
 import { formatToolDuration } from './transcript/toolRuns'
 import { ChatImages } from './transcript/ChatImages'
@@ -37,6 +38,16 @@ import { pacedMemoryKey } from './transcript/pacedText'
 import { usePacedText } from './transcript/usePacedText'
 import { setReplyTarget } from './composer/replyStore'
 import type { AgentSessionBackgroundTask } from '@/rpc'
+import {
+  backgroundTaskId,
+  backgroundTaskIsActive,
+  backgroundTaskKindLabel,
+  backgroundTaskLabel,
+  backgroundTaskStateWord,
+  backgroundTaskStoppable,
+  backgroundTaskTokens,
+  formatTaskTokens
+} from './session/backgroundTasks'
 import { nativeBridge } from '@/native/bridge'
 import { ProseWithVisuals } from './visuals/ProseWithVisuals'
 import { withoutVisualDirectiveLines } from './visuals/visualDirective'
@@ -197,7 +208,7 @@ export function ToolCallItemCard({
     <div
       className={cn(
         'overflow-hidden text-xs',
-        !bare && 'rounded-[10px] border border-border bg-surface/75'
+        !bare && 'w-full max-w-[min(100%,40rem)] rounded-[10px] border border-border bg-surface/75'
       )}
     >
       {!bare && (
@@ -347,7 +358,7 @@ export function DiffItemCard({
   const [fullPatch, setFullPatch] = useState<string | null>(null)
 
   return (
-    <div className="rounded-[10px] border border-border bg-surface/75 overflow-hidden text-xs">
+    <div className="w-full max-w-[min(100%,40rem)] rounded-[10px] border border-border bg-surface/75 overflow-hidden text-xs">
       <button
         type="button"
         aria-expanded={open}
@@ -386,7 +397,14 @@ export function DiffItemCard({
 
 /* ----------------------------- Subagent Card ------------------------------ */
 
-function SubagentRosterCard({ agents }: { agents: ProjectedSubagentEntry[] }) {
+function SubagentRosterCard({
+  agents,
+  onOpenSubagent
+}: {
+  agents: ProjectedSubagentEntry[]
+  /** Opens a subagent's transcript; rows are plain when the host gave the pane no way to. */
+  onOpenSubagent?: (agentId: string) => void
+}) {
   return (
     <div className="rounded-[10px] border border-border bg-surface/75 p-2.5 space-y-1.5">
       <div className="flex items-center gap-1.5 text-[11px] font-medium text-muted-foreground">
@@ -395,61 +413,85 @@ function SubagentRosterCard({ agents }: { agents: ProjectedSubagentEntry[] }) {
       </div>
       <div className="space-y-1.5">
         {agents.map((ag) => (
-          <div
-            key={ag.id}
-            className="rounded-[8px] border border-border bg-card px-2.5 py-2 text-xs flex items-start justify-between gap-2"
-          >
-            <div className="min-w-0 space-y-0.5">
-              <div className="flex items-center gap-1.5 flex-wrap">
-                <StatusDot
-                  kind={
-                    ag.state === 'working'
-                      ? 'working'
-                      : ag.state === 'failed'
-                        ? 'error'
-                        : ag.state === 'completed'
-                          ? 'connected'
-                          : 'idle'
-                  }
-                  pulse={ag.state === 'working'}
-                  className="motion-reduce:animate-none"
-                  size="xs"
-                />
-                <span className="font-medium text-foreground">{ag.label}</span>
-                {ag.model && (
-                  <Badge variant="outline" className="font-mono text-[10px]">
-                    {ag.model}
-                  </Badge>
-                )}
-              </div>
-              {ag.operation?.toolName && (
-                <div className="text-[11px] font-mono text-muted-foreground truncate">
-                  {ag.operation.toolName}
-                </div>
-              )}
-              {ag.lastMessage && (
-                <div className="text-[11px] text-muted-foreground line-clamp-2">
-                  {ag.lastMessage}
-                </div>
-              )}
-            </div>
-            <Badge
-              variant={
-                ag.state === 'completed'
-                  ? 'success'
-                  : ag.state === 'failed'
-                    ? 'danger'
-                    : ag.state === 'working'
-                      ? 'ai'
-                      : 'neutral'
-              }
-            >
-              {ag.state}
-            </Badge>
-          </div>
+          <SubagentRosterRow key={ag.id} agent={ag} onOpen={onOpenSubagent} />
         ))}
       </div>
     </div>
+  )
+}
+
+function SubagentRosterRow({
+  agent: ag,
+  onOpen
+}: {
+  agent: ProjectedSubagentEntry
+  onOpen?: (agentId: string) => void
+}) {
+  const body = (
+    <>
+      <div className="min-w-0 space-y-0.5">
+        <div className="flex items-center gap-1.5 flex-wrap">
+          <StatusDot
+            kind={
+              ag.state === 'working'
+                ? 'working'
+                : ag.state === 'failed'
+                  ? 'error'
+                  : ag.state === 'completed'
+                    ? 'connected'
+                    : 'idle'
+            }
+            pulse={ag.state === 'working'}
+            className="motion-reduce:animate-none"
+            size="xs"
+          />
+          <span className="font-medium text-foreground break-words min-w-0">{ag.label}</span>
+          {ag.model && (
+            <Badge variant="outline" className="font-mono text-[10px]">
+              {ag.model}
+            </Badge>
+          )}
+        </div>
+        {ag.operation?.toolName && (
+          <div className="text-[11px] font-mono text-muted-foreground truncate">
+            {ag.operation.toolName}
+          </div>
+        )}
+        {ag.lastMessage && (
+          <div className="text-[11px] text-muted-foreground line-clamp-2">{ag.lastMessage}</div>
+        )}
+      </div>
+      <span className="flex items-center gap-1 shrink-0">
+        <Badge
+          variant={
+            ag.state === 'completed'
+              ? 'success'
+              : ag.state === 'failed'
+                ? 'danger'
+                : ag.state === 'working'
+                  ? 'ai'
+                  : 'neutral'
+          }
+        >
+          {ag.state}
+        </Badge>
+        {onOpen && <ChevronRight className="w-3.5 h-3.5 text-muted-foreground" aria-hidden />}
+      </span>
+    </>
+  )
+  const rowClass =
+    'w-full rounded-[8px] border border-border bg-card px-2.5 py-2 text-xs flex items-start justify-between gap-2 text-left'
+  return onOpen ? (
+    <button
+      type="button"
+      aria-label={`Open subagent ${ag.label}`}
+      onClick={() => onOpen(ag.id)}
+      className={cn(rowClass, 'pointer-coarse:min-h-11 cursor-pointer hover-surface active:opacity-80')}
+    >
+      {body}
+    </button>
+  ) : (
+    <div className={rowClass}>{body}</div>
   )
 }
 
@@ -508,13 +550,13 @@ export function BackgroundTaskRows({ tasks }: { tasks: ProjectedBackgroundTask[]
 
 function ReasoningItemRow({ msg }: { msg: ProjectedMessage }) {
   const isRunning = msg.state === 'running'
-  // Like desktop: open while the thought streams, collapsed once it ends, unless the user toggled it.
+  // Collapsed until the user opens it; opening on "running" made it collapse again when the thought ended.
   const [userOpen, setUserOpen] = useState<boolean | null>(null)
-  const open = userOpen ?? isRunning
-  const preview = msg.text.replace(/\s+/g, ' ').trim().slice(0, 90)
+  const open = reasoningOpen(userOpen)
+  const preview = reasoningPreview(msg.text, isRunning)
 
   return (
-    <div className="rounded-[10px] border border-border/80 bg-surface/50 overflow-hidden text-xs">
+    <div className="w-full max-w-[min(100%,40rem)] rounded-[10px] border border-border/80 bg-surface/50 overflow-hidden text-xs">
       <button
         type="button"
         aria-expanded={open}
@@ -638,8 +680,11 @@ export function MessageBubbleItem({
   sessionId,
   bookmarked = false,
   onToggleBookmark,
-  turnMeta
+  turnMeta,
+  onOpenSubagent
 }: {
+  /** Opens a subagent's transcript from its roster row. */
+  onOpenSubagent?: (agentId: string) => void
   msg: ProjectedMessage
   turnMeta?: string
   bookmarked?: boolean
@@ -687,6 +732,7 @@ export function MessageBubbleItem({
 
   const isUser = msg.role === 'user'
   const folds = isUser && userMessageFolds(msg.text)
+  const hasVisualCard = !isUser && /(^|\n)\s*::orca-(visual|webhook)/.test(msg.text)
   const isFailed = Boolean(msg.failed)
   const actionsVisible =
     !msg.optimistic && !isFailed && (isUser || (msg.role === 'assistant' && showActions))
@@ -734,10 +780,14 @@ export function MessageBubbleItem({
         className={cn(
           'min-w-0 text-inherit leading-[inherit]',
           isUser
-            ? 'max-w-[94%] sm:max-w-[84%] rounded-2xl rounded-tr-md px-3.5 py-2 bg-surface text-foreground'
+            ? 'w-fit max-w-[94%] sm:max-w-[84%] rounded-2xl rounded-tr-md px-3.5 py-2 bg-surface text-foreground'
             : msg.role === 'system'
               ? 'max-w-[92%] rounded-[12px] px-3 py-2 bg-surface/60 border border-border/60 text-muted-foreground text-xs'
-              : 'w-full px-0.5 py-0.5 text-foreground'
+              : cn(
+                  // Sizes to its text up to the pane; embedded visual cards need the whole column.
+                  hasVisualCard ? 'w-full' : 'w-fit',
+                  'max-w-full rounded-2xl rounded-tl-md px-3.5 py-2 bg-card/70 border border-border/50 text-foreground'
+                )
         )}
       >
         {!isUser && msg.role === 'assistant' && (
@@ -824,7 +874,7 @@ export function MessageBubbleItem({
 
         {msg.subagents && msg.subagents.length > 0 && (
           <div className="mt-2.5">
-            <SubagentRosterCard agents={msg.subagents} />
+            <SubagentRosterCard agents={msg.subagents} onOpenSubagent={onOpenSubagent} />
           </div>
         )}
 
@@ -1057,62 +1107,117 @@ export function ChangedFilesDock({
 
 /* --------------------------- Background Task Dock ------------------------- */
 
+/**
+ * Live background work as one compact card: a header (count, collapse, Stop all when several can
+ * stop) over one line per task: state dot, name, kind, state, tokens and its Stop. A subagent task
+ * opens its transcript when the pane can.
+ */
 export function BackgroundTasksDock({
   tasks,
   onStopTask,
-  onStopAll
+  onStopAll,
+  onOpenSubagent
 }: {
   tasks: AgentSessionBackgroundTask[]
   onStopTask: (task: AgentSessionBackgroundTask) => void
   onStopAll: () => void
+  onOpenSubagent?: (agentId: string) => void
 }) {
-  const active = tasks.filter(
-    (t) => t.state === 'working' || t.state === 'monitoring' || t.state === 'waiting' || t.state === 'blocked'
-  )
+  const [open, setOpen] = useState(true)
+  const active = tasks.filter(backgroundTaskIsActive)
   if (active.length === 0) return null
+  const stoppable = active.filter(backgroundTaskStoppable)
 
   return (
-    <div className="px-3 sm:px-4 py-2 border-t border-border bg-surface/65 space-y-1.5 shrink-0">
-      <div className="flex items-center justify-between gap-2">
-        <span className="inline-flex items-center gap-1.5 text-[11px] font-medium text-foreground">
-          <Loader2 className="w-3.5 h-3.5 text-ai-action animate-spin motion-reduce:animate-none" />
-          Background Tasks ({active.length})
-        </span>
-        {active.some((t) => t.stoppable !== false) && (
+    <div
+      data-background-tasks-dock
+      className="mx-3 sm:mx-4 mb-1.5 shrink-0 rounded-[10px] border border-border bg-surface/65 text-[11px] overflow-hidden"
+    >
+      <div className="flex items-center gap-1 pr-1.5">
+        <button
+          type="button"
+          aria-expanded={open}
+          onClick={() => setOpen(!open)}
+          className="flex-1 min-w-0 min-h-8 pointer-coarse:min-h-11 flex items-center gap-1.5 px-2.5 text-left cursor-pointer hover-surface"
+        >
+          {open ? (
+            <ChevronDown className="w-3 h-3 text-muted-foreground shrink-0" aria-hidden />
+          ) : (
+            <ChevronRight className="w-3 h-3 text-muted-foreground shrink-0" aria-hidden />
+          )}
+          <Loader2 className="w-3.5 h-3.5 text-ai-action animate-spin motion-reduce:animate-none shrink-0" aria-hidden />
+          <span className="font-medium text-foreground shrink-0">Background tasks</span>
+          <span className="text-muted-foreground tabular-nums shrink-0">({active.length})</span>
+          {!open && (
+            <span className="text-muted-foreground truncate min-w-0">{backgroundTaskLabel(active[0])}</span>
+          )}
+        </button>
+        {stoppable.length > 1 && (
           <Button
             size="xs"
             variant="danger"
-            className="pointer-coarse:min-h-11 pointer-coarse:min-w-11"
+            className="pointer-coarse:min-h-11 pointer-coarse:min-w-11 shrink-0"
             icon={<Square className="w-3 h-3" />}
             onClick={onStopAll}
           >
-            Stop All
+            Stop all
           </Button>
         )}
       </div>
-      <div className="flex flex-wrap gap-1.5">
-        {active.map((task) => (
-          <div
-            key={task.taskId}
-            className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-[8px] border border-border bg-card text-[11px]"
-          >
-            <StatusDot kind="working" pulse size="xs" className="motion-reduce:animate-none" />
-            <span className="font-medium text-foreground max-w-[180px] truncate">
-              {task.label}
-            </span>
-            {task.stoppable !== false && (
-              <button
-                type="button"
-                aria-label={`Stop ${task.label}`}
-                onClick={() => onStopTask(task)}
-                className="inline-flex items-center justify-center text-muted-foreground hover:text-destructive cursor-pointer pointer-coarse:min-h-11 pointer-coarse:min-w-11 pointer-coarse:-my-2 pointer-coarse:-mr-2"
-              >
-                <Square className="w-3 h-3" />
-              </button>
-            )}
-          </div>
-        ))}
-      </div>
+      {open && (
+        <ul className="max-h-36 overflow-y-auto border-t border-border/70 divide-y divide-border/60">
+          {active.map((task, index) => {
+            const id = backgroundTaskId(task)
+            const label = backgroundTaskLabel(task)
+            const tokens = backgroundTaskTokens(task)
+            const canOpen = Boolean(onOpenSubagent && task.kind === 'agent' && id)
+            return (
+              <li key={id || `task-${index}`} data-background-task={id || undefined} className="flex items-center gap-2 pl-2.5 pr-1.5 min-h-8">
+                <StatusDot
+                  kind={task.state === 'blocked' || task.state === 'waiting' ? 'question' : 'working'}
+                  pulse={task.state !== 'blocked' && task.state !== 'waiting'}
+                  size="xs"
+                  className="motion-reduce:animate-none shrink-0"
+                />
+                {canOpen ? (
+                  <button
+                    type="button"
+                    title={label}
+                    aria-label={`Open subagent ${label}`}
+                    onClick={() => onOpenSubagent?.(id)}
+                    className="flex-1 min-w-0 min-h-8 pointer-coarse:min-h-11 text-left truncate font-medium text-foreground cursor-pointer hover:underline"
+                  >
+                    {label}
+                  </button>
+                ) : (
+                  <span title={label} className="flex-1 min-w-0 truncate font-medium text-foreground">
+                    {label}
+                  </span>
+                )}
+                <span className="hidden min-[480px]:inline text-muted-foreground shrink-0">
+                  {backgroundTaskKindLabel(task.kind)}
+                </span>
+                <span className="text-muted-foreground shrink-0">{backgroundTaskStateWord(task)}</span>
+                {tokens !== null && (
+                  <span className="hidden min-[480px]:inline font-mono text-[10px] text-muted-foreground shrink-0">
+                    {formatTaskTokens(tokens)}
+                  </span>
+                )}
+                {backgroundTaskStoppable(task) && (
+                  <button
+                    type="button"
+                    aria-label={`Stop ${label}`}
+                    onClick={() => onStopTask(task)}
+                    className="inline-flex items-center justify-center w-7 h-7 pointer-coarse:w-11 pointer-coarse:h-11 text-muted-foreground hover:text-destructive cursor-pointer shrink-0"
+                  >
+                    <Square className="w-3 h-3" />
+                  </button>
+                )}
+              </li>
+            )
+          })}
+        </ul>
+      )}
     </div>
   )
 }

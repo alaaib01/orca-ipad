@@ -7,6 +7,7 @@ import { contextPercentage } from './session/chatTelemetry'
 import { nativeBridge } from '@/native/bridge'
 import { formatAgentName } from './types'
 import { toolLineLabel } from './transcript/toolRuns'
+import { backgroundTaskId, backgroundTaskLabel, backgroundTaskStateWord, backgroundTaskStoppable } from './session/backgroundTasks'
 
 type InspectorTab = 'overview' | 'activity' | 'context' | 'history'
 
@@ -144,9 +145,9 @@ export function SessionInspector({ open, onClose, session, bookmarkIds, onToggle
             <span className="flex-1 min-w-0"><span className="block truncate font-medium">{agent.label}</span><span className="block truncate text-muted-foreground">{agent.lastMessage || agent.operation?.toolName || agent.model || ''}</span><span className="block text-muted-foreground">{[agent.model, agent.effort, typeof agent.tokens === 'number' ? `${agent.tokens.toLocaleString()} tokens reported` : ''].filter(Boolean).join(' · ')}</span></span>
             <span className="shrink-0 text-[10px]">{agent.state}</span>
           </button>)}
-          {session.backgroundTasks.map((task) => <div key={task.taskId} className="flex gap-2 items-center px-2 py-1">
-            <div className="flex-1 min-w-0"><p className="truncate">{task.label} · {task.state}</p>{task.summary && <p className="text-muted-foreground break-words">{task.summary}</p>}{task.error && <p className="text-destructive break-words">{task.error}</p>}</div>
-            {task.stoppable && <Button size="xs" variant="danger" disabled={!session.connected} className="pointer-coarse:min-h-11" onClick={() => void session.handleStopBackgroundTask(task)}>Stop</Button>}
+          {session.backgroundTasks.map((task, index) => <div key={backgroundTaskId(task) || `task-${index}`} className="flex gap-2 items-center px-2 py-1">
+            <div className="flex-1 min-w-0"><p className="truncate">{backgroundTaskLabel(task)} · {backgroundTaskStateWord(task)}</p>{task.summary && <p className="text-muted-foreground break-words">{task.summary}</p>}{task.error && <p className="text-destructive break-words">{task.error}</p>}</div>
+            {backgroundTaskStoppable(task) && <Button size="xs" variant="danger" disabled={!session.connected} className="pointer-coarse:min-h-11" onClick={() => void session.handleStopBackgroundTask(task)}>Stop</Button>}
           </div>)}
         </Section>}
       </>}

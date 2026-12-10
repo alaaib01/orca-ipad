@@ -42,6 +42,12 @@ export interface ChildContext extends Handlers {
   imageOwner?: string
   /** Host selector message images are read through. */
   worktreeSelector?: string
+  /** A subagent's view: rows keep copy and quote, but not the main chat's retry, edit, rewind and fork (their positions are the conversation's). */
+  readOnly?: boolean
+  /** Opens a subagent's transcript (roster rows, the tool call that spawned it). */
+  onOpenSubagent?: (agentId: string) => void
+  /** Spawning tool call id to the subagent it started, so the call's row can open it. */
+  subagentByCall?: ReadonlyMap<string, string>
 }
 
 /** The search match id if it lives in this child, else null, so a search step re-renders only that row. */
@@ -65,7 +71,13 @@ export const TranscriptChild = memo(function TranscriptChild({
 }) {
   if (child.kind === 'run') {
     return (
-      <ToolRunRow calls={child.calls} onLoadFullOutput={ctx.handleLoadFullOutput} revealId={activeId} />
+      <ToolRunRow
+        calls={child.calls}
+        onLoadFullOutput={ctx.handleLoadFullOutput}
+        revealId={activeId}
+        onOpenSubagent={ctx.onOpenSubagent}
+        subagentByCall={ctx.subagentByCall}
+      />
     )
   }
   const item = child.item
@@ -111,14 +123,14 @@ export const TranscriptChild = memo(function TranscriptChild({
           turnMeta={turnMeta}
           agentLabel={ctx.agentLabel}
           agentColor={ctx.agentColor}
-          canRewind={ctx.canRewind}
-          canFork={ctx.canFork}
+          canRewind={ctx.canRewind && !ctx.readOnly}
+          canFork={ctx.canFork && !ctx.readOnly}
           searchHighlight={activeId === item.itemId}
           showActions={child.showActions}
           onRewind={(id) => void ctx.handleOpenRewind(id)}
           onFork={(id) => void ctx.handleForkFromItem(id)}
-          onRegenerate={() => ctx.handleRegenerateForIndex(child.index)}
-          onEditResend={ctx.handleEditResend}
+          onRegenerate={ctx.readOnly ? undefined : () => ctx.handleRegenerateForIndex(child.index)}
+          onEditResend={ctx.readOnly ? undefined : ctx.handleEditResend}
           onQuote={ctx.handleQuoteMessage}
           onLoadFullOutput={ctx.handleLoadFullOutput}
           onOpenFile={ctx.handleOpenChangedFile}
@@ -131,6 +143,7 @@ export const TranscriptChild = memo(function TranscriptChild({
           worktreeSelector={ctx.worktreeSelector}
           onResendFailed={ctx.handleResendOptimistic}
           onEditFailed={ctx.handleEditOptimistic}
+          onOpenSubagent={ctx.onOpenSubagent}
         />
       )
     default:

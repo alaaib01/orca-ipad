@@ -58,6 +58,8 @@ import {
   isForkFeatureEnabled,
 } from './navigation';
 import type { ViewportTier } from './useViewportTier';
+import { WorktreeSessionsList } from './WorktreeSessionsList';
+import type { SyncedHostTabInput } from '@/state';
 import {
   SidebarAddProjectModal,
   SidebarEditWorktreeModal,
@@ -220,6 +222,7 @@ export function ContextSidebar({ tier, onNavigate }: ContextSidebarProps) {
   const [pinnedOpen, setPinnedOpen] = useState(true);
   const [hiddenOpen, setHiddenOpen] = useState(false);
   const [showArchivedByProject, setShowArchivedByProject] = useState<Record<string, boolean>>({});
+  const [expandedWorktrees, setExpandedWorktrees] = useState<Record<string, boolean>>({});
   const [openMenu, setOpenMenu] = useState<OpenMenuState>(null);
   const [toastMsg, setToastMsg] = useState<string | null>(null);
 
@@ -512,6 +515,25 @@ export function ContextSidebar({ tier, onNavigate }: ContextSidebarProps) {
     onNavigate?.();
   };
 
+  // Quick navigate from an expanded worktree row to one of its live sessions
+  const handleOpenWorktreeSession = (wt: WorktreeSummary, tab: SyncedHostTabInput) => {
+    nativeBridge.haptic('light');
+    selectWorktree(wt.id);
+    openTab({
+      kind: tab.kind,
+      title: tab.title,
+      worktreeId: wt.id,
+      cwd: tab.cwd ?? wt.path,
+      hostTabId: tab.hostTabId,
+      hostLeafId: tab.hostLeafId,
+      terminalId: tab.terminalId,
+      sessionId: tab.sessionId,
+      agentId: tab.agentId,
+    });
+    setActiveView('workbench');
+    onNavigate?.();
+  };
+
   const handleCopyText = async (text: string, label: string) => {
     if (!text) return;
     await nativeBridge.copyText(text);
@@ -648,10 +670,11 @@ export function ContextSidebar({ tier, onNavigate }: ContextSidebarProps) {
             : null;
     const sessionCount = hostSessionCountsByWorktree[wt.id] ?? wt.liveTerminalCount ?? 0;
     const canDelete = !wt.isMain && !wt.isMainWorktree;
+    const isExpanded = Boolean(expandedWorktrees[wt.id]);
 
     return (
+      <div key={`${keyPrefix}${wt.id}`}>
       <div
-        key={`${keyPrefix}${wt.id}`}
         data-worktree-id={wt.id}
         data-sidebar-menu-root="true"
         onContextMenu={(e) => {
@@ -673,6 +696,20 @@ export function ContextSidebar({ tier, onNavigate }: ContextSidebarProps) {
         {isSelected && (
           <span className="absolute left-0.5 top-1.5 bottom-1.5 w-[2.5px] rounded-full bg-foreground" />
         )}
+
+        <button
+          type="button"
+          aria-expanded={isExpanded}
+          aria-label={`${isExpanded ? 'Hide' : 'Show'} sessions in ${primaryLabel}`}
+          onClick={(e) => {
+            e.stopPropagation();
+            nativeBridge.haptic('selection');
+            setExpandedWorktrees((prev) => ({ ...prev, [wt.id]: !prev[wt.id] }));
+          }}
+          className="w-4 h-5 -ml-1 flex items-center justify-center rounded-[5px] text-muted-foreground hover-text-fg cursor-pointer shrink-0"
+        >
+          {isExpanded ? <ChevronDown className="w-3 h-3" /> : <ChevronRight className="w-3 h-3" />}
+        </button>
 
         <button
           type="button"
@@ -909,6 +946,14 @@ export function ContextSidebar({ tier, onNavigate }: ContextSidebarProps) {
             )}
           </div>
         )}
+      </div>
+      {isExpanded && (
+        <WorktreeSessionsList
+          worktree={wt}
+          depth={depth}
+          onOpen={(tab) => handleOpenWorktreeSession(wt, tab)}
+        />
+      )}
       </div>
     );
   };

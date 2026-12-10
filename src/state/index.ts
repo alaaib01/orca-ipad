@@ -26,6 +26,8 @@ export {
   useHostSessionSync
 } from './hostSessionSync'
 
+export { useWorkspaceLiveRefresh } from './workspaceLiveRefresh'
+
 export {
   useAiCatalogStore,
   useAiCatalog,

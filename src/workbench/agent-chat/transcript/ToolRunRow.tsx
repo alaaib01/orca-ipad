@@ -3,6 +3,7 @@ import { ChevronDown, ChevronRight, Loader2 } from 'lucide-react'
 import { cn } from '@/components/ui'
 import { ToolCallItemCard } from '../MessageItems'
 import type { ProjectedToolCall } from '../types'
+import { toolRunOpen } from './disclosure'
 import {
   formatToolDuration,
   summarizeToolRun,
@@ -13,12 +14,18 @@ import {
 function ToolLine({
   call,
   onLoadFullOutput,
-  revealId
+  revealId,
+  onOpenSubagent,
+  subagentByCall
 }: {
   call: ProjectedToolCall
   onLoadFullOutput?: (itemId: string) => Promise<string | null>
   revealId?: string | null
+  onOpenSubagent?: (agentId: string) => void
+  subagentByCall?: ReadonlyMap<string, string>
 }) {
+  // The call that spawned a subagent opens that subagent's transcript.
+  const subagentId = call.callId ? subagentByCall?.get(call.callId) : undefined
   const isReveal = revealId === call.itemId
   const [userOpen, setUserOpen] = useState<boolean | null>(null)
   const open = userOpen ?? (call.state === 'failed' || isReveal)
@@ -30,11 +37,12 @@ function ToolLine({
   const failed = call.state === 'failed'
   return (
     <div id={`chat-item-${call.itemId}`} className="border-t border-border/60 first:border-t-0">
+      <div className="flex items-stretch">
       <button
         type="button"
         aria-expanded={open}
         onClick={() => setUserOpen(!open)}
-        className="w-full min-h-8 pointer-coarse:min-h-11 flex items-center gap-2 px-3 py-1 hover-surface cursor-pointer text-left"
+        className="flex-1 min-w-0 min-h-8 pointer-coarse:min-h-11 flex items-center gap-2 px-3 py-1 hover-surface cursor-pointer text-left"
       >
         {open ? (
           <ChevronDown className="w-3 h-3 text-muted-foreground shrink-0" />
@@ -72,6 +80,18 @@ function ToolLine({
           />
         )}
       </button>
+      {subagentId && onOpenSubagent && (
+        <button
+          type="button"
+          aria-label="Open subagent"
+          onClick={() => onOpenSubagent(subagentId)}
+          className="shrink-0 min-h-8 pointer-coarse:min-h-11 px-3 flex items-center gap-1 text-[11px] font-medium text-ai-action hover-surface cursor-pointer"
+        >
+          Open
+          <ChevronRight className="w-3 h-3" aria-hidden />
+        </button>
+      )}
+      </div>
       {open && (
         <div className="border-t border-border/60">
           <ToolCallItemCard tool={call} bare onLoadFullOutput={onLoadFullOutput} />
@@ -85,17 +105,22 @@ function ToolLine({
 export function ToolRunRow({
   calls,
   onLoadFullOutput,
-  revealId
+  revealId,
+  onOpenSubagent,
+  subagentByCall
 }: {
   calls: ProjectedToolCall[]
   onLoadFullOutput?: (itemId: string) => Promise<string | null>
   /** A call id (the active search match) that must be visible: opens the run. */
   revealId?: string | null
+  onOpenSubagent?: (agentId: string) => void
+  subagentByCall?: ReadonlyMap<string, string>
 }) {
   const summary = summarizeToolRun(calls)
   const hasReveal = Boolean(revealId && calls.some((c) => c.itemId === revealId))
   const [userOpen, setUserOpen] = useState<boolean | null>(null)
-  const open = userOpen ?? (hasReveal || summary.live || summary.failed > 0)
+  // Stable while calls stream in or settle; the header carries the live preview and failure count.
+  const open = toolRunOpen(userOpen, hasReveal)
   useEffect(() => {
     if (hasReveal) setUserOpen(true)
   }, [hasReveal, revealId])
@@ -105,7 +130,7 @@ export function ToolRunRow({
   const latestRunning = summary.live ? [...calls].reverse().find((c) => c.state === 'running') : null
   const preview = latestRunning ? toolLineLabel(latestRunning).target : ''
   return (
-    <div className="rounded-[10px] border border-border bg-surface/60 overflow-hidden text-xs">
+    <div className="w-full max-w-[min(100%,40rem)] rounded-[10px] border border-border bg-surface/60 overflow-hidden text-xs">
       <button
         type="button"
         aria-expanded={open}
@@ -156,6 +181,8 @@ export function ToolRunRow({
               call={call}
               onLoadFullOutput={onLoadFullOutput}
               revealId={revealId}
+              onOpenSubagent={onOpenSubagent}
+              subagentByCall={subagentByCall}
             />
           ))}
         </div>

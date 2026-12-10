@@ -30,6 +30,10 @@ export interface ProjectedSubagentEntry {
   settledAt?: number
   operation?: { toolName?: string; input?: unknown }
   lastMessage?: string
+  /** The provider's id for the spawning tool call (Claude `Agent` call id), when it names one. */
+  run?: string
+  /** The subagent that spawned this one; absent when the session's own agent did. */
+  parentId?: string
 }
 
 /** A durable provider task row (`background-task` block); kind/state stay open for newer vocabularies. */

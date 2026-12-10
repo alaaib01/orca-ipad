@@ -586,6 +586,11 @@ export function createUnifiedDiff(
 export const workspacesApi = {
   getStatus: (opts?: RpcCallOptions) => orcaRpc.call<HostInfo>('status.get', undefined, opts),
 
+  /** Host change notices (`reposChanged`, `worktreesChanged`, `worktreeRowsChanged`, …) for live sidebar refresh. */
+  subscribeClientEvents: (
+    handlers: RpcSubscriptionHandlers<{ type?: string; [key: string]: unknown }>
+  ): RpcSubscriptionHandle => orcaRpc.subscribe('runtime.clientEvents.subscribe', {}, handlers),
+
   listRepos: (opts?: RpcCallOptions) => orcaRpc.call<RepoSummary[]>('repo.list', {}, opts),
   showRepo: (repoId: string) => orcaRpc.call<RepoSummary>('repo.show', { repo: repoId }),
   addRepo: (path: string, kind?: 'git' | 'folder', displayName?: string) =>

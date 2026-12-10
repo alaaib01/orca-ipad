@@ -50,6 +50,7 @@ import {
   type TerminalStreamFrame,
 } from '@/protocol/terminal-stream';
 import { nativeBridge } from '@/native/bridge';
+import { resolveTerminalShortcut } from './terminalShortcutPolicy';
 import { Badge, Button, ErrorBanner, IconButton, Modal, StatusDot, cn } from '@/components/ui';
 import { PromptRefinerPopover } from '@/components/PromptRefinerPopover';
 import { TerminalAccessoryBar } from './TerminalAccessoryBar';
@@ -76,6 +77,7 @@ import {
   viewportPointToCell,
   type TerminalSelectionEndpoints,
 } from './terminalSelection';
+import { createOsc52Handler } from './osc52Clipboard';
 
 const LONG_PRESS_MS = 420;
 const MOVE_SLOP_PX = 10;
@@ -150,6 +152,8 @@ export function TerminalPane({ paneId, tab }: TerminalPaneProps) {
 
   const clientIdRef = useRef<string>(`ipad-${tab.id}-${Math.random().toString(36).slice(2, 7)}`);
   const snapshotChunksRef = useRef<Uint8Array[]>([]);
+  // Pending snapshot writes; while > 0, OSC 52 copies in restored bytes are ignored.
+  const snapshotReplaysRef = useRef(0);
   const ctrlArmedRef = useRef(false);
   const altArmedRef = useRef(false);
   const copiedTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -277,10 +281,21 @@ export function TerminalPane({ paneId, tab }: TerminalPaneProps) {
     [flashCopied]
   );
 
+  // Restored scrollback replays old PTY bytes; a replayed OSC 52 copy must not overwrite a newer clipboard.
+  const writeSnapshot = useCallback((term: XTerm, data: string | Uint8Array) => {
+    snapshotReplaysRef.current += 1;
+    term.write(data, () => {
+      snapshotReplaysRef.current = Math.max(0, snapshotReplaysRef.current - 1);
+    });
+  }, []);
+
   const handlePaste = useCallback(async () => {
     const text = await nativeBridge.readText();
     if (text) {
-      sendInput(text);
+      // term.paste honors bracketed-paste mode and normalizes newlines; its onData flows to sendInput.
+      const term = xtermRef.current;
+      if (term) term.paste(text);
+      else sendInput(text);
       nativeBridge.haptic('light');
     }
   }, [sendInput]);
@@ -680,6 +695,7 @@ export function TerminalPane({ paneId, tab }: TerminalPaneProps) {
     const el = containerRef.current;
     if (!el) return;
 
+    snapshotReplaysRef.current = 0;
     const term = new XTerm({
       allowProposedApi: true,
       cursorBlink: terminalSettings.cursorBlink,
@@ -692,6 +708,8 @@ export function TerminalPane({ paneId, tab }: TerminalPaneProps) {
       minimumContrastRatio: terminalSettings.minimumContrastRatio,
       drawBoldTextInBrightColors: terminalSettings.drawBoldTextInBrightColors,
       customGlyphs: true,
+      // CLIs that capture the mouse (Claude Code, tmux, vim) swallow plain drags; Option+drag still selects.
+      macOptionClickForcesSelection: true,
       theme: resolvedTheme,
     });
 
@@ -718,7 +736,9 @@ export function TerminalPane({ paneId, tab }: TerminalPaneProps) {
       ta.addEventListener('blur', onTaBlur);
     }
 
-    // Hardware keyboard shortcuts: ⌘C copies selection, ⌘V pastes via native clipboard, ⌘A selects all
+    // Hardware keyboard shortcuts: ⌘C copies selection, ⌘V pastes via native clipboard, ⌘A selects all.
+    // Returning false only stops xterm from encoding the key; it does not cancel the browser default,
+    // so every handled chord also calls preventDefault() to keep the Edit menu / DOM paste from firing too.
     term.attachCustomKeyEventHandler((ev: KeyboardEvent) => {
       if (ev.type !== 'keydown') return true;
       if (ev.metaKey && !ev.ctrlKey && !ev.altKey) {
@@ -726,19 +746,52 @@ export function TerminalPane({ paneId, tab }: TerminalPaneProps) {
         if (k === 'c' && term.hasSelection()) {
           const sel = term.getSelection();
           if (sel) void copyString(sel);
+          ev.preventDefault();
           return false;
         }
         if (k === 'v') {
+          ev.preventDefault();
+          lastKeyPasteAt = Date.now();
           void handlePaste();
           return false;
         }
         if (k === 'a') {
+          ev.preventDefault();
           handleSelectAll();
           return false;
         }
       }
+      // Armed one-shot Ctrl/Alt (accessory bar) transform the next byte; leave those keys to xterm.
+      if (ctrlArmedRef.current || altArmedRef.current) return true;
+      const shortcut = resolveTerminalShortcut(ev, {
+        isMac: nativeBridge.isNativeApp || /Mac/i.test(navigator.platform),
+        isFullScreenApp: term.buffer.active.type === 'alternate',
+      });
+      if (shortcut) {
+        ev.preventDefault();
+        if (shortcut.type === 'sendInput') {
+          term.input(shortcut.data, true);
+        } else if (shortcut.position === 'top') {
+          term.scrollToTop();
+        } else {
+          term.scrollToBottom();
+        }
+        return false;
+      }
       return true;
     });
+
+    // A ⌘V keydown already pasted from the native clipboard; if the Edit menu still fires a DOM paste
+    // event for the same chord, drop it so xterm does not paste a second time. Pastes that did not come
+    // from the keyboard (context menu, iPad long-press Paste) still reach xterm.
+    let lastKeyPasteAt = 0;
+    const onDomPaste = (e: ClipboardEvent) => {
+      if (Date.now() - lastKeyPasteAt < 750) {
+        e.preventDefault();
+        e.stopPropagation();
+      }
+    };
+    el.addEventListener('paste', onDomPaste, true);
 
     if (terminalSettings.webglRenderer) {
       try {
@@ -793,6 +846,15 @@ export function TerminalPane({ paneId, tab }: TerminalPaneProps) {
         recomputeOverlayLayout();
       }
     });
+
+    // TUIs that own selection (Claude Code, tmux, Neovim) copy via OSC 52, which xterm ignores.
+    const osc52Disp = term.parser.registerOscHandler(
+      52,
+      createOsc52Handler({
+        writeClipboardText: (text) => copyString(text),
+        isReplaying: () => snapshotReplaysRef.current > 0,
+      })
+    );
 
     const scrollDisp = term.onScroll(() => {
       if (selEndpointsRef.current) {
@@ -852,11 +914,13 @@ export function TerminalPane({ paneId, tab }: TerminalPaneProps) {
     return () => {
       fontsCancelled = true;
       if (rafId !== null) cancelAnimationFrame(rafId);
+      el.removeEventListener('paste', onDomPaste, true);
       if (ta) {
         ta.removeEventListener('focus', onTaFocus);
         ta.removeEventListener('blur', onTaBlur);
       }
       selDisp.dispose();
+      osc52Disp.dispose();
       scrollDisp.dispose();
       dataDisp.dispose();
       resizeObserver.disconnect();
@@ -1336,7 +1400,7 @@ export function TerminalPane({ paneId, tab }: TerminalPaneProps) {
               }
               term.reset();
               if (merged.length > 0) {
-                term.write(merged);
+                writeSnapshot(term, merged);
               }
               orcaRpc.terminal.sendAck(frame.streamId, frame.seq);
               setTermState('live');
@@ -1406,8 +1470,11 @@ export function TerminalPane({ paneId, tab }: TerminalPaneProps) {
                 setTermState('live');
               }
               if (typeof obj.snapshot === 'string') {
-                xtermRef.current?.reset();
-                xtermRef.current?.write(obj.snapshot);
+                const snapTerm = xtermRef.current;
+                if (snapTerm) {
+                  snapTerm.reset();
+                  writeSnapshot(snapTerm, obj.snapshot);
+                }
                 setTermState('live');
               } else if (Array.isArray(obj.lines) && obj.lines.length > 0) {
                 xtermRef.current?.write(
@@ -1472,7 +1539,7 @@ export function TerminalPane({ paneId, tab }: TerminalPaneProps) {
         void terminalApi.unsubscribe(requestId).catch(() => {});
       }
     };
-  }, [connStatus, paneId, tab.id, tab.cwd, tab.worktreeId, tab.agentId, updateTab, attachSeq]);
+  }, [connStatus, paneId, tab.id, tab.cwd, tab.worktreeId, tab.agentId, updateTab, attachSeq, writeSnapshot]);
 
   const handleLaunchTuiAgent = (
     agentId: string,

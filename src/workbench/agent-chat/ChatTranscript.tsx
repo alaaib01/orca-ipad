@@ -1,7 +1,6 @@
 import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { ArrowDown } from 'lucide-react'
-import { orcaRpc } from '@/rpc'
-import { resolveWorktreeSelector, useUiStore } from '@/state'
+import { useUiStore } from '@/state'
 import { ImageGallery } from './transcript/ImageGallery'
 import { closeGalleryOf } from './transcript/galleryStore'
 import { OutlineRail, outlineLayout } from './transcript/OutlineRail'
@@ -20,7 +19,8 @@ import { TranscriptSkeleton } from './transcript/TranscriptSkeleton'
 import { formatAgentName } from './types'
 import { ChatSetupCard } from './ChatSetupCard'
 import { WorkingAnnouncer, WorkingStatusLine } from './transcript/LiveElapsed'
-import { TranscriptChild, childActiveId, type ChildContext } from './transcript/TranscriptChild'
+import { TranscriptChild, childActiveId } from './transcript/TranscriptChild'
+import { useChildContext } from './transcript/useChildContext'
 import { TurnBlock } from './transcript/TurnBlock'
 import { createLiveTracker, trackLiveItems, type LiveTracker } from './transcript/liveItems'
 import { stabilizeRows } from './transcript/stable'
@@ -42,6 +42,9 @@ interface ChatTranscriptProps {
   bookmarkIds?: ReadonlySet<string>
   onToggleBookmark?: (id: string) => void
   revealRequest?: { itemId: string; sessionId: string | null; nonce: number } | null
+  /** Opens a subagent's transcript from its roster row or the tool call that spawned it. */
+  onOpenSubagent?: (agentId: string) => void
+  subagentByCall?: ReadonlyMap<string, string>
 }
 
 /** How long after a wheel/touch/key gesture a scroll still counts as the reader's own. */
@@ -54,7 +57,7 @@ function rowKey(row: TranscriptRow): string {
 }
 
 /** Scroll container with timeline, load-earlier, streaming indicator and the jump-to-latest pill. */
-export function ChatTranscript({ session, tab, wideTier = false, bookmarkIds, onToggleBookmark, revealRequest }: ChatTranscriptProps) {
+export function ChatTranscript({ session, tab, wideTier = false, bookmarkIds, onToggleBookmark, revealRequest, onOpenSubagent, subagentByCall }: ChatTranscriptProps) {
   const chatMatchTerminal = useUiStore((s) => s.appearanceSettings.chatMatchTerminal)
   const [showJumpToLatest, setShowJumpToLatest] = useState(false)
   const [unreadBelowCount, setUnreadBelowCount] = useState(0)
@@ -68,31 +71,13 @@ export function ChatTranscript({ session, tab, wideTier = false, bookmarkIds, on
     hasOlder,
     loadingOlder,
     loading,
-    busyAction,
     activityLabel,
     activeTurnStartedAt,
-    activeProviderMeta,
     activeSearchMatchId,
-    worktreeRoot,
-    canRewind,
-    canFork,
     scrollRef,
     stickToBottomRef,
     scrollToBottom,
     handleLoadOlder,
-    handleLoadFullOutput,
-    handleApprovalRespond,
-    handleCancelPrompt,
-    handleSkipAsyncQuestions,
-    handleQuestionRespond,
-    handleOpenRewind,
-    handleOpenChangedFile,
-    handleForkFromItem,
-    handleRegenerateForIndex,
-    handleEditResend,
-    handleQuoteMessage,
-    handleResendOptimistic,
-    handleEditOptimistic,
     stopping
   } = session
 
@@ -138,76 +123,11 @@ export function ChatTranscript({ session, tab, wideTier = false, bookmarkIds, on
     }
   }, [sessionId, showJumpToLatest, liveEventCount])
 
-  const worktreeSelector = useMemo(
-    () => resolveWorktreeSelector({ worktreeId: tab.worktreeId, cwd: tab.cwd }),
-    [tab.worktreeId, tab.cwd]
-  )
   const imageOwner = tab.id
   // The viewer belongs to this pane's session: it closes when the pane goes or the chat changes.
   useEffect(() => () => closeGalleryOf(imageOwner), [imageOwner, sessionId])
 
-  const supportsStructuredAnswers = orcaRpc.hasServerCapability('agent-session.question-answers.v1')
-  const supportsSkipAsync = orcaRpc.hasServerCapability('agent-session.skip-async-questions.v1')
-  const ctx = useMemo<ChildContext>(
-    () => ({
-      sessionId,
-      busy: busyAction,
-      agentLabel: activeProviderMeta.label,
-      agentColor: activeProviderMeta.color,
-      canRewind,
-      canFork,
-      supportsStructuredAnswers,
-      supportsSkipAsync,
-      worktreeRoot,
-      isLive,
-      bookmarkIds,
-      onToggleBookmark,
-      imageOwner,
-      worktreeSelector,
-      handleLoadFullOutput,
-      handleApprovalRespond,
-      handleCancelPrompt,
-      handleSkipAsyncQuestions,
-      handleQuestionRespond,
-      handleOpenRewind,
-      handleOpenChangedFile,
-      handleForkFromItem,
-      handleRegenerateForIndex,
-      handleEditResend,
-      handleQuoteMessage,
-      handleResendOptimistic,
-      handleEditOptimistic
-    }),
-    [
-      imageOwner,
-      worktreeSelector,
-      worktreeRoot,
-      isLive,
-      bookmarkIds,
-      onToggleBookmark,
-      sessionId,
-      busyAction,
-      activeProviderMeta.label,
-      activeProviderMeta.color,
-      canRewind,
-      canFork,
-      supportsStructuredAnswers,
-      supportsSkipAsync,
-      handleLoadFullOutput,
-      handleApprovalRespond,
-      handleCancelPrompt,
-      handleSkipAsyncQuestions,
-      handleQuestionRespond,
-      handleOpenRewind,
-      handleOpenChangedFile,
-      handleForkFromItem,
-      handleRegenerateForIndex,
-      handleEditResend,
-      handleQuoteMessage,
-      handleResendOptimistic,
-      handleEditOptimistic
-    ]
-  )
+  const ctx = useChildContext(session, tab, { isLive, bookmarkIds, onToggleBookmark, onOpenSubagent, subagentByCall })
 
   /* ------------------------------- scrolling ------------------------------ */
 

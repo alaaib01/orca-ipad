@@ -288,15 +288,27 @@ export interface AgentSessionQueuePause {
   [key: string]: unknown
 }
 
+/**
+ * A row of the host's background-task roster (orca-new `AgentSessionBackgroundTask`): `id`, `kind`,
+ * `description` (the display label), `name` (provider identity, a fallback), `state`, `startedAt`,
+ * `totalTokens`, `stoppable`. Older ipad code read the journal block's `taskId`/`label`/`summary`
+ * instead, which the roster never carries, so those stay as tolerated legacy fields.
+ */
 export interface AgentSessionBackgroundTask {
-  taskId: string
+  id?: string
+  /** Legacy alias of `id` (the journal `background-task` block's key). */
+  taskId?: string
   kind?: 'agent' | 'workflow' | 'command' | 'monitor' | 'unknown'
-  label: string
-  state: 'working' | 'monitoring' | 'waiting' | 'blocked' | 'done' | 'idle' | 'unverifiable' | string
+  description?: string
+  name?: string
+  /** Legacy alias of `description`. */
+  label?: string
+  state?: 'working' | 'monitoring' | 'waiting' | 'blocked' | 'done' | 'idle' | 'unverifiable' | string
   summary?: string
   error?: string
   outputFile?: string
   tokens?: number
+  totalTokens?: number
   startedAt?: number
   settledAt?: number
   stoppable?: boolean

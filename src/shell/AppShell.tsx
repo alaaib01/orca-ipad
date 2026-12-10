@@ -5,6 +5,7 @@ import {
   useHostSessionSync,
   useUiStore,
   useWorkbenchStore,
+  useWorkspaceLiveRefresh,
   useWorkspaceStore,
 } from '@/state';
 import type { TopLevelViewId } from '@/state';
@@ -120,6 +121,9 @@ export function AppShell() {
 
   // Sync per-worktree open host terminals, agent sessions, and files live in real time
   useHostSessionSync();
+
+  // Keep the projects sidebar current as worktrees, repos and their rows change on the host
+  useWorkspaceLiveRefresh();
 
   // Auto-collapse sidebar when switching to drawer mode so the workbench gets full width
   useEffect(() => {

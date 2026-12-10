@@ -96,7 +96,9 @@ function normalizeSubagentEntry(raw: unknown): ProjectedSubagentEntry | null {
     ...(asRecord(obj.operation)
       ? { operation: obj.operation as ProjectedSubagentEntry['operation'] }
       : {}),
-    ...(typeof obj.lastMessage === 'string' ? { lastMessage: obj.lastMessage } : {})
+    ...(typeof obj.lastMessage === 'string' ? { lastMessage: obj.lastMessage } : {}),
+    ...(typeof obj.run === 'string' && obj.run ? { run: obj.run } : {}),
+    ...(typeof obj.parentId === 'string' && obj.parentId ? { parentId: obj.parentId } : {})
   }
 }
 

@@ -1,6 +1,8 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { Check } from 'lucide-react'
 import { SessionInspector } from './agent-chat/SessionInspector'
+import { SubagentSheet } from './agent-chat/SubagentSheet'
+import { stableStringMap, subagentIdByCall } from './agent-chat/session/subagents'
 import { useSessionBookmarks } from './agent-chat/session/bookmarks'
 import { outlineLayout, useWideTier } from './agent-chat/transcript/OutlineRail'
 import { type PaneTab } from '@/state'
@@ -83,9 +85,19 @@ export function AgentChatPane({ paneId, tab }: AgentChatPaneProps) {
   const bookmarks = useSessionBookmarks(sessionId)
   const [inspectorOpen, setInspectorOpen] = useState(false)
   const [revealRequest, setRevealRequest] = useState<{ itemId: string; sessionId: string | null; nonce: number } | null>(null)
+  // The subagent whose transcript is open over the chat (null: the chat itself).
+  const [openSubagentId, setOpenSubagentId] = useState<string | null>(null)
+  const subagentByCallRef = useRef<ReadonlyMap<string, string>>(new Map())
+  const subagentByCall = useMemo(() => {
+    void session.journalVersion
+    const next = stableStringMap(subagentByCallRef.current, subagentIdByCall(session.readJournal() as Iterable<Record<string, unknown>>))
+    subagentByCallRef.current = next
+    return next
+  }, [session.journalVersion, session.readJournal])
   useEffect(() => {
     setInspectorOpen(false)
     setRevealRequest(null)
+    setOpenSubagentId(null)
   }, [sessionId])
   const jumpToItem = (itemId: string) => {
     if (!dockedInspector) setInspectorOpen(false)
@@ -105,7 +117,7 @@ export function AgentChatPane({ paneId, tab }: AgentChatPaneProps) {
         </div>
       )}
 
-      <ChatTranscript session={session} tab={tab} wideTier={wideTier} bookmarkIds={bookmarks.idSet} onToggleBookmark={bookmarks.toggle} revealRequest={revealRequest} />
+      <ChatTranscript session={session} tab={tab} wideTier={wideTier} bookmarkIds={bookmarks.idSet} onToggleBookmark={bookmarks.toggle} revealRequest={revealRequest} onOpenSubagent={setOpenSubagentId} subagentByCall={subagentByCall} />
 
       {/* Live Plan / Todo Checklist Dock */}
       <TodoPlanChecklistDock todos={projection.todos} />
@@ -118,6 +130,7 @@ export function AgentChatPane({ paneId, tab }: AgentChatPaneProps) {
         tasks={backgroundTasks}
         onStopTask={handleStopBackgroundTask}
         onStopAll={handleStopAllBackgroundTasks}
+        onOpenSubagent={setOpenSubagentId}
       />
 
       {/* Queued Messages Rail */}
@@ -137,6 +150,17 @@ export function AgentChatPane({ paneId, tab }: AgentChatPaneProps) {
       <RecoveryCards recovery={session.recovery} />
 
       <ChatComposer session={session} tab={tab} reserveRight={reserveRight} />
+
+      {openSubagentId && (
+        <SubagentSheet
+          session={session}
+          tab={tab}
+          agentId={openSubagentId}
+          subagentByCall={subagentByCall}
+          onOpen={setOpenSubagentId}
+          onClose={() => setOpenSubagentId(null)}
+        />
+      )}
       </div>
       <SessionInspector docked={dockedInspector}
         open={inspectorOpen}
