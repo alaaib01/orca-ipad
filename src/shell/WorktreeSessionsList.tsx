@@ -1,8 +1,9 @@
 import { useEffect, useState } from 'react';
-import { Loader2, MessageSquare, Terminal } from 'lucide-react';
-import { sessionTabsApi, terminalApi, type WorktreeSummary } from '@/rpc';
+import { Bot, Check, CircleHelp, Loader2, MessageSquare, Terminal } from 'lucide-react';
+import { agentApi, sessionTabsApi, terminalApi, type WorktreeSummary } from '@/rpc';
 import { buildSyncedHostTabs, resolveWorktreeSelector, type SyncedHostTabInput } from '@/state';
-import { StatusDot, cn } from '@/components/ui';
+import { cn } from '@/components/ui';
+import { formatRelativeShort } from './worktreeExpansion';
 
 /** While a worktree is expanded its sessions are re-read at this pace, besides every sidebar refresh. */
 const SESSIONS_POLL_MS = 15_000;
@@ -39,6 +40,34 @@ interface WorktreeSessionsListProps {
 export function WorktreeSessionsList({ worktree, depth, onOpen }: WorktreeSessionsListProps) {
   const [rows, setRows] = useState<SyncedHostTabInput[] | null>(null);
   const [error, setError] = useState<string | null>(null);
+  // Chat model by session id (agentSession.subscribeStatus) and terminal last-output time (terminal.list).
+  const [models, setModels] = useState<Record<string, string>>({});
+  const [times, setTimes] = useState<Record<string, number>>({});
+
+  useEffect(() => {
+    let sub: { unsubscribe: () => void } | null = null;
+    try {
+      sub = agentApi.subscribeStatus({
+        onData: (event: unknown) => {
+          const ev = event as {
+            type?: string;
+            sessions?: Array<{ sessionId?: string; model?: unknown }>;
+            session?: { sessionId?: string; model?: unknown };
+          };
+          const rows = ev?.type === 'snapshot' ? ev.sessions : ev?.type === 'status' && ev.session ? [ev.session] : [];
+          const next: Record<string, string> = {};
+          for (const r of rows ?? []) {
+            if (typeof r?.sessionId === 'string' && typeof r.model === 'string' && r.model) next[r.sessionId] = r.model;
+          }
+          if (Object.keys(next).length) setModels((cur) => ({ ...cur, ...next }));
+        },
+        onError: () => {},
+      });
+    } catch {
+      // Older host or closed connection: rows just omit the model.
+    }
+    return () => sub?.unsubscribe();
+  }, []);
 
   useEffect(() => {
     let cancelled = false;
@@ -61,6 +90,15 @@ export function WorktreeSessionsList({ worktree, depth, onOpen }: WorktreeSessio
         terminals: termsRes.status === 'fulfilled' ? termsRes.value : [],
       });
       setError(null);
+      if (termsRes.status === 'fulfilled') {
+        const t: Record<string, number> = {};
+        for (const term of termsRes.value) {
+          const at = term.lastOutputAt;
+          if (typeof at !== 'number') continue;
+          for (const k of [term.handle, term.terminal, term.id]) if (k) t[k] = at;
+        }
+        setTimes(t);
+      }
       setRows(worktreeSessionRows(synced));
     };
     void load();
@@ -103,6 +141,8 @@ export function WorktreeSessionsList({ worktree, depth, onOpen }: WorktreeSessio
       {rows.map((tab) => {
         const dot = sessionDot(tab);
         const isChat = tab.kind === 'agent-session';
+        const model = tab.sessionId ? models[tab.sessionId] : undefined;
+        const at = tab.terminalId ? times[tab.terminalId] : undefined;
         return (
           <li key={tab.hostTabId ?? tab.terminalId ?? tab.sessionId}>
             <button
@@ -116,16 +156,31 @@ export function WorktreeSessionsList({ worktree, depth, onOpen }: WorktreeSessio
               style={indent}
               title={tab.title}
             >
+              <span className="w-3.5 h-3.5 shrink-0 flex items-center justify-center" aria-label={dot ?? 'done'}>
+                {dot === 'working' ? (
+                  <Loader2 className="w-3 h-3 animate-spin text-ai-action" />
+                ) : dot === 'question' ? (
+                  <CircleHelp className="w-3 h-3 text-amber-500" />
+                ) : dot === 'unread' ? (
+                  <span className="w-1.5 h-1.5 rounded-full bg-ai-action" />
+                ) : (
+                  <Check className="w-3 h-3 text-emerald-500" />
+                )}
+              </span>
               {isChat ? (
                 <MessageSquare className="w-3 h-3 shrink-0 text-ai-action" />
+              ) : tab.agentId ? (
+                <Bot className="w-3 h-3 shrink-0 text-ai-action" />
               ) : (
                 <Terminal className="w-3 h-3 shrink-0 text-muted-foreground" />
               )}
               <span className="flex-1 min-w-0 truncate">{tab.title}</span>
-              {tab.agentId && !isChat && (
-                <span className="text-[9.5px] font-mono text-muted-foreground shrink-0">{tab.agentId}</span>
+              {model && (
+                <span className="max-w-[72px] truncate text-[9.5px] font-mono text-muted-foreground shrink-0">{model}</span>
               )}
-              {dot && <StatusDot kind={dot} pulse={dot === 'working'} size="xs" />}
+              {at !== undefined && (
+                <span className="text-[9.5px] text-muted-foreground shrink-0 orca-tabular">{formatRelativeShort(at)}</span>
+              )}
             </button>
           </li>
         );

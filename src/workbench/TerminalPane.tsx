@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { Terminal as XTerm, type ITheme } from '@xterm/xterm';
 import { FitAddon } from '@xterm/addon-fit';
+import { createPasteGuard } from './pasteGuard';
 import { Unicode11Addon } from '@xterm/addon-unicode11';
 import { WebLinksAddon } from '@xterm/addon-web-links';
 import { WebglAddon } from '@xterm/addon-webgl';
@@ -289,9 +290,12 @@ export function TerminalPane({ paneId, tab }: TerminalPaneProps) {
     });
   }, []);
 
+  // Every paste path (DOM paste event, ⌘V fallback, accessory Paste button) goes through this guard.
+  const pasteGuardRef = useRef(createPasteGuard());
+
   const handlePaste = useCallback(async () => {
     const text = await nativeBridge.readText();
-    if (text) {
+    if (text && pasteGuardRef.current.accept(text)) {
       // term.paste honors bracketed-paste mode and normalizes newlines; its onData flows to sendInput.
       const term = xtermRef.current;
       if (term) term.paste(text);
@@ -736,6 +740,9 @@ export function TerminalPane({ paneId, tab }: TerminalPaneProps) {
       ta.addEventListener('blur', onTaBlur);
     }
 
+    let domPasteSeen = false;
+    let pasteFallbackTimer: ReturnType<typeof setTimeout> | null = null;
+
     // Hardware keyboard shortcuts: ⌘C copies selection, ⌘V pastes via native clipboard, ⌘A selects all.
     // Returning false only stops xterm from encoding the key; it does not cancel the browser default,
     // so every handled chord also calls preventDefault() to keep the Edit menu / DOM paste from firing too.
@@ -750,9 +757,14 @@ export function TerminalPane({ paneId, tab }: TerminalPaneProps) {
           return false;
         }
         if (k === 'v') {
-          ev.preventDefault();
-          lastKeyPasteAt = Date.now();
-          void handlePaste();
+          // Do NOT preventDefault: the browser/Edit-menu paste then delivers a DOM paste event, which is the
+          // single paste owner (onDomPaste). Only if none arrives shortly do we read the native clipboard.
+          domPasteSeen = false;
+          if (pasteFallbackTimer) clearTimeout(pasteFallbackTimer);
+          pasteFallbackTimer = setTimeout(() => {
+            pasteFallbackTimer = null;
+            if (!domPasteSeen) void handlePaste();
+          }, 350);
           return false;
         }
         if (k === 'a') {
@@ -781,16 +793,24 @@ export function TerminalPane({ paneId, tab }: TerminalPaneProps) {
       return true;
     });
 
-    // A ⌘V keydown already pasted from the native clipboard; if the Edit menu still fires a DOM paste
-    // event for the same chord, drop it so xterm does not paste a second time. Pastes that did not come
-    // from the keyboard (context menu, iPad long-press Paste) still reach xterm.
-    let lastKeyPasteAt = 0;
+    // Single paste owner: this capture listener consumes every DOM paste event (⌘V via the Edit menu,
+    // context menu, iPad long-press) before xterm's own textarea/element listeners, and delivers it once
+    // through the dedupe guard. xterm's listeners never see it, so no second copy can be sent.
     const onDomPaste = (e: ClipboardEvent) => {
-      if (Date.now() - lastKeyPasteAt < 750) {
+      const text = e.clipboardData?.getData('text/plain') ?? '';
+      domPasteSeen = true;
+      e.preventDefault();
+      e.stopPropagation();
+      if (text && pasteGuardRef.current.accept(text)) term.paste(text);
+    };
+    // WebKit may also insert pasted text into xterm's hidden textarea as an `insertFromPaste` input.
+    const onBeforeInput = (e: InputEvent) => {
+      if (e.inputType === 'insertFromPaste' || e.inputType === 'insertFromPasteAsQuotation') {
         e.preventDefault();
         e.stopPropagation();
       }
     };
+    el.addEventListener('beforeinput', onBeforeInput, true);
     el.addEventListener('paste', onDomPaste, true);
 
     if (terminalSettings.webglRenderer) {
@@ -915,6 +935,8 @@ export function TerminalPane({ paneId, tab }: TerminalPaneProps) {
       fontsCancelled = true;
       if (rafId !== null) cancelAnimationFrame(rafId);
       el.removeEventListener('paste', onDomPaste, true);
+      el.removeEventListener('beforeinput', onBeforeInput, true);
+      if (pasteFallbackTimer) clearTimeout(pasteFallbackTimer);
       if (ta) {
         ta.removeEventListener('focus', onTaFocus);
         ta.removeEventListener('blur', onTaBlur);

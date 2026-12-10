@@ -59,6 +59,12 @@ import {
 } from './navigation';
 import type { ViewportTier } from './useViewportTier';
 import { WorktreeSessionsList } from './WorktreeSessionsList';
+import {
+  isWorktreeExpanded,
+  readWorktreeExpansion,
+  writeWorktreeExpansion,
+  type WorktreeExpansion,
+} from './worktreeExpansion';
 import type { SyncedHostTabInput } from '@/state';
 import {
   SidebarAddProjectModal,
@@ -222,7 +228,7 @@ export function ContextSidebar({ tier, onNavigate }: ContextSidebarProps) {
   const [pinnedOpen, setPinnedOpen] = useState(true);
   const [hiddenOpen, setHiddenOpen] = useState(false);
   const [showArchivedByProject, setShowArchivedByProject] = useState<Record<string, boolean>>({});
-  const [expandedWorktrees, setExpandedWorktrees] = useState<Record<string, boolean>>({});
+  const [expandedWorktrees, setExpandedWorktrees] = useState<WorktreeExpansion>(readWorktreeExpansion);
   const [openMenu, setOpenMenu] = useState<OpenMenuState>(null);
   const [toastMsg, setToastMsg] = useState<string | null>(null);
 
@@ -670,7 +676,7 @@ export function ContextSidebar({ tier, onNavigate }: ContextSidebarProps) {
             : null;
     const sessionCount = hostSessionCountsByWorktree[wt.id] ?? wt.liveTerminalCount ?? 0;
     const canDelete = !wt.isMain && !wt.isMainWorktree;
-    const isExpanded = Boolean(expandedWorktrees[wt.id]);
+    const isExpanded = isWorktreeExpanded(expandedWorktrees, wt.id, sessionCount);
 
     return (
       <div key={`${keyPrefix}${wt.id}`}>
@@ -704,11 +710,13 @@ export function ContextSidebar({ tier, onNavigate }: ContextSidebarProps) {
           onClick={(e) => {
             e.stopPropagation();
             nativeBridge.haptic('selection');
-            setExpandedWorktrees((prev) => ({ ...prev, [wt.id]: !prev[wt.id] }));
+            const next = { ...expandedWorktrees, [wt.id]: !isExpanded };
+            setExpandedWorktrees(next);
+            writeWorktreeExpansion(next);
           }}
-          className="w-4 h-5 -ml-1 flex items-center justify-center rounded-[5px] text-muted-foreground hover-text-fg cursor-pointer shrink-0"
+          className="w-6 h-7 -ml-1.5 flex items-center justify-center rounded-[5px] text-foreground/70 hover-text-fg hover-surface cursor-pointer shrink-0"
         >
-          {isExpanded ? <ChevronDown className="w-3 h-3" /> : <ChevronRight className="w-3 h-3" />}
+          {isExpanded ? <ChevronDown className="w-3.5 h-3.5" /> : <ChevronRight className="w-3.5 h-3.5" />}
         </button>
 
         <button
