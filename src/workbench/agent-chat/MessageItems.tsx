@@ -38,12 +38,14 @@ import { usePacedText } from './transcript/usePacedText'
 import { setReplyTarget } from './composer/replyStore'
 import type { AgentSessionBackgroundTask } from '@/rpc'
 import { nativeBridge } from '@/native/bridge'
-import { MarkdownView } from '@/components/MarkdownView'
+import { ProseWithVisuals } from './visuals/ProseWithVisuals'
+import { withoutVisualDirectiveLines } from './visuals/visualDirective'
 import { safeHttpUrl } from '@/components/safeUrl'
 import { Badge, Button, StatusDot, cn } from '@/components/ui'
 import type { ProjectedChangedFile, ProjectedTodoItem } from './journalProjection'
 import type {
   EditPatch,
+  ProjectedBackgroundTask,
   ProjectedDiff,
   ProjectedMessage,
   ProjectedStatus,
@@ -451,6 +453,57 @@ function SubagentRosterCard({ agents }: { agents: ProjectedSubagentEntry[] }) {
   )
 }
 
+/* -------------------------- Background Task Rows -------------------------- */
+
+const ACTIVE_TASK_STATES = new Set(['working', 'monitoring', 'waiting', 'blocked'])
+
+/** Inline `background-task` rows (label, state, summary, error), styled like the subagent roster rows. */
+export function BackgroundTaskRows({ tasks }: { tasks: ProjectedBackgroundTask[] }) {
+  return (
+    <div className="space-y-1.5">
+      {tasks.map((task) => {
+        const active = ACTIVE_TASK_STATES.has(task.state)
+        const failed = Boolean(task.error) || task.state === 'failed'
+        return (
+          <div
+            key={task.taskId}
+            data-background-task={task.taskId}
+            className="rounded-[8px] border border-border bg-card px-2.5 py-2 text-xs flex items-start justify-between gap-2"
+          >
+            <div className="min-w-0 space-y-0.5">
+              <div className="flex items-center gap-1.5 flex-wrap">
+                <StatusDot
+                  kind={failed ? 'error' : active ? 'working' : task.state === 'done' ? 'connected' : 'idle'}
+                  pulse={active && !failed}
+                  className="motion-reduce:animate-none"
+                  size="xs"
+                />
+                <span className="font-medium text-foreground break-words min-w-0">{task.label}</span>
+                <Badge variant="outline" className="font-mono text-[10px]">
+                  {task.kind}
+                </Badge>
+              </div>
+              {task.summary && (
+                <div className="text-[11px] text-muted-foreground line-clamp-3 break-words">
+                  {task.summary}
+                </div>
+              )}
+              {task.error && (
+                <div className="text-[11px] text-destructive line-clamp-3 break-words">{task.error}</div>
+              )}
+            </div>
+            <Badge
+              variant={failed ? 'danger' : task.state === 'done' ? 'success' : active ? 'ai' : 'neutral'}
+            >
+              {task.state}
+            </Badge>
+          </div>
+        )
+      })}
+    </div>
+  )
+}
+
 /* ----------------------------- Reasoning Row ------------------------------ */
 
 function ReasoningItemRow({ msg }: { msg: ProjectedMessage }) {
@@ -652,7 +705,7 @@ export function MessageBubbleItem({
     []
   )
   const handleCopy = async () => {
-    const ok = await nativeBridge.copyText(msg.text)
+    const ok = await nativeBridge.copyText(isUser ? msg.text : withoutVisualDirectiveLines(msg.text))
     if (ok) {
       nativeBridge.haptic('success')
       setCopied(true)
@@ -734,7 +787,14 @@ export function MessageBubbleItem({
             </div>
           ) : (
             <div className="min-w-0">
-              <MarkdownView className="orca-chat-message-prose" content={shownText} onOpenFile={onOpenFile} worktreeRoot={worktreeRoot} />
+              <ProseWithVisuals
+                className="orca-chat-message-prose"
+                text={shownText}
+                streaming={msg.state === 'running'}
+                sessionId={sessionId}
+                onOpenFile={onOpenFile}
+                worktreeRoot={worktreeRoot}
+              />
               {msg.state === 'running' && (
                 <span
                   aria-hidden
@@ -765,6 +825,12 @@ export function MessageBubbleItem({
         {msg.subagents && msg.subagents.length > 0 && (
           <div className="mt-2.5">
             <SubagentRosterCard agents={msg.subagents} />
+          </div>
+        )}
+
+        {msg.backgroundTasks && msg.backgroundTasks.length > 0 && (
+          <div className="mt-2.5">
+            <BackgroundTaskRows tasks={msg.backgroundTasks} />
           </div>
         )}
       </div>

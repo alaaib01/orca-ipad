@@ -372,9 +372,9 @@ export class OrcaRpcClient {
   disconnect(): void {
     this.manualDisconnect = true
     this.clearAllTimers()
-    this.closeSocketOnly('Disconnected from remote Orca host')
-    this.rejectAllPending('Disconnected from remote Orca host')
-    this.rejectAllWaiters(new Error('Disconnected from remote Orca host'))
+    this.closeSocketOnly('Disconnected from remote Nexora host')
+    this.rejectAllPending('Disconnected from remote Nexora host')
+    this.rejectAllWaiters(new Error('Disconnected from remote Nexora host'))
     this.closeAllSubscriptions()
     this.setState('disconnected', null)
   }
@@ -384,7 +384,7 @@ export class OrcaRpcClient {
       return
     }
     if (this.manualDisconnect || !this.pairing) {
-      throw new OrcaRpcError('not_connected', 'Remote Orca host is not connected')
+      throw new OrcaRpcError('not_connected', 'Remote Nexora host is not connected')
     }
     return new Promise<void>((resolve, reject) => {
       const waiter = {
@@ -400,7 +400,7 @@ export class OrcaRpcClient {
         },
         timer: setTimeout(() => {
           this.waiters.delete(waiter)
-          reject(new OrcaRpcError('timeout', 'Timed out waiting for remote Orca host connection'))
+          reject(new OrcaRpcError('timeout', 'Timed out waiting for remote Nexora host connection'))
         }, timeoutMs)
       }
       this.waiters.add(waiter)
@@ -471,7 +471,7 @@ export class OrcaRpcClient {
         this.pending.delete(id)
         clearTimeout(timer)
         cleanup()
-        reject(new OrcaRpcError('not_connected', 'Remote Orca host is not connected'))
+        reject(new OrcaRpcError('not_connected', 'Remote Nexora host is not connected'))
       }
     })
   }
@@ -508,7 +508,7 @@ export class OrcaRpcClient {
         // Never leave a subscription silently inactive: tell the consumer so it can resubscribe.
         this.subscriptions.delete(id)
         handlers.onError?.(
-          new OrcaRpcError('not_connected', 'Could not send subscribe request to remote Orca host')
+          new OrcaRpcError('not_connected', 'Could not send subscribe request to remote Nexora host')
         )
       }
     }
@@ -729,7 +729,7 @@ export class OrcaRpcClient {
         this.failAuth(
           verdict.errorCode
             ? `Authentication rejected (${verdict.errorCode})`
-            : 'Authentication rejected by remote Orca host'
+            : 'Authentication rejected by remote Nexora host'
         )
       }
       return

@@ -32,6 +32,20 @@ export interface ProjectedSubagentEntry {
   lastMessage?: string
 }
 
+/** A durable provider task row (`background-task` block); kind/state stay open for newer vocabularies. */
+export interface ProjectedBackgroundTask {
+  taskId: string
+  kind: string
+  label: string
+  state: string
+  summary?: string
+  error?: string
+  outputFile?: string
+  tokens?: number
+  startedAt?: number
+  settledAt?: number
+}
+
 export interface ProjectedToolCall {
   kind: 'tool-call'
   itemId: string
@@ -116,6 +130,7 @@ export interface ProjectedMessage {
   images?: Array<{ path?: string; url?: string; alt?: string }>
   inlineTools?: ProjectedToolCall[]
   subagents?: ProjectedSubagentEntry[]
+  backgroundTasks?: ProjectedBackgroundTask[]
   shortened?: boolean
   optimistic?: boolean
   /** Optimistic bubbles only: the send's client message id (its identity, never the text). */

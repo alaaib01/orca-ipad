@@ -2296,7 +2296,7 @@ export function TerminalPane({ paneId, tab }: TerminalPaneProps) {
         }
       >
         <p className="text-xs text-muted-foreground leading-relaxed">
-          This terminates the process running on your remote Orca host and closes this tab. To
+          This terminates the process running on your remote Nexora host and closes this tab. To
           disconnect while keeping the remote process alive, just close the tab instead.
         </p>
       </Modal>

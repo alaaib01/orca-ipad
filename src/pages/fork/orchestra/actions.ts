@@ -80,7 +80,7 @@ export function orchestraActionCopy(request: OrchestraActionRequest): {
           {
             name: 'to',
             label: 'Recipient address',
-            hint: 'Exact terminal handle, Orca session address, or dispatch address. @ broadcasts are not supported.',
+            hint: 'Exact terminal handle, Nexora session address, or dispatch address. @ broadcasts are not supported.',
             placeholder: 'term_abc123',
           },
           {
@@ -104,7 +104,7 @@ export function orchestraActionCopy(request: OrchestraActionRequest): {
           {
             name: 'to',
             label: 'Target agent handle',
-            hint: 'Exact terminal handle or Orca session address (must not be the active coordinator).',
+            hint: 'Exact terminal handle or Nexora session address (must not be the active coordinator).',
             placeholder: 'term_worker_1',
           },
         ],

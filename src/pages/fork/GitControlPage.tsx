@@ -305,7 +305,7 @@ export function GitControlPage() {
         <EmptyState
           icon={<FolderGit2 className="w-7 h-7" />}
           title="No active Git repository"
-          description="Select a worktree from the sidebar or pair with an Orca host that has Git repositories configured."
+          description="Select a worktree from the sidebar or pair with a Nexora host that has Git repositories configured."
         />
       ) : tab === 'changes' ? (
         <ChangesTab

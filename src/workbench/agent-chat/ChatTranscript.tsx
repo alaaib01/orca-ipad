@@ -92,7 +92,8 @@ export function ChatTranscript({ session, tab, wideTier = false, bookmarkIds, on
     handleEditResend,
     handleQuoteMessage,
     handleResendOptimistic,
-    handleEditOptimistic
+    handleEditOptimistic,
+    stopping
   } = session
 
   // Rows keep their identity while their content is unchanged, so memoized rows skip re-rendering.
@@ -522,8 +523,8 @@ export function ChatTranscript({ session, tab, wideTier = false, bookmarkIds, on
           {/* Live Streaming Activity Indicator */}
           {streaming && (
             <WorkingStatusLine
-              label={projection.pendingApprovals.length ? 'Waiting for approval' : projection.pendingQuestions.length ? 'Waiting for your answer' : activityLabel || `${formatAgentName(agentId)} is working`}
-              waiting={projection.pendingApprovals.length + projection.pendingQuestions.length > 0}
+              label={stopping ? 'Stopping…' : projection.pendingApprovals.length ? 'Waiting for approval' : projection.pendingQuestions.length ? 'Waiting for your answer' : activityLabel || `${formatAgentName(agentId)} is working`}
+              waiting={!stopping && projection.pendingApprovals.length + projection.pendingQuestions.length > 0}
               startedAt={activeTurnStartedAt}
             />
           )}

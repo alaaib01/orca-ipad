@@ -14,13 +14,21 @@ import {
   interruptedContinueState,
   latestStopCut,
   latestUsageLimitCut,
-  restartOfferFor,
+  isMethodNotFound,
+  restartCardFor,
   sortJournal,
   type InterruptedAttempt,
+  type RestartFailure,
   type StopCut,
   type SubmissionLike,
   type UsageLimitCut
 } from './continuation'
+import {
+  USAGE_LIMIT_AUTO_CONTINUE_CAPABILITY,
+  usageLimitAutoView,
+  type UsageLimitAutoKind,
+  type UsageLimitContinuePublished
+} from './usageLimitAutoContinue'
 
 export interface UseSessionRecoveryArgs {
   sessionId: string | null
@@ -35,6 +43,8 @@ export interface UseSessionRecoveryArgs {
   sendPending: boolean
   /** The chat's own send, for a usage-limit Continue (an ordinary message). */
   sendContinue: (text: string, turnItemId: string) => Promise<void>
+  /** This chat's `usageLimitContinue` from the host status stream (null when absent). */
+  usageLimitContinue?: UsageLimitContinuePublished | null
 }
 
 export interface SessionRecovery {
@@ -57,9 +67,25 @@ export interface SessionRecovery {
     failed: boolean
     continueNow: () => void
     dismissFailure: () => void
+    /** When manual Continue applies: the cut's reset, earlier after an account switch (host `continueAt`). */
+    continueAt: number | undefined
+    /** The account the chat moved to, itself out of quota until `continueAt`. */
+    limitedAccount: string | undefined
+    /** The host's automatic continue (capability `agent-session.usage-limit-auto-continue.v1`); null hides it. */
+    auto: {
+      kind: UsageLimitAutoKind
+      /** When Orca continues on its own. */
+      scheduledAt: number | undefined
+      busy: 'cancel' | 'resume' | null
+      error: string | null
+      cancel: () => void
+      reEnable: () => void
+    } | null
   }
   resume: {
     offered: boolean
+    /** A resume the host recorded as failed (shown when nothing is offered): Retry is `resumeNow`. */
+    failure: RestartFailure | null
     pending: boolean
     error: string | null
     resumeNow: () => void
@@ -71,6 +97,7 @@ const serverCapsKnown = (): boolean => orcaRpc.serverCapabilities.size > 0
 
 export function useSessionRecovery(args: UseSessionRecoveryArgs): SessionRecovery {
   const { sessionId, connected, journalVersion, working, sendPending, sendContinue } = args
+  const usageLimitContinue = args.usageLimitContinue ?? null
   const { readJournal, readSubmissions } = args
 
   const { items, submissions } = useMemo(() => {
@@ -124,7 +151,62 @@ export function useSessionRecovery(args: UseSessionRecoveryArgs): SessionRecover
     setUsageFailedOn(null)
     setUsageSending(false)
   }, [sessionId])
-  const usageActionable = Boolean(usageCut && !working && !sendPending && !usageSending && connected)
+  /* ---- Host auto-continue: the host sends at the reset; Cancel / Re-enable steer it ---- */
+  const hostInfo = useConnectionStore((s) => s.hostInfo)
+  const autoSupported = connected && orcaRpc.hasServerCapability(USAGE_LIMIT_AUTO_CONTINUE_CAPABILITY)
+  const autoView = useMemo(
+    () =>
+      usageCut
+        ? usageLimitAutoView(autoSupported ? usageLimitContinue : null, usageCut, Date.now())
+        : null,
+    // `hostInfo` re-reads the capability once the host's capabilities are known.
+    [usageCut, autoSupported, usageLimitContinue, hostInfo]
+  )
+  const [autoBusy, setAutoBusy] = useState<'cancel' | 'resume' | null>(null)
+  const [autoError, setAutoError] = useState<string | null>(null)
+  useEffect(() => {
+    setAutoBusy(null)
+    setAutoError(null)
+  }, [sessionId, usageCut?.turnItemId])
+  const autoKind = autoView?.kind ?? null
+  const runAuto = useCallback(
+    (kind: 'cancel' | 'resume') => {
+      const resetsAt = autoView?.resetsAt
+      if (!sessionId || !usageCut || resetsAt === undefined || autoBusy !== null) return
+      // Read the host's state now: the schedule may have changed since this card last rendered.
+      if (kind === 'cancel' ? autoView?.state !== 'scheduled' : autoView?.state !== 'cancelled') return
+      const params = { sessionId, turnItemId: usageCut.turnItemId, resetsAt }
+      setAutoBusy(kind)
+      setAutoError(null)
+      void (kind === 'cancel'
+        ? agentApi.cancelUsageLimitContinue(params)
+        : agentApi.resumeUsageLimitContinue(params)
+      )
+        .catch(() =>
+          setAutoError(
+            kind === 'cancel'
+              ? "Couldn’t cancel automatic continuation. Try again."
+              : "Couldn’t re-enable automatic continuation. Try again."
+          )
+        )
+        .finally(() => setAutoBusy(null))
+    },
+    [sessionId, usageCut, autoView, autoBusy]
+  )
+  const cancelAuto = useCallback(() => runAuto('cancel'), [runAuto])
+  const reEnableAuto = useCallback(() => runAuto('resume'), [runAuto])
+
+  // A scheduled continue the host cannot match against a manual one (no continuation key) would
+  // run twice; the person cancels the schedule first. With the key the host deduplicates.
+  const manualDuplicatesSchedule = autoKind === 'scheduled' && !hostTakesUsageContinuation()
+  const usageActionable = Boolean(
+    usageCut &&
+      !working &&
+      !sendPending &&
+      !usageSending &&
+      connected &&
+      !manualDuplicatesSchedule
+  )
   const continueUsageNow = useCallback(() => {
     if (!usageCut || !usageActionable) return
     const turnItemId = usageCut.turnItemId
@@ -137,30 +219,44 @@ export function useSessionRecovery(args: UseSessionRecoveryArgs): SessionRecover
 
   /* ---- Host restart: agentSession.restartResumable / restartContinue ---- */
   const [offered, setOffered] = useState(false)
+  const [restartFailure, setRestartFailure] = useState<RestartFailure | null>(null)
   const [resumeError, setResumeError] = useState<string | null>(null)
   // The host's capabilities arrive after `connected` flips (with its status); asking before then
   // would find none and never ask again, so the offer is re-read when they become known.
-  const hostInfo = useConnectionStore((s) => s.hostInfo)
   useEffect(() => {
     void hostInfo
     setOffered(false)
+    setRestartFailure(null)
     setResumeError(null)
     setRestartPending(false)
     if (!connected || !sessionId || !orcaRpc.hasServerCapability(RESTART_RESUME_PHONE_CAPABILITY)) return
     let cancelled = false
-    void agentApi
-      .restartResumable()
-      .then((res) => {
-        if (!cancelled) setOffered(restartOfferFor(res?.sessions, sessionId))
-      })
-      .catch(() => {})
+    void (async () => {
+      // The host continues some chats itself at launch; wait until it has reserved them so those
+      // are not offered again. An older host has no such step (`method_not_found`: offer as before).
+      let taken: unknown = 'unsupported'
+      try {
+        taken = (await agentApi.restartLaunchSettled())?.sessions ?? []
+      } catch (err) {
+        taken = isMethodNotFound(err) ? 'unsupported' : []
+      }
+      if (cancelled) return
+      const res = await agentApi.restartResumable()
+      if (cancelled) return
+      const card = restartCardFor({ sessions: res?.sessions, failed: res?.failed, taken }, sessionId)
+      setOffered(card.offered)
+      setRestartFailure(card.failure)
+    })().catch(() => {})
     return () => {
       cancelled = true
     }
   }, [connected, sessionId, hostInfo])
   // A turn that started (from any client) settles the offer.
   useEffect(() => {
-    if (working) setOffered(false)
+    if (working) {
+      setOffered(false)
+      setRestartFailure(null)
+    }
   }, [working])
   const resumeNow = useCallback(() => {
     if (!sessionId || restartPending) return
@@ -169,9 +265,15 @@ export function useSessionRecovery(args: UseSessionRecoveryArgs): SessionRecover
     void agentApi
       .restartContinue([sessionId])
       .then((res) => {
-        const mine = res?.continued?.find((c) => c.sessionId === sessionId)
-        if (!continueOutcomeAccepted(mine?.outcome)) throw new Error("Couldn't resume this chat. Try again, or send a message.")
+        // A skipped or failed chat is left out of `continued`, so a missing entry is not a success.
+        const continued = res?.continued?.find((c) => c.sessionId === sessionId)
+        const resumed = res?.resumed?.find((c) => c.sessionId === sessionId)
+        const accepted = continued
+          ? continueOutcomeAccepted(continued.outcome)
+          : resumed?.outcome === 'resumed'
+        if (!accepted) throw new Error("Couldn't resume this chat. Try again, or send a message.")
         setOffered(false)
+        setRestartFailure(null)
       })
       .catch((err: unknown) =>
         setResumeError(err instanceof Error ? err.message : "Couldn't resume this chat.")
@@ -181,6 +283,7 @@ export function useSessionRecovery(args: UseSessionRecoveryArgs): SessionRecover
   const dismissResume = useCallback(() => {
     if (!sessionId) return
     setOffered(false)
+    setRestartFailure(null)
     void agentApi.restartResumableDismiss([sessionId]).catch(() => {})
   }, [sessionId])
 
@@ -201,10 +304,23 @@ export function useSessionRecovery(args: UseSessionRecoveryArgs): SessionRecover
         pending: usageSending || sendPending,
         failed: usageFailedOn !== null && usageFailedOn === usageCut?.turnItemId,
         continueNow: continueUsageNow,
-        dismissFailure: () => setUsageFailedOn(null)
+        dismissFailure: () => setUsageFailedOn(null),
+        continueAt: autoView ? autoView.continueAt : usageCut?.resetsAt,
+        limitedAccount: autoView?.limitedAccount,
+        auto: autoView?.kind
+          ? {
+              kind: autoView.kind,
+              scheduledAt: autoView.scheduledAt,
+              busy: autoBusy,
+              error: autoError,
+              cancel: cancelAuto,
+              reEnable: reEnableAuto
+            }
+          : null
       },
       resume: {
         offered: offered && !working,
+        failure: working ? null : restartFailure,
         pending: restartPending,
         error: resumeError,
         resumeNow,
@@ -224,6 +340,12 @@ export function useSessionRecovery(args: UseSessionRecoveryArgs): SessionRecover
       sendPending,
       usageFailedOn,
       continueUsageNow,
+      autoView,
+      autoBusy,
+      autoError,
+      cancelAuto,
+      reEnableAuto,
+      restartFailure,
       offered,
       working,
       restartPending,

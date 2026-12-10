@@ -22,6 +22,7 @@ import {
 import {
   formatRelativeTime,
   isWorkflowRunActive,
+  parseServerTime,
   type OrchestraTerminal,
   type RunEntry,
 } from './types';
@@ -74,8 +75,13 @@ function entryStatusMeta(entry: RunEntry): {
   if (entry.legacy) {
     return { label: 'legacy', variant: 'neutral', dot: 'idle', isActive: false, isFailed: false };
   }
-  return { label: 'server', variant: 'ai', dot: 'working', isActive: true, isFailed: false };
+  // runList carries no run status, so treat a server run as active only while it is still being updated.
+  const updatedMs = parseServerTime(entry.serverRun?.updated_at ?? '');
+  const recent = updatedMs > 0 && Date.now() - updatedMs < SERVER_RUN_ACTIVE_WINDOW_MS;
+  return { label: 'server', variant: 'ai', dot: recent ? 'working' : 'idle', isActive: recent, isFailed: false };
 }
+
+const SERVER_RUN_ACTIVE_WINDOW_MS = 60 * 60 * 1000;
 
 export function RunListSidebar({
   entries,
@@ -152,13 +158,13 @@ export function RunListSidebar({
             size="xs"
             variant="primary"
             className="flex-1"
-            disabled={busy || !canCreateRun}
-            onClick={onCreateRun}
+            disabled={busy}
+            onClick={canCreateRun ? onCreateRun : () => setCoordOpen(true)}
             icon={<Plus className="w-3.5 h-3.5" />}
             title={
               canCreateRun
                 ? 'Create a new server orchestration run'
-                : 'Select a coordinator terminal below first'
+                : 'Pick a coordinator terminal first'
             }
           >
             New Run
@@ -348,6 +354,9 @@ export function RunListSidebar({
             <Terminal className="w-3.5 h-3.5 text-muted-foreground" />
             <span className="truncate">Coordinator Terminal</span>
             <span className="text-muted-foreground">{coordOpen ? '▾' : '▸'}</span>
+            {!coordOpen && !coordinator && (
+              <span className="text-[10.5px] font-normal text-warning truncate">· none selected</span>
+            )}
           </button>
           {coordOpen && <div className="flex items-center gap-1">
             <button
@@ -372,7 +381,7 @@ export function RunListSidebar({
           <input
             value={coordinator}
             onChange={(e) => onCoordinatorChange(e.target.value)}
-            placeholder="Exact terminal handle (or empty for auto)…"
+            placeholder="Exact terminal handle…"
             className="w-full rounded-lg bg-input border border-border px-2.5 py-1.5 text-xs font-mono text-foreground placeholder:text-muted-foreground focus:outline-none focus:ring-2 focus:ring-ring/35"
           />
         ) : !coordOpen ? null : (
@@ -381,7 +390,7 @@ export function RunListSidebar({
             onChange={(e) => onCoordinatorChange(e.target.value)}
             className="w-full rounded-lg bg-input border border-border px-2.5 py-1.5 text-xs text-foreground focus:outline-none focus:ring-2 focus:ring-ring/35"
           >
-            <option value="">Automatic (hidden terminal)</option>
+            <option value="">None — read-only</option>
             {coordinator && !terminals.some((t) => t.handle === coordinator) && (
               <option value={coordinator}>{coordinator} (remembered)</option>
             )}

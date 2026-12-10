@@ -219,7 +219,7 @@ export function CommandPalette() {
       {
         id: 'action:reconnect',
         section: 'Quick Actions',
-        label: 'Reconnect Remote Orca Host',
+        label: 'Reconnect Remote Nexora Host',
         keywords: 'host connection websocket retry',
         icon: <RefreshCw className="w-4 h-4" />,
         run: () => {

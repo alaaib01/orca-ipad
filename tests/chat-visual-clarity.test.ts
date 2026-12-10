@@ -9,6 +9,21 @@ describe('chat metric presentation', () => {
     expect(readContextUsage({ current: null })).toBeNull()
     expect(readContextUsage({ unknown: 10 })).toBeNull()
   })
+  it('reads the host context facts shape like the desktop summary', () => {
+    const report = { kind: 'report', model: 'm', usedTokens: 50_000, windowTokens: 200_000, percentage: 25, categories: [], capturedAt: 1 }
+    expect(readContextUsage({ current: { used: report } })).toEqual({ usedTokens: 50_000, windowTokens: 200_000, percentage: 25 })
+    expect(readContextUsage({ used: { kind: 'percentage', percentage: 41.6, capturedAt: 1 } })).toEqual({ percentage: 42 })
+    const estimate = { kind: 'estimate', capturedAt: 2, usage: { inputTokens: 1_000, cacheCreationInputTokens: 9_000, cacheReadInputTokens: 10_000, outputTokens: 500 } }
+    expect(readContextUsage({ used: estimate, window: { tokens: 200_000, capturedAt: 1 } })).toMatchObject({ usedTokens: 20_000, windowTokens: 200_000, percentage: 10, estimated: true })
+    // An estimate with no window anywhere cannot be measured.
+    expect(readContextUsage({ used: estimate })).toBeNull()
+    // A live event carrying only `used` keeps the window from the previous value.
+    expect(readContextUsage({ used: estimate }, { windowTokens: 100_000 })).toMatchObject({ percentage: 20 })
+    // A window-only event re-measures the previous count.
+    expect(readContextUsage({ window: { tokens: 400_000, capturedAt: 3 } }, { usedTokens: 20_000, windowTokens: 200_000, percentage: 10 })).toMatchObject({ windowTokens: 400_000, percentage: 5 })
+    // Compaction / reset: unknown until restated.
+    expect(readContextUsage({ used: { kind: 'unknown', capturedAt: 4 } })).toBeNull()
+  })
   it('labels historical reports without merging stale token counts into live reports', () => {
     expect(chooseContextReport(null, { percentage: 12 }, { percentage: 8 })).toEqual({ usage: { percentage: 12 }, historical: true })
     expect(chooseContextReport({ inputTokens: 3 }, { percentage: 80 }, null)).toEqual({ usage: { inputTokens: 3 }, historical: false })

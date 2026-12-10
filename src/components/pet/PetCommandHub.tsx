@@ -679,7 +679,7 @@ export function PetCommandHub({
                     void Promise.resolve(handlers.onSendTestNotification()).then((ok) => {
                       setTestNotifStatus(
                         ok === false
-                          ? 'Enable Orca notifications in macOS System Settings'
+                          ? 'Enable Nexora notifications in macOS System Settings'
                           : 'OS notification sent!'
                       );
                       window.setTimeout(() => setTestNotifStatus(null), 3000);
@@ -978,7 +978,7 @@ export function PetCommandHub({
                 },
                 {
                   label: 'Full Agent Chat',
-                  desc: 'Open in Orca',
+                  desc: 'Open in Nexora',
                   icon: <Bot className="w-3.5 h-3.5 text-ai-action" />,
                   action: () => {
                     handlers.onLaunchNewMainChat();

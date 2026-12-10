@@ -149,7 +149,7 @@ export function WriteActionModal({
           <div className="flex items-start gap-2 rounded-lg bg-warning/10 border border-warning/25 px-3 py-2 text-[11.5px] text-warning">
             <AlertTriangle className="w-3.5 h-3.5 shrink-0 mt-0.5" />
             <span>
-              This sends a live write mutation to the Orca server. Failed writes are never
+              This sends a live write mutation to the Nexora server. Failed writes are never
               automatically retried.
             </span>
           </div>

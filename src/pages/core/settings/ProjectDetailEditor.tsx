@@ -750,8 +750,8 @@ export function ProjectDetailEditor({
 
           <SettingCard title="Danger Zone">
             <SettingRow
-              title="Remove Project From Orca"
-              description="Unregisters this repository from your remote Orca host without deleting files on disk."
+              title="Remove Project From Nexora"
+              description="Unregisters this repository from your remote Nexora host without deleting files on disk."
               control={
                 <Button
                   size="xs"
@@ -808,7 +808,7 @@ export function ProjectDetailEditor({
             />
             <SettingRow
               title="Fork Sync Mode"
-              description="How Orca keeps this repo synced with an upstream fork."
+              description="How Nexora keeps this repo synced with an upstream fork."
               control={
                 <select
                   value={forkSyncMode}
@@ -1432,7 +1432,7 @@ export function ProjectDetailEditor({
       <Modal
         open={confirmRemove}
         onClose={() => setConfirmRemove(false)}
-        title="Remove Project From Orca?"
+        title="Remove Project From Nexora?"
         maxWidthClass="max-w-sm"
         footer={
           <>
@@ -1464,7 +1464,7 @@ export function ProjectDetailEditor({
       >
         <p className="text-xs text-muted-foreground leading-relaxed">
           Unregisters <strong className="text-foreground">{repo.displayName || repo.name}</strong> from
-          your remote Orca host. Files at <code className="font-mono text-foreground">{repo.path}</code> are
+          your remote Nexora host. Files at <code className="font-mono text-foreground">{repo.path}</code> are
           not deleted.
         </p>
       </Modal>

@@ -4,7 +4,7 @@ import { EmptyState, cn } from '@/components/ui';
 import type { ForkPlanTask } from './types';
 import { TASK_STATUS_DOT, TASK_STATUS_LABELS, layerTasks } from './utils';
 
-const NODE_WIDTH = 220;
+const NODE_WIDTH = 248;
 const NODE_HEIGHT = 60;
 const COLUMN_GAP = 68;
 const ROW_GAP = 14;
@@ -56,6 +56,18 @@ export function PlanDependencyGraph({ tasks, onOpenTask }: PlanDependencyGraphPr
           {tasks.length} tasks · {layout.edges.length} edges · {layout.layers.length} layers
         </span>
       </div>
+      {layout.edges.length === 0 ? (
+        <div className="p-3 space-y-2.5">
+          <p className="text-[11px] text-muted-foreground">
+            No dependencies linked yet — these tasks can run in any order. Edit a task to add “Depends on” links.
+          </p>
+          <div className="grid gap-2 grid-cols-[repeat(auto-fill,minmax(240px,1fr))]">
+            {tasks.map((task) => (
+              <GraphNode key={task.id} task={task} onOpenTask={onOpenTask} style={{ height: NODE_HEIGHT }} />
+            ))}
+          </div>
+        </div>
+      ) : (
       <div className="overflow-auto orca-scroll p-2 min-h-[240px]">
         <div className="relative" style={{ width, height }}>
           <svg
@@ -103,52 +115,66 @@ export function PlanDependencyGraph({ tasks, onOpenTask }: PlanDependencyGraphPr
             const pos = positions.get(task.id);
             if (!pos) return null;
             return (
-              <button
+              <GraphNode
                 key={task.id}
-                type="button"
-                onClick={() => onOpenTask(task)}
-                style={{
-                  left: pos.x,
-                  top: pos.y,
-                  width: NODE_WIDTH,
-                  height: NODE_HEIGHT,
-                }}
-                className={cn(
-                  'absolute flex flex-col justify-center gap-1 rounded-xl border px-3 text-left transition-colors cursor-pointer bg-card hover-surface focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40',
-                  task.status === 'blocked'
-                    ? 'border-destructive/45'
-                    : task.status === 'in-progress'
-                      ? 'border-warning/45'
-                      : task.status === 'done'
-                        ? 'border-success/35 opacity-85'
-                        : 'border-border',
-                )}
-              >
-                <div className="flex items-center gap-2 min-w-0">
-                  <span className={cn('w-2 h-2 rounded-full shrink-0', TASK_STATUS_DOT[task.status])} />
-                  <span
-                    className={cn(
-                      'text-xs font-medium truncate flex-1',
-                      task.status === 'done' ? 'line-through text-muted-foreground' : 'text-foreground',
-                    )}
-                  >
-                    {task.title}
-                  </span>
-                  {typeof task.priority === 'number' && (
-                    <span className="text-[10px] font-mono text-muted-foreground shrink-0">
-                      P{task.priority}
-                    </span>
-                  )}
-                </div>
-                <div className="flex items-center justify-between gap-2 pl-4 text-[10.5px] text-muted-foreground">
-                  <span className="truncate">{TASK_STATUS_LABELS[task.status]}</span>
-                  <span className="font-mono truncate opacity-80">{task.id}</span>
-                </div>
-              </button>
+                task={task}
+                onOpenTask={onOpenTask}
+                className="absolute"
+                style={{ left: pos.x, top: pos.y, width: NODE_WIDTH, height: NODE_HEIGHT }}
+              />
             );
           })}
         </div>
       </div>
+      )}
     </div>
+  );
+}
+
+interface GraphNodeProps {
+  task: ForkPlanTask;
+  onOpenTask: (task: ForkPlanTask) => void;
+  className?: string;
+  style?: React.CSSProperties;
+}
+
+function GraphNode({ task, onOpenTask, className, style }: GraphNodeProps) {
+  return (
+    <button
+      type="button"
+      onClick={() => onOpenTask(task)}
+      title={task.title}
+      style={style}
+      className={cn(
+        'flex flex-col justify-center gap-1 rounded-xl border px-3 text-left transition-colors cursor-pointer bg-card hover-surface focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40',
+        task.status === 'blocked'
+          ? 'border-destructive/45'
+          : task.status === 'in-progress'
+            ? 'border-warning/45'
+            : task.status === 'done'
+              ? 'border-success/35 opacity-85'
+              : 'border-border',
+        className,
+      )}
+    >
+      <div className="flex items-center gap-2 min-w-0">
+        <span className={cn('w-2 h-2 rounded-full shrink-0', TASK_STATUS_DOT[task.status])} />
+        <span
+          className={cn(
+            'text-xs font-medium truncate flex-1',
+            task.status === 'done' ? 'line-through text-muted-foreground' : 'text-foreground',
+          )}
+        >
+          {task.title}
+        </span>
+        {typeof task.priority === 'number' && (
+          <span className="text-[10px] font-mono text-muted-foreground shrink-0">P{task.priority}</span>
+        )}
+      </div>
+      <div className="flex items-center justify-between gap-2 pl-4 text-[10.5px] text-muted-foreground min-w-0">
+        <span className="shrink-0">{TASK_STATUS_LABELS[task.status]}</span>
+        <span className="font-mono truncate opacity-70 min-w-0">{task.id}</span>
+      </div>
+    </button>
   );
 }

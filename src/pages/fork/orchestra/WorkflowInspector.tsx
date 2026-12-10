@@ -1188,7 +1188,7 @@ export function WorkflowInspector({
                           }));
                         }}
                       />
-                      <span className="capitalize">{ch}</span>
+                      <span className="capitalize">{ch === 'orca' ? 'nexora' : ch}</span>
                     </label>
                   );
                 })}

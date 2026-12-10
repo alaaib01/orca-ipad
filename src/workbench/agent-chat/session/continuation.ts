@@ -295,3 +295,45 @@ export function restartOfferFor(rows: unknown, sessionId: string): boolean {
     rows.some((r) => (rec(r)?.sessionId ?? null) === sessionId)
   )
 }
+
+/** A resume the host recorded as not carried on (`failed` rows of restartResumable). */
+export interface RestartFailure {
+  reason: string | null
+  /** False when a retry would not run at all; an older host omits it. */
+  retryable: boolean
+}
+
+/** This chat's failed resume row, if the host lists one. */
+export function restartFailureFor(rows: unknown, sessionId: string): RestartFailure | null {
+  if (!Array.isArray(rows)) return null
+  for (const r of rows) {
+    const row = rec(r)
+    if (row?.sessionId !== sessionId) continue
+    return {
+      reason: typeof row.reason === 'string' ? row.reason : null,
+      retryable: row.retryable !== false
+    }
+  }
+  return null
+}
+
+/**
+ * What the restart card offers once the host's own launch continuation has reserved its chats
+ * (`restartLaunchSettled {until:'taken'}`): a chat it took is dropped from both offer and failure.
+ * `taken: 'unsupported'` is an older host that takes none, so the offer stands as read.
+ */
+export function restartCardFor(
+  input: { sessions: unknown; failed: unknown; taken: unknown },
+  sessionId: string
+): { offered: boolean; failure: RestartFailure | null } {
+  const takenByHost = input.taken !== 'unsupported' && restartOfferFor(input.taken, sessionId)
+  if (takenByHost) return { offered: false, failure: null }
+  const offered = restartOfferFor(input.sessions, sessionId)
+  return { offered, failure: offered ? null : restartFailureFor(input.failed, sessionId) }
+}
+
+/** An older host has no such method: matched by the error code only. */
+export function isMethodNotFound(error: unknown): boolean {
+  const e = error as { code?: unknown; response?: { error?: { code?: unknown } } } | null
+  return (e?.code ?? e?.response?.error?.code) === 'method_not_found'
+}

@@ -439,6 +439,8 @@ export function normalizeVaultSessions(
         : [];
 
   const out: CleanupSession[] = [];
+  // One scope can hold nested folders, so the vault may return a session once per path.
+  const seen = new Set<string>();
   for (const item of list) {
     const s = asObj(item);
     const sAgent = asStr(s.agent || s.agentId).toLowerCase();
@@ -447,7 +449,8 @@ export function normalizeVaultSessions(
 
     const sessionId = asStr(s.sessionId || s.id);
     const filePath = asStr(s.filePath);
-    if (!sessionId || !filePath) continue;
+    if (!sessionId || !filePath || seen.has(sessionId)) continue;
+    seen.add(sessionId);
 
     const cwd = asOptStr(s.cwd);
     const owner = cwd
@@ -1053,6 +1056,17 @@ export function formatRefusalReason(reason: string, detail?: string): string {
   return detail ? `${base} — ${detail}` : base;
 }
 
+/** Sessions past the handoff threshold; the Review card and attention list share this count. */
+export function countHighOccupancySessions(
+  sessions: readonly CleanupSession[],
+  occupancy: Record<string, OccupancyMeasurement | null>,
+): number {
+  return sessions.filter((s) => {
+    const occ = occupancy[s.sessionId];
+    return (occ && occ.share > LONG_SESSION_OCCUPANCY) || s.messageCount >= LONG_SESSION_TURNS;
+  }).length;
+}
+
 export function computeAttentionItems(input: {
   runs: readonly MaintenanceRun[];
   sessions: readonly CleanupSession[];
@@ -1088,13 +1102,7 @@ export function computeAttentionItems(input: {
   }
 
   // 2. Long / high-occupancy sessions
-  const longCount = input.sessions.slice(0, HANDOFF_MAX_SESSIONS_MEASURED).filter((s) => {
-    const occ = input.occupancy[s.sessionId];
-    return (
-      (occ && occ.share > LONG_SESSION_OCCUPANCY) ||
-      s.messageCount >= LONG_SESSION_TURNS
-    );
-  }).length;
+  const longCount = countHighOccupancySessions(input.sessions, input.occupancy);
   if (longCount > 0) {
     items.push({
       id: 'long-sessions',

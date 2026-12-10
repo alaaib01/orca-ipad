@@ -18,6 +18,7 @@ import { AiProviderModelPicker } from '@/components/AiRunConfigPicker';
 import { ProposalReviewPanel } from './ProposalReviewPanel';
 import {
   MEMORY_MAX_SESSIONS,
+  countHighOccupancySessions,
   formatRefusalReason,
   makeRunId,
   parseMemoryAudit,
@@ -97,12 +98,10 @@ export function ReviewSection({
   const [auditError, setAuditError] = useState<string | null>(null);
   const [findingFilter, setFindingFilter] = useState<'all' | AuditFinding['kind']>('all');
 
-  const highOccCount = useMemo(() => {
-    return sessions.filter((s) => {
-      const m = occupancy[s.sessionId];
-      return (m && m.share > 0.65) || s.messageCount >= 400;
-    }).length;
-  }, [sessions, occupancy]);
+  const highOccCount = useMemo(
+    () => countHighOccupancySessions(sessions, occupancy),
+    [sessions, occupancy],
+  );
 
   const archivableCount = useMemo(() => {
     return Object.values(classes).filter(

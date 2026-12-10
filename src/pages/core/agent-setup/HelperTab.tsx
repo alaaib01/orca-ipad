@@ -83,7 +83,7 @@ export function HelperTab() {
           {status.store.installedRelease ? <Badge variant="success">release #{status.store.installedRelease}</Badge> : null}
         </p>
         <p className="text-[11px] text-muted-foreground">
-          Orca&apos;s Skills &amp; Context page and the installed tools find ai-setup through this link. A global install points it at the
+          Nexora&apos;s Skills &amp; Context page and the installed tools find ai-setup through this link. A global install points it at the
           installed release&apos;s folder under <code>{target.root}/releases/</code>.
         </p>
       </Card>

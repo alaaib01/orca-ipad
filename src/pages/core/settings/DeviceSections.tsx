@@ -559,7 +559,7 @@ export function AppearanceSection({ ctrl }: { ctrl: HostSettingsController }) {
             {nativeBridge.isNativeMac && (
               <SettingRow
                 title="Float Across macOS Desktop (All Apps & Spaces)"
-                description="Detach the pet into a native always-on-top macOS floating panel so you can drag it anywhere on your desktop and chat with agents without opening Orca."
+                description="Detach the pet into a native always-on-top macOS floating panel so you can drag it anywhere on your desktop and chat with agents without opening Nexora."
                 control={
                   <ToggleSwitch
                     checked={petSettings.floatingDesktop}
@@ -579,7 +579,7 @@ export function AppearanceSection({ ctrl }: { ctrl: HostSettingsController }) {
                     variant="secondary"
                     onClick={() =>
                       void nativeBridge.sendLocalNotification({
-                        title: 'Orca Companion Alert',
+                        title: 'Nexora Companion Alert',
                         body: 'Desktop notifications are active!',
                         sound: true,
                       })
@@ -782,7 +782,7 @@ export function AppearanceSection({ ctrl }: { ctrl: HostSettingsController }) {
         />
         <SettingRow
           title="Modern Worktree Card Style (v2)"
-          description="Enable Orca's updated worktree card layout on your host."
+          description="Enable Nexora's updated worktree card layout on your host."
           control={
             <ToggleSwitch
               checked={ctrl.hostSettings.experimentalWorktreeCardV2 === true}
@@ -857,7 +857,7 @@ export function NotificationsSection({ ctrl }: { ctrl: HostSettingsController })
     <div className="space-y-5">
       <SectionHeader
         title="Push Notifications (APNs)"
-        description="Register this device's APNs token with your remote Orca host to receive alerts when agents need approval, finish a run, or ring the bell."
+        description="Register this device's APNs token with your remote Nexora host to receive alerts when agents need approval, finish a run, or ring the bell."
         scope="host"
         hostLabel={ctrl.hostLabel}
         actions={
@@ -908,7 +908,7 @@ export function NotificationsSection({ ctrl }: { ctrl: HostSettingsController })
       <SettingCard title="Delivery Filters">
         <SettingRow
           title="Enable APNs Push Notifications"
-          description="Register this device with your paired remote Orca host."
+          description="Register this device with your paired remote Nexora host."
           control={
             <ToggleSwitch
               checked={pushPrefs.enabled}
@@ -919,7 +919,7 @@ export function NotificationsSection({ ctrl }: { ctrl: HostSettingsController })
         />
         <SettingRow
           title="Only When Desktop Is Away"
-          description="Suppress pushes while the Orca desktop window on your host is active."
+          description="Suppress pushes while the Nexora desktop window on your host is active."
           control={
             <ToggleSwitch
               checked={pushPrefs.onlyWhenDesktopAway}

@@ -260,14 +260,14 @@ export function AgentThemesCard({ ctrl }: { ctrl: HostSettingsController }) {
     >
       {/* Claude Code */}
       <SettingRow
-        title="Claude Code — Sync with Orca Terminal Palette"
+        title="Claude Code — Sync with Nexora Terminal Palette"
         description="Automatically writes ~/.claude/themes/orca.json and selects custom:orca on your host whenever your terminal theme changes."
         control={
           <ToggleSwitch
             checked={claudeSync}
             disabled={saving || syncingAll}
             onChange={(next) => void handleClaudeSyncToggle(next)}
-            label="Sync Claude Code theme with Orca terminal"
+            label="Sync Claude Code theme with Nexora terminal"
           />
         }
       />
@@ -300,7 +300,7 @@ export function AgentThemesCard({ ctrl }: { ctrl: HostSettingsController }) {
       {/* Codex CLI */}
       <SettingRow
         title="Codex CLI — TUI Theme ([tui].theme)"
-        description='Passes -c tui.theme="..." to codex on launch (works with Orca managed CODEX_HOME).'
+        description='Passes -c tui.theme="..." to codex on launch (works with Nexora managed CODEX_HOME).'
         control={
           <div className="flex items-center gap-2 flex-wrap justify-end">
             <select
@@ -351,7 +351,7 @@ export function AgentThemesCard({ ctrl }: { ctrl: HostSettingsController }) {
       <SettingRow
         title="Antigravity (agy) — Color Scheme"
         description={
-          'Passes --settings \'{"colorScheme":"..."}\' to agy on launch ("terminal" inherits Orca’s terminal palette).'
+          'Passes --settings \'{"colorScheme":"..."}\' to agy on launch ("terminal" inherits Nexora’s terminal palette).'
         }
         control={
           <select

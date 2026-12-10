@@ -63,9 +63,9 @@ xcrun simctl launch "$UDID" com.orca.ipad.workstation
 4. Select your connected iPad as the run destination and press **Run (`⌘R`)**.
 5. Allow the **Local Network** permission prompt on first launch.
 
-### 3. Build & Run Native macOS App (`Orca.app`)
+### 3. Build & Run Native macOS App (`Nexora.app`)
 
-Builds the shared web workstation bundle (`dist/web`), syncs it into `ios/OrcaIPad/WebBundle`, and compiles the native AppKit + SwiftUI macOS desktop app (`OrcaMac` scheme → `Orca.app`, universal `arm64`/`x86_64`):
+Builds the shared web workstation bundle (`dist/web`), syncs it into `ios/OrcaIPad/WebBundle`, and compiles the native AppKit + SwiftUI macOS desktop app (`OrcaMac` scheme → `Nexora.app`, universal `arm64`/`x86_64`):
 
 ```bash
 pnpm build:mac
@@ -75,13 +75,13 @@ pnpm build:mac
 # with "UNErrorDomain error 1" because macOS blocks notifications for unsigned builds.
 
 # Launch the built macOS app directly:
-open dist/macos-derived/Build/Products/Release/Orca.app
+open dist/macos-derived/Build/Products/Release/Nexora.app
 
 # Or build BOTH iPad Simulator and native macOS in one step:
 pnpm build:all
 ```
 
-You can also open `ios/OrcaIPad.xcodeproj` in Xcode, select the **OrcaMac** scheme + **My Mac**, and press **Run (`⌘R`)**, or copy `dist/macos-derived/Build/Products/Release/Orca.app` into `/Applications/`.
+You can also open `ios/OrcaIPad.xcodeproj` in Xcode, select the **OrcaMac** scheme + **My Mac**, and press **Run (`⌘R`)**, or copy `dist/macos-derived/Build/Products/Release/Nexora.app` into `/Applications/`.
 
 ### 4. Local Browser Development Preview
 

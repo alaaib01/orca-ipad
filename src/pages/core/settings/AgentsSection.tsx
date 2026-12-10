@@ -700,7 +700,7 @@ export function AgentsSection({ ctrl }: { ctrl: HostSettingsController }) {
       {/* Native Agent Chat Behavior */}
       <SettingCard
         title="Structured Agent Chat Behavior"
-        description="Host-side defaults for Orca native chat sessions."
+        description="Host-side defaults for Nexora native chat sessions."
       >
         <SettingRow
           title="Auto-Name New Conversations"

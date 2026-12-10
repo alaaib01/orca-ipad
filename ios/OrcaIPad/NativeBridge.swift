@@ -186,7 +186,7 @@ final class NativeBridge: NSObject, WKScriptMessageHandler {
 
         case "notification.send":
             let notifId = payload["id"] as? String
-            let title = (payload["title"] as? String) ?? "Orca"
+            let title = (payload["title"] as? String) ?? "Nexora"
             let subtitle = payload["subtitle"] as? String
             let body = (payload["body"] as? String) ?? ""
             let worktreeId = payload["worktreeId"] as? String
@@ -880,7 +880,7 @@ final class FloatingPetPanelController: NSObject, WKScriptMessageHandler, WKNavi
 
         case "notification.send":
             let notifId = payload["id"] as? String
-            let title = (payload["title"] as? String) ?? "Orca"
+            let title = (payload["title"] as? String) ?? "Nexora"
             let subtitle = payload["subtitle"] as? String
             let body = (payload["body"] as? String) ?? ""
             let worktreeId = payload["worktreeId"] as? String

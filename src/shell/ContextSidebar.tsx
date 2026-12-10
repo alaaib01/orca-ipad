@@ -1870,7 +1870,7 @@ export function ContextSidebar({ tier, onNavigate }: ContextSidebarProps) {
         subtitle={
           childParentWorktreeId
             ? 'Creates a linked child worktree under the selected parent branch.'
-            : 'Creates a new git worktree inside the selected project on your remote Orca host.'
+            : 'Creates a new git worktree inside the selected project on your remote Nexora host.'
         }
         footer={
           <>
@@ -2031,7 +2031,7 @@ export function ContextSidebar({ tier, onNavigate }: ContextSidebarProps) {
                 />
                 <span>
                   Also remove {confirmDelete.memberCount} contained project
-                  {confirmDelete.memberCount === 1 ? '' : 's'} from Orca
+                  {confirmDelete.memberCount === 1 ? '' : 's'} from Nexora
                 </span>
               </label>
             )}
@@ -2039,7 +2039,7 @@ export function ContextSidebar({ tier, onNavigate }: ContextSidebarProps) {
         )}
         {confirmDelete?.kind === 'repo' && (
           <p className="text-xs text-muted-foreground">
-            Removes this repository from Orca&apos;s workspace list. Files on your remote host are
+            Removes this repository from Nexora&apos;s workspace list. Files on your remote host are
             not deleted.
           </p>
         )}

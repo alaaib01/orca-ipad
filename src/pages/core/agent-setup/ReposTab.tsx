@@ -93,7 +93,7 @@ export function ReposTab() {
         {current ? (
           <RepoDetail key={current.path} row={current} />
         ) : (
-          <p className="text-xs text-muted-foreground">Add an Orca project or type a repo path.</p>
+          <p className="text-xs text-muted-foreground">Add a Nexora project or type a repo path.</p>
         )}
       </div>
     </div>
@@ -158,7 +158,7 @@ function RepoDetail({ row }: { row: RepoRow }) {
         <div className="text-[11px] text-muted-foreground space-y-0.5">
           <div className="font-mono">{row.path}</div>
           <div>
-            {row.inOrca ? 'Orca project' : 'Not an Orca project on this host'} ·{' '}
+            {row.inOrca ? 'Nexora project' : 'Not a Nexora project on this host'} ·{' '}
             {a ? (a.exists ? 'folder exists' : 'folder missing on host') : 'not assigned yet'} ·{' '}
             {a?.installed ? `installed ${relativeTime(a.installedAt)} (${a.entries} files)` : 'not installed'}
           </div>

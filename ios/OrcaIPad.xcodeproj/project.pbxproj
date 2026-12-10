@@ -40,7 +40,7 @@
 		A20000090000000000000001 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
 		A20000100000000000000001 /* PushNotificationManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PushNotificationManager.swift; sourceTree = "<group>"; };
 		A20000110000000000000001 /* OrcaIPad.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = OrcaIPad.entitlements; sourceTree = "<group>"; };
-		B20000000000000000000001 /* Orca.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = Orca.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		B20000000000000000000001 /* Nexora.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = Nexora.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		B20000010000000000000001 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
 		B20000020000000000000001 /* OrcaMac.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = OrcaMac.entitlements; sourceTree = "<group>"; };
 /* End PBXFileReference section */
@@ -94,7 +94,7 @@
 			isa = PBXGroup;
 			children = (
 				A20000000000000000000001 /* OrcaIPad.app */,
-				B20000000000000000000001 /* Orca.app */,
+				B20000000000000000000001 /* Nexora.app */,
 			);
 			name = Products;
 			sourceTree = "<group>";
@@ -141,8 +141,8 @@
 			dependencies = (
 			);
 			name = OrcaMac;
-			productName = Orca;
-			productReference = B20000000000000000000001 /* Orca.app */;
+			productName = Nexora;
+			productReference = B20000000000000000000001 /* Nexora.app */;
 			productType = "com.apple.product-type.application";
 		};
 /* End PBXNativeTarget section */
@@ -343,7 +343,7 @@
 				MACOSX_DEPLOYMENT_TARGET = 14.0;
 				MARKETING_VERSION = 1.0.0;
 				PRODUCT_BUNDLE_IDENTIFIER = com.alaa.orca.mobile.ipad;
-				PRODUCT_NAME = Orca;
+				PRODUCT_NAME = Nexora;
 				SDKROOT = macosx;
 				SUPPORTED_PLATFORMS = macosx;
 				SWIFT_EMIT_LOC_STRINGS = YES;
@@ -370,7 +370,7 @@
 				MACOSX_DEPLOYMENT_TARGET = 14.0;
 				MARKETING_VERSION = 1.0.0;
 				PRODUCT_BUNDLE_IDENTIFIER = com.alaa.orca.mobile.ipad;
-				PRODUCT_NAME = Orca;
+				PRODUCT_NAME = Nexora;
 				SDKROOT = macosx;
 				SUPPORTED_PLATFORMS = macosx;
 				SWIFT_EMIT_LOC_STRINGS = YES;

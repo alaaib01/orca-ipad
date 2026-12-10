@@ -23,6 +23,8 @@ import type {
   AgentSessionQueuedMessage,
   AgentSessionQueuedMessageWire,
   AgentSessionQuestionAnswer,
+  AgentSessionReadVisualImageResult,
+  AgentSessionReadVisualResult,
   AgentSessionStatusSummary,
   AgentSessionSummary,
   AgentSessionWireRefusal,
@@ -1455,10 +1457,34 @@ export const agentApi = {
       {}
     ),
 
+  /** Waits for the host's own launch continuation to reserve its chats; answers the rows it took.
+   *  Strict params (`until: 'taken'` only). `method_not_found` is an older host that takes none. */
+  restartLaunchSettled: () =>
+    orcaRpc.call<{ sessions?: Array<{ sessionId?: string }> }>('agentSession.restartLaunchSettled', {
+      until: 'taken'
+    }),
+
+  /** Withdraws a scheduled usage-limit auto-continue (strict params, the cut's own reset). */
+  cancelUsageLimitContinue: (params: { sessionId: string; turnItemId: string; resetsAt: number }) =>
+    orcaRpc.call<{ ok: true }>('agentSession.cancelUsageLimitContinue', {
+      sessionId: params.sessionId,
+      turnItemId: params.turnItemId,
+      resetsAt: params.resetsAt
+    }),
+
+  /** Re-arms a cancelled usage-limit auto-continue (same strict params as cancel). */
+  resumeUsageLimitContinue: (params: { sessionId: string; turnItemId: string; resetsAt: number }) =>
+    orcaRpc.call<{ ok: true }>('agentSession.resumeUsageLimitContinue', {
+      sessionId: params.sessionId,
+      turnItemId: params.turnItemId,
+      resetsAt: params.resetsAt
+    }),
+
   /** Reattach and ask the named offered chats to continue (absent ids = every offer). */
   restartContinue: (sessionIds?: string[]) =>
     orcaRpc.call<{
       continued?: Array<{ sessionId?: string; outcome?: string }>
+      resumed?: Array<{ sessionId?: string; outcome?: string }>
       skipped?: unknown
       sessions?: Array<{ sessionId?: string }>
       failed?: unknown[]
@@ -1475,6 +1501,30 @@ export const agentApi = {
     orcaRpc.call<{ item: Record<string, unknown> | null }>('agentSession.item', {
       sessionId,
       itemId
+    }),
+
+  /**
+   * One `::orca-visual` file from the chat's scratch folder (phone allowlist; no capability string,
+   * older hosts refuse the method, so callers treat any failure as "unavailable"). `file` is a bare
+   * `.html` name; `knownRevision` (hex digest) answers `unchanged` without the bytes. Plain read call.
+   */
+  readVisual: (sessionId: string, file: string, knownRevision?: string) =>
+    orcaRpc.call<AgentSessionReadVisualResult>(
+      'agentSession.readVisual',
+      { sessionId, file, ...(knownRevision ? { knownRevision } : {}) },
+      { timeoutMs: 15_000 }
+    ),
+
+  /** One page of an image a visual names; `offset` (multiple of 3) and `maxBytes` (<= 8 MiB) page and cap it. */
+  readVisualImage: (params: {
+    sessionId: string
+    src: string
+    knownRevision?: string
+    offset?: number
+    maxBytes?: number
+  }) =>
+    orcaRpc.call<AgentSessionReadVisualImageResult>('agentSession.readVisualImage', params, {
+      timeoutMs: 15_000
     }),
 
   send: async (params: {
@@ -1978,6 +2028,8 @@ export const agentApi = {
       promptSuggestions?: boolean
       liveTextViewerId?: string
       liveTextShown?: boolean
+      /** The viewer's latest report sequence (see `liveTextShown`). */
+      liveTextSeq?: number
       /** Stream subscription intent (e.g. 'interactive' | 'background' | 'preview'). */
       intent?: string
       /**
@@ -2009,7 +2061,8 @@ export const agentApi = {
       capabilities.liveTextViewer = {
         id: viewerId,
         shown: opts?.liveTextShown !== false,
-        seq: 0
+        // The host ignores a report older than the viewer's last one, so a resubscribe continues the sequence.
+        seq: opts?.liveTextSeq ?? 0
       }
     }
     return orcaRpc.subscribe(
@@ -3434,9 +3487,7 @@ export const forkApi = {
       answered?: unknown[]
       agent?: string
       model?: string
-    }) => forkCall<unknown>('fork.promptRefiner.call', { op: 'refine', ...params }),
-    grill: (params: Record<string, unknown>) =>
-      forkCall<unknown>('fork.promptRefiner.call', { op: 'grill', ...params })
+    }) => forkCall<unknown>('fork.promptRefiner.call', { op: 'refine', ...params })
   },
 
   /** 8. AI Usage (`accounts.list` / `accounts.subscribe` for rate limits + `usage.call` for token/cost analytics) */

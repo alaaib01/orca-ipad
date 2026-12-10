@@ -296,8 +296,8 @@ export function AppShell() {
               )}
               <span className="text-foreground truncate">
                 {status === 'reconnecting'
-                  ? `Reconnecting to remote Orca host${reconnectAttempt > 0 ? ` (attempt ${reconnectAttempt})` : ''}…`
-                  : lastError || 'Disconnected from remote Orca host. Remote terminals & agents remain active.'}
+                  ? `Reconnecting to remote Nexora host${reconnectAttempt > 0 ? ` (attempt ${reconnectAttempt})` : ''}…`
+                  : lastError || 'Disconnected from remote Nexora host. Remote terminals & agents remain active.'}
               </span>
             </div>
             <Button

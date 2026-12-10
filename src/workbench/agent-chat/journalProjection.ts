@@ -17,6 +17,7 @@ export function ingestQueuedMessages(raw: unknown): AgentSessionQueuedMessage[] 
 import type {
   EditPatch,
   ProjectedApproval,
+  ProjectedBackgroundTask,
   ProjectedDiff,
   OptimisticSend,
   ProjectedMessage,
@@ -97,6 +98,87 @@ function normalizeSubagentEntry(raw: unknown): ProjectedSubagentEntry | null {
       : {}),
     ...(typeof obj.lastMessage === 'string' ? { lastMessage: obj.lastMessage } : {})
   }
+}
+
+/** A `background-task` block (host schema: taskId, kind, state, label required-ish; the rest optional). */
+export function normalizeBackgroundTask(raw: unknown): ProjectedBackgroundTask | null {
+  const obj = asRecord(raw)
+  if (!obj) return null
+  const taskId = typeof obj.taskId === 'string' ? obj.taskId : ''
+  if (!taskId) return null
+  const label = typeof obj.label === 'string' && obj.label.trim() ? obj.label : taskId
+  return {
+    taskId,
+    kind: typeof obj.kind === 'string' ? obj.kind : 'unknown',
+    label,
+    state: typeof obj.state === 'string' && obj.state ? obj.state : 'working',
+    ...(typeof obj.summary === 'string' && obj.summary ? { summary: obj.summary } : {}),
+    ...(typeof obj.error === 'string' && obj.error ? { error: obj.error } : {}),
+    ...(typeof obj.outputFile === 'string' ? { outputFile: obj.outputFile } : {}),
+    ...(typeof obj.tokens === 'number' ? { tokens: obj.tokens } : {}),
+    ...(typeof obj.startedAt === 'number' ? { startedAt: obj.startedAt } : {}),
+    ...(typeof obj.settledAt === 'number' ? { settledAt: obj.settledAt } : {})
+  }
+}
+
+/** A raw journal item's producing subagent: orca-new `agentJournalItemSubagentId` (a background task's own row belongs to its parent). */
+export function journalItemSubagentId(raw: Record<string, unknown>): string | null {
+  const agentId = typeof raw.agentId === 'string' ? raw.agentId : undefined
+  const body = asRecord(raw.body)
+  const blocks = Array.isArray(raw.blocks)
+    ? raw.blocks
+    : body?.kind === 'message' && Array.isArray(body.blocks)
+      ? body.blocks
+      : []
+  if (
+    agentId !== undefined &&
+    raw.producerKind === 'background' &&
+    typeof raw.parentAgentId === 'string' &&
+    blocks.some((block) => {
+      const b = asRecord(block)
+      return b?.type === 'background-task' && b.taskId === agentId
+    })
+  ) {
+    return raw.parentAgentId
+  }
+  return agentId ?? null
+}
+
+function isProviderRetryStatus(raw: Record<string, unknown>): boolean {
+  const body = asRecord(raw.body) ?? raw
+  const kind = String(body.kind ?? body.type ?? 'message').toLowerCase()
+  return kind === 'status' && asRecord(body.failure)?.kind === 'providerRetrying'
+}
+
+/**
+ * Provider-retry status rows, as orca-new `collapseProviderRetryRuns`: hide root retries the host
+ * also showed on the live activity line (`liveRetryShown`), and keep only the latest row of each
+ * agent's run of consecutive retries. A row of any other kind ends that agent's run (turn
+ * lifecycle rows are not messages and do not); a context clear ends every run.
+ */
+export function collapseProviderRetryRows<T extends Record<string, unknown>>(
+  sorted: readonly T[]
+): T[] {
+  if (!sorted.some(isProviderRetryStatus)) return sorted as T[]
+  const openRuns = new Map<string | null, number>()
+  const drawn: (T | null)[] = []
+  for (const raw of sorted) {
+    const body = asRecord(raw.body) ?? raw
+    const kind = String(body.kind ?? body.type ?? 'message').toLowerCase()
+    if (kind === 'status' && body.contextClear) openRuns.clear()
+    if (!isProviderRetryStatus(raw)) {
+      if (openRuns.size > 0 && kind !== 'turn') openRuns.delete(journalItemSubagentId(raw))
+      drawn.push(raw)
+      continue
+    }
+    const agent = journalItemSubagentId(raw)
+    if (body.liveRetryShown === true && agent === null) continue
+    const previous = openRuns.get(agent)
+    if (previous !== undefined) drawn[previous] = null
+    openRuns.set(agent, drawn.length)
+    drawn.push(raw)
+  }
+  return drawn.filter((row): row is T => row !== null)
 }
 
 export interface ProjectedTodoItem {
@@ -563,7 +645,7 @@ export function projectJournalItems(
     sessionId?: string
   }
 ): JournalProjectionResult {
-  const sorted = Array.from(rawItems).sort((a, b) => {
+  const ordered = Array.from(rawItems).sort((a, b) => {
     const seqA = typeof a.sequence === 'number' ? a.sequence : Number.MAX_SAFE_INTEGER
     const seqB = typeof b.sequence === 'number' ? b.sequence : Number.MAX_SAFE_INTEGER
     if (seqA !== seqB) return seqA - seqB
@@ -571,6 +653,7 @@ export function projectJournalItems(
     const idxB = typeof b.sequenceIndex === 'number' ? b.sequenceIndex : 0
     return idxA - idxB
   })
+  const sorted = collapseProviderRetryRows(ordered as Array<Record<string, unknown>>)
 
   const timeline: ProjectedTimelineItem[] = []
   const sequenceMeta = new Map<string, { sequence: number; sequenceIndex: number }>()
@@ -952,6 +1035,7 @@ export function projectJournalItems(
       const images: Array<{ path?: string; url?: string; alt?: string }> = []
       const inlineTools: ProjectedToolCall[] = []
       const subagents: ProjectedSubagentEntry[] = []
+      const backgroundTasks: ProjectedBackgroundTask[] = []
 
       for (let bIdx = 0; bIdx < blocks.length; bIdx++) {
         const blk = blocks[bIdx]
@@ -1053,6 +1137,9 @@ export function projectJournalItems(
         } else if (bType === 'subagent') {
           const norm = normalizeSubagentEntry(bo)
           if (norm) subagents.push(norm)
+        } else if (bType === 'background-task') {
+          const task = normalizeBackgroundTask(bo)
+          if (task) backgroundTasks.push(task)
         } else if (typeof bo.text === 'string' && bo.text) {
           // Never silently drop unknown future text-bearing blocks
           textParts.push(bo.text)
@@ -1077,6 +1164,7 @@ export function projectJournalItems(
         images.length === 0 &&
         inlineTools.length === 0 &&
         subagents.length === 0 &&
+        backgroundTasks.length === 0 &&
         msgState !== 'running'
       ) {
         continue
@@ -1105,6 +1193,7 @@ export function projectJournalItems(
         ...(images.length > 0 ? { images } : {}),
         ...(inlineTools.length > 0 ? { inlineTools } : {}),
         ...(subagents.length > 0 ? { subagents } : {}),
+        ...(backgroundTasks.length > 0 ? { backgroundTasks } : {}),
         ...(shortened ? { shortened: true } : {})
       }
       timeline.push(msg)

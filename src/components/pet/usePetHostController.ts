@@ -797,7 +797,7 @@ export function usePetHostController(): PetHostControllerResult {
           {
             kind: 'done',
             title: `Agent finished · ${item.title}`,
-            body: 'Ready for your review in Orca.',
+            body: 'Ready for your review in Nexora.',
             worktreeId: item.worktreeId,
           },
           true
@@ -903,7 +903,7 @@ export function usePetHostController(): PetHostControllerResult {
       const clean = text.trim();
       if (!clean) return;
       if (connectionStatus !== 'connected') {
-        setChatError('Connect to your remote Orca host first.');
+        setChatError('Connect to your remote Nexora host first.');
         return;
       }
       setChatError(null);
@@ -1362,9 +1362,9 @@ export function usePetHostController(): PetHostControllerResult {
 
   const handleSendTestNotification = useCallback(async () => {
     const ok = await nativeBridge.sendLocalNotification({
-      title: 'Orca Companion Ready',
+      title: 'Nexora Companion Ready',
       subtitle: pairing?.hostLabel || 'Remote Host',
-      body: 'Desktop notifications are working! Click any alert to jump right into Orca.',
+      body: 'Desktop notifications are working! Click any alert to jump right into Nexora.',
       worktreeId: activeWorktreeId ?? undefined,
       sound: true,
     });
@@ -1374,7 +1374,7 @@ export function usePetHostController(): PetHostControllerResult {
         title: 'Test notification sent',
         body: ok
           ? 'Native notification delivered.'
-          : 'Enable Orca notifications in System Settings to see OS banners.',
+          : 'Enable Nexora notifications in System Settings to see OS banners.',
       },
       false
     );

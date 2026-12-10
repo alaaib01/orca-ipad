@@ -88,7 +88,7 @@ export function AgentSetupPage() {
       >
         <div className="orca-scroll h-full overflow-auto p-4">
           {!connected ? (
-            <EmptyState title="Not connected" description="Connect to an Orca host to manage its ai-setup." />
+            <EmptyState title="Not connected" description="Connect to a Nexora host to manage its ai-setup." />
           ) : !backend ? (
             <SetupBackend onCreated={() => void refreshWorkspaces()} />
           ) : !status ? (
@@ -197,12 +197,12 @@ function SetupBackend({ onCreated }: { onCreated: () => void }) {
     <StepCard icon={<Server className="w-4 h-4" />} title="Set up the ai-setup backend">
       <p className="text-xs text-muted-foreground">
         ai-setup now lives in the host&apos;s agent-store database. A small backend runs on the host from this folder (inside the hook
-        state folder, which agents cannot write). Orca adds it as a folder project named “{BACKEND_WORKSPACE_NAME}” so the app can
+        state folder, which agents cannot write). Nexora adds it as a folder project named “{BACKEND_WORKSPACE_NAME}” so the app can
         reach it.
       </p>
       <input className={inputClass} value={path} onChange={(e) => setPath(e.target.value)} placeholder="/Users/me/.local/state/ai-setup/app" />
       {!anchor ? (
-        <p className="text-xs text-warning-text">No project is open in Orca to run the setup command from: create the folder on the host first.</p>
+        <p className="text-xs text-warning-text">No project is open in Nexora to run the setup command from: create the folder on the host first.</p>
       ) : null}
       {error ? <p className="text-xs text-destructive">{error}</p> : null}
       <Button size="sm" variant="primary" loading={busy} disabled={!/^\/.+\/\.local\/state\/ai-setup\/app\/?$/.test(path)} onClick={() => void create()}>

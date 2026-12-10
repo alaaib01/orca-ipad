@@ -194,7 +194,7 @@ export function ProjectsSection({ ctrl }: { ctrl: HostSettingsController }) {
       <div className="space-y-4">
         <SectionHeader
           title={`Project · ${selectedRepo.displayName || selectedRepo.name}`}
-          description="Configure every Orca & ai-setup setting for this project — identity, git, worktrees, hooks, trust, cleanup, and skills."
+          description="Configure every Nexora & ai-setup setting for this project — identity, git, worktrees, hooks, trust, cleanup, and skills."
           scope="host"
           hostLabel={ctrl.hostLabel}
         />
@@ -214,7 +214,7 @@ export function ProjectsSection({ ctrl }: { ctrl: HostSettingsController }) {
     <div className="space-y-5">
       <SectionHeader
         title="Projects & Groups"
-        description="Select any project to configure all its Orca & ai-setup settings (branches, symlinks, sparse presets, hooks, trust, cleanup & skills)."
+        description="Select any project to configure all its Nexora & ai-setup settings (branches, symlinks, sparse presets, hooks, trust, cleanup & skills)."
         scope="host"
         hostLabel={ctrl.hostLabel}
         actions={
@@ -498,7 +498,7 @@ export function ProjectsSection({ ctrl }: { ctrl: HostSettingsController }) {
         open={addOpen}
         onClose={() => setAddOpen(false)}
         title="Add Project on Remote Host"
-        subtitle="Registers a local path or clones a repository directly onto your remote Orca host."
+        subtitle="Registers a local path or clones a repository directly onto your remote Nexora host."
         footer={
           <>
             <Button size="sm" variant="ghost" onClick={() => setAddOpen(false)}>

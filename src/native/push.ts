@@ -53,15 +53,15 @@ export function savePushPrefs(prefs: PushNotificationPrefs): void {
 function describePushReason(reason?: string): string {
   switch (reason) {
     case 'unconfigured':
-      return 'Remote Orca host does not have ORCA_FORK_IPAD_PUSH_GATEWAY_URL configured yet.'
+      return 'Remote Nexora host does not have ORCA_FORK_IPAD_PUSH_GATEWAY_URL configured yet.'
     case 'not_runtime_device':
       return 'Host requires a runtime-scoped pairing for fork.ipad.push (falling back to mobile push).'
     case 'gateway_unreachable':
-      return 'Remote Orca host could not reach its configured APNs push gateway.'
+      return 'Remote Nexora host could not reach its configured APNs push gateway.'
     case 'gateway_rejected':
       return 'APNs push gateway rejected the device token or bundle topic.'
     case 'storage_failed':
-      return 'Remote Orca host failed to persist the push registration.'
+      return 'Remote Nexora host failed to persist the push registration.'
     case 'not_registered':
       return 'Device is not registered on the remote host yet.'
     case 'unavailable':

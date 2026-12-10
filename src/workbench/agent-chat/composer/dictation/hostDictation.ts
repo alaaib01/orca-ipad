@@ -29,7 +29,7 @@ export const STOP_DRAIN_TIMEOUT_MS = 10_000
 const HOST_MESSAGES: ReadonlyMap<string, string> = new Map([
   [
     'dictation_already_active',
-    'Dictation is already in use on the computer or another device. Update Orca on the computer to dictate from several devices at once.'
+    'Dictation is already in use on the computer or another device. Update Nexora on the computer to dictate from several devices at once.'
   ],
   [
     'dictation_session_limit',
@@ -45,11 +45,11 @@ const HOST_MESSAGES: ReadonlyMap<string, string> = new Map([
   ['dictation_stream_closing', 'Dictation lost its connection to the computer. Try again.'],
   [
     'voice_dictation_disabled',
-    'Voice dictation is off on the computer. Turn it on in Orca settings, under Voice.'
+    'Voice dictation is off on the computer. Turn it on in Nexora settings, under Voice.'
   ],
   [
     'voice_model_not_selected',
-    'No speech model is selected on the computer. Choose one in Orca settings, under Voice.'
+    'No speech model is selected on the computer. Choose one in Nexora settings, under Voice.'
   ]
 ])
 
@@ -59,9 +59,9 @@ export function dictationErrorMessage(error: unknown): string {
   const known = HOST_MESSAGES.get(raw)
   if (known) return known
   if (raw.startsWith('voice_model_not_ready')) {
-    return 'The speech model is not ready on the computer. Finish setting it up in Orca settings, under Voice.'
+    return 'The speech model is not ready on the computer. Finish setting it up in Nexora settings, under Voice.'
   }
-  if (raw.startsWith('speech_unavailable')) return 'Update Orca on this computer to use voice dictation.'
+  if (raw.startsWith('speech_unavailable')) return 'Update Nexora on this computer to use voice dictation.'
   return raw || 'Dictation failed.'
 }
 

@@ -518,8 +518,12 @@ export function ReportsPage() {
                   )}
                 >
                   <span>{kind === 'all' ? 'All' : recordKindLabel(kind)}</span>
-                  <span className="text-[10px] px-1.5 py-px rounded-full bg-muted text-muted-foreground orca-tabular">
+                  <span
+                    className="text-[10px] px-1.5 py-px rounded-full bg-muted text-muted-foreground orca-tabular"
+                    title={nextCursor !== null ? 'Counts cover loaded records; load more to see the rest' : undefined}
+                  >
                     {count}
+                    {nextCursor !== null && count > 0 ? '+' : ''}
                   </span>
                 </button>
               );

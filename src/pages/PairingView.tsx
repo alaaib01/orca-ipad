@@ -106,7 +106,7 @@ export function PairingView() {
         setPairingInput(text.trim());
         setLocalError(null);
       } else {
-        setLocalError('Clipboard is empty. Copy a pairing URL from your Orca host first.');
+        setLocalError('Clipboard is empty. Copy a pairing URL from your Nexora host first.');
       }
     } catch {
       setLocalError(
@@ -148,7 +148,7 @@ export function PairingView() {
       setLocalError(
         err instanceof Error
           ? err.message
-          : 'Failed to connect to remote Orca host.'
+          : 'Failed to connect to remote Nexora host.'
       );
     }
   };
@@ -180,7 +180,7 @@ export function PairingView() {
                   Nexora
                 </h1>
                 <p className="text-sm text-muted-foreground leading-relaxed max-w-xl">
-                  Connect to your Mac or Linux Orca host over LAN or Tailscale for
+                  Connect to your Mac or Linux Nexora host over LAN or Tailscale for
                   persistent terminals, structured AI agents, and the complete
                   Private Fork Studio.
                 </p>
@@ -229,7 +229,7 @@ export function PairingView() {
                   </span>
                   <span>
                     <strong className="text-foreground font-medium">
-                      Orca Desktop:
+                      Nexora Desktop:
                     </strong>{' '}
                     Open{' '}
                     <span className="font-mono text-[11px] text-foreground">
@@ -467,7 +467,7 @@ export function PairingView() {
                       <span>
                         {status === 'authenticating'
                           ? 'Completing E2EE v2 handshake & authenticating device…'
-                          : 'Connecting to remote Orca host…'}
+                          : 'Connecting to remote Nexora host…'}
                       </span>
                     </div>
                   )}
@@ -484,7 +484,7 @@ export function PairingView() {
                       ? 'Connecting…'
                       : parsedPreview.hostLabel && mode === 'code'
                         ? `Connect to ${parsedPreview.hostLabel}`
-                        : 'Connect to Orca Host'}
+                        : 'Connect to Nexora Host'}
                   </Button>
                 </form>
               </div>

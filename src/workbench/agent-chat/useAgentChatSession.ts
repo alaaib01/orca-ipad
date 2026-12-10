@@ -61,6 +61,8 @@ import { mergeRestoredImages, stashStaleRestore, takeStaleRestore } from './sess
 import { draftKey } from './composer/draftStorage'
 import { MESSAGE_IMAGE_MAX_COUNT } from './composer/attachmentRules'
 import { hostTakesUsageContinuation, useSessionRecovery } from './session/useSessionRecovery'
+import { useSessionStatus } from './session/useSessionStatus'
+import { STOP_SETTLE_FALLBACK_MS, nextStopPressed, stopDisplayStatus } from './session/stopState'
 import {
   markSendFailed,
   applyJournalItems,
@@ -90,6 +92,11 @@ function useStableCallback<A extends unknown[], R>(fn: (...args: A) => R): (...a
 }
 
 /** Retries of a send whose outcome is unknown (same operation id, `retryUnknown`). */
+const SEND_SKILLS_CAPABILITY = 'agent-session.send-skills.v1'
+/** Hosts before this advertise rewind.v1 but refuse agentSession.rewind from a phone. */
+const PHONE_REWIND_CAPABILITY = 'agent-session.rewind.phone.v1'
+/** Turn id the desktop sends for a background-task stop (orca-new use-structured-agent-session-stop.ts). */
+const BACKGROUND_TASKS_TURN_ID = 'background-tasks'
 const SEND_UNKNOWN_ATTEMPTS = 3
 const SEND_RETRY_BASE_MS = 800
 /** `agentSession.commands` re-poll while the host reports `commandsPending`. */
@@ -539,6 +546,39 @@ export function useAgentChatSession({ paneId, tab }: UseAgentChatSessionArgs) {
   }, [journalVersion, serverWorking, optimisticMessages, sessionId])
 
   const streaming = projection.streaming
+  // Host status stream row: `stopping` (a Stop still ending the turn) and `usageLimitContinue`.
+  const sessionStatus = useSessionStatus(sessionId, connStatus === 'connected')
+  // Stop stays "stopping" from the press until the turn really ends, or the host's `stopping`
+  // flag clears (a settled no-op Stop); a failed Stop request clears it at once.
+  const [stopPressed, setStopPressed] = useState(false)
+  const hostStoppingWasRef = useRef(false)
+  useEffect(() => {
+    hostStoppingWasRef.current = false
+    setStopPressed(false)
+  }, [sessionId])
+  useEffect(() => {
+    const was = hostStoppingWasRef.current
+    hostStoppingWasRef.current = sessionStatus.stopping
+    setStopPressed((pressed) =>
+      nextStopPressed({
+        pressed,
+        working: streaming,
+        hostStoppingWas: was,
+        hostStopping: sessionStatus.stopping
+      })
+    )
+  }, [streaming, sessionStatus.stopping])
+  useEffect(() => {
+    if (!stopPressed) return
+    const id = setTimeout(() => setStopPressed(false), STOP_SETTLE_FALLBACK_MS)
+    return () => clearTimeout(id)
+  }, [stopPressed])
+  const stopping =
+    stopDisplayStatus({
+      working: streaming,
+      hostStopping: sessionStatus.stopping,
+      stopPressed
+    }) === 'stopping'
   const previousContextTurn = useRef({ sessionId, streaming })
   useEffect(() => {
     const previous = previousContextTurn.current
@@ -749,6 +789,19 @@ export function useAgentChatSession({ paneId, tab }: UseAgentChatSessionArgs) {
     let opensStream = true
     const backoff = createReconnectBackoff()
     const viewerId = `nexora-${sessionId.replace(/[^a-zA-Z0-9]/g, '').slice(0, 16)}-${Math.random().toString(36).slice(2, 10)}`
+    // Tell the host when this chat is off screen (app backgrounded) so it stops sending live text deltas;
+    // the journal still catches up when it is shown again.
+    let liveTextShown = document.visibilityState !== 'hidden'
+    let liveTextSeq = 0
+    const reportLiveTextShown = () => {
+      const shown = document.visibilityState !== 'hidden'
+      if (shown === liveTextShown) return
+      liveTextShown = shown
+      liveTextSeq += 1
+      if (!orcaRpc.hasServerCapability('agent-session.live-text-viewer.v1')) return
+      void agentApi.liveTextShown(sessionId, viewerId, shown, liveTextSeq).catch(() => {})
+    }
+    document.addEventListener('visibilitychange', reportLiveTextShown)
 
     setLoading(journalMapRef.current.size === 0)
     setError(null)
@@ -834,7 +887,8 @@ export function useAgentChatSession({ paneId, tab }: UseAgentChatSessionArgs) {
         {
           ...(cursor ? { cursor } : {}),
           liveTextViewerId: viewerId,
-          liveTextShown: true,
+          liveTextShown,
+          liveTextSeq,
           appends: useAppends
         }
       )
@@ -929,7 +983,7 @@ export function useAgentChatSession({ paneId, tab }: UseAgentChatSessionArgs) {
             }
             if (e.contextUsage !== undefined) {
               contextEventRevision.current += 1
-              setLiveContextUsage(readContextUsage(e.contextUsage))
+              setLiveContextUsage((prev) => readContextUsage(e.contextUsage, prev))
             }
             if (e.activity !== undefined) {
               const act = e.activity as Record<string, unknown> | null
@@ -980,6 +1034,7 @@ export function useAgentChatSession({ paneId, tab }: UseAgentChatSessionArgs) {
       streamGen += 1
       window.clearTimeout(fallbackTimer)
       if (reconnectTimer !== null) window.clearTimeout(reconnectTimer)
+      document.removeEventListener('visibilitychange', reportLiveTextShown)
       closeStream()
       // Reads and retry timers of the closed stream stop; held prompts stay until the next stream.
       requestsRef.current?.controller.suspend()
@@ -1495,7 +1550,11 @@ export function useAgentChatSession({ paneId, tab }: UseAgentChatSessionArgs) {
 
     try {
       const options = buildDraftOptions()
-      const skillsArg = sendSkills.length > 0 ? sendSkills : undefined
+      // Strict older hosts refuse the whole send over `skills`; the desktop drops it the same way.
+      const skillsArg =
+        sendSkills.length > 0 && orcaRpc.hasServerCapability(SEND_SKILLS_CAPABILITY)
+          ? sendSkills
+          : undefined
       const canRetry = () => isCurrent() && useConnectionStore.getState().status === 'connected'
       if (!sid) {
         if (!worktreeTarget) {
@@ -1644,15 +1703,18 @@ export function useAgentChatSession({ paneId, tab }: UseAgentChatSessionArgs) {
   const handleCancel = async () => {
     const sid = sessionIdRef.current
     if (!sid) return
+    if (stopping) return
     nativeBridge.haptic('medium')
+    setStopPressed(true)
     try {
       const res = await agentApi.cancel(sid, fenceRef.current)
       if (sessionIdRef.current !== sid) return
       fenceRef.current = res.fence
-      setServerWorking(false)
+      // Working ends when the turn does (stream frame or host `stopping` clearing), not here.
     } catch (err) {
       // The turn may still be running: leave the working state to the stream and say so.
       if (sessionIdRef.current !== sid) return
+      setStopPressed(false)
       setError(err instanceof Error ? err.message : 'Failed to stop turn')
     }
   }
@@ -1981,7 +2043,9 @@ export function useAgentChatSession({ paneId, tab }: UseAgentChatSessionArgs) {
 
   const contextPct = contextPercentage(activeContextUsage)
 
-  const canRewind = Boolean(sessionId && sessionOpts?.rewind?.supported)
+  const canRewind = Boolean(
+    sessionId && sessionOpts?.rewind?.supported && orcaRpc.hasServerCapability(PHONE_REWIND_CAPABILITY),
+  )
   const canFork = Boolean(sessionId && sessionOpts?.forkSupport !== 'unsupported')
   const structuredCapabilities = aiCatalog.providers.find((provider) => provider.id === agentId)?.structuredCapabilities
   const contextCapability = structuredCapabilities?.contextUsage
@@ -1994,8 +2058,8 @@ export function useAgentChatSession({ paneId, tab }: UseAgentChatSessionArgs) {
   const handleStopBackgroundTask = (task: AgentSessionBackgroundTask) => {
     const sid = sessionIdRef.current
     if (!sid) return
-    const turnId = task.turnId || projection.activeTurn?.turnId
-    if (!turnId) return
+    // A task can outlive its turn; the host only echoes turnId for this scope, so use the desktop's literal.
+    const turnId = task.turnId || projection.activeTurn?.turnId || BACKGROUND_TASKS_TURN_ID
     void runMutation(
       sid,
       () =>
@@ -2010,8 +2074,8 @@ export function useAgentChatSession({ paneId, tab }: UseAgentChatSessionArgs) {
 
   const handleStopAllBackgroundTasks = () => {
     const sid = sessionIdRef.current
-    const turnId = projection.activeTurn?.turnId
-    if (!sid || !turnId) return
+    const turnId = projection.activeTurn?.turnId || BACKGROUND_TASKS_TURN_ID
+    if (!sid) return
     void runMutation(
       sid,
       () => agentApi.cancel(sid, fenceRef.current, { turnId, scope: 'background-tasks' }),
@@ -2273,7 +2337,8 @@ export function useAgentChatSession({ paneId, tab }: UseAgentChatSessionArgs) {
     readSubmissions,
     working: streaming || serverWorking === true,
     sendPending: optimisticSends.some((s) => s.status === 'pending'),
-    sendContinue
+    sendContinue,
+    usageLimitContinue: sessionStatus.usageLimitContinue
   })
 
   return {
@@ -2301,6 +2366,8 @@ export function useAgentChatSession({ paneId, tab }: UseAgentChatSessionArgs) {
     projection,
     visibleTimelineItems,
     streaming,
+    /** A Stop is pressed or the host is still ending one; the turn has not ended yet. */
+    stopping,
     hasOlder,
     loadingOlder,
     loading,

@@ -200,7 +200,7 @@ export function MonitorPage() {
     hostInfo?.hostname ||
     pairing?.hostDescriptor?.hostname ||
     pairing?.hostLabel ||
-    'Remote Orca Host';
+    'Remote Nexora Host';
 
   const sampleOnce = useCallback(async (includePortsAndStats = false) => {
     if (connStatus !== 'connected' || inFlightRef.current) return;
@@ -326,8 +326,8 @@ export function MonitorPage() {
     const wtCpu = snapshot.worktrees.reduce((acc, w) => acc + (w.cpu || 0), 0);
     const rows = [
       { label: 'Worktrees & Terminals', memory: wtMem, cpu: wtCpu, color: 'var(--unread)' },
-      { label: 'Orca Main / Daemon', memory: snapshot.app?.main?.memory ?? 0, cpu: snapshot.app?.main?.cpu ?? 0, color: 'var(--ai-action)' },
-      { label: 'Orca Renderer UI', memory: snapshot.app?.renderer?.memory ?? 0, cpu: snapshot.app?.renderer?.cpu ?? 0, color: 'var(--success)' },
+      { label: 'Nexora Main / Daemon', memory: snapshot.app?.main?.memory ?? 0, cpu: snapshot.app?.main?.cpu ?? 0, color: 'var(--ai-action)' },
+      { label: 'Nexora Renderer UI', memory: snapshot.app?.renderer?.memory ?? 0, cpu: snapshot.app?.renderer?.cpu ?? 0, color: 'var(--success)' },
       { label: 'Agent Processes', memory: snapshot.agentProcesses?.memory ?? 0, cpu: snapshot.agentProcesses?.cpu ?? 0, color: 'var(--warning)' },
       { label: 'Embedded Browser', memory: snapshot.browserProcesses?.memory ?? 0, cpu: snapshot.browserProcesses?.cpu ?? 0, color: 'var(--agent-question)' },
       { label: 'Other Helpers', memory: snapshot.app?.other?.memory ?? 0, cpu: snapshot.app?.other?.cpu ?? 0, color: 'var(--muted-foreground)' },
@@ -418,7 +418,7 @@ export function MonitorPage() {
             <EmptyState
               icon={<Server className="w-5 h-5" />}
               title="No host telemetry yet"
-              description="Connect to a remote Orca host to monitor live CPU, RAM, processes, and listening ports."
+              description="Connect to a remote Nexora host to monitor live CPU, RAM, processes, and listening ports."
               action={
                 <Button size="sm" variant="primary" onClick={() => void sampleOnce(true)}>
                   Retry Sampling
@@ -498,7 +498,7 @@ export function MonitorPage() {
 
                 <div className="orca-card rounded-2xl p-4 space-y-2">
                   <div className="flex items-center justify-between text-[11px] text-muted-foreground">
-                    <span>Orca Footprint</span>
+                    <span>Nexora Footprint</span>
                     <Server className="w-3.5 h-3.5" />
                   </div>
                   <div className="flex items-baseline justify-between gap-2">
@@ -565,7 +565,7 @@ export function MonitorPage() {
                       color="var(--unread)"
                     />
                     <LiveAreaChart
-                      label="Orca Memory Footprint"
+                      label="Nexora Memory Footprint"
                       subLabel={`CPU ${formatCpu(snapshot.totalCpu)} across ${totalSessions} live sessions`}
                       currentLabel={formatBytes(snapshot.totalMemory)}
                       values={orcaMemSeries}
@@ -578,7 +578,7 @@ export function MonitorPage() {
                     <div className="px-4 py-3 border-b border-border bg-sidebar/40 flex items-center justify-between gap-2">
                       <div>
                         <h3 className="text-xs font-semibold text-foreground">
-                          Orca Process Breakdown
+                          Nexora Process Breakdown
                         </h3>
                         <p className="text-[11px] text-muted-foreground">
                           Live CPU and memory distribution across host subsystems
@@ -953,7 +953,7 @@ export function MonitorPage() {
             <>
               Terminates <strong className="text-foreground">{killTarget.label}</strong> (PID{' '}
               <code className="font-mono text-foreground">{killTarget.pid}</code>) on your remote
-              Orca host.
+              Nexora host.
             </>
           ) : killTarget ? (
             <>

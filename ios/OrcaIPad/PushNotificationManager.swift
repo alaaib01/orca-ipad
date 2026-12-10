@@ -272,7 +272,7 @@ final class PushNotificationManager: NSObject, UNUserNotificationCenterDelegate 
                 }
             case .denied:
                 DispatchQueue.main.async {
-                    completion(false, "Notifications are disabled for Orca in System Settings.")
+                    completion(false, "Notifications are disabled for Nexora in System Settings.")
                 }
             default:
                 scheduleNow()

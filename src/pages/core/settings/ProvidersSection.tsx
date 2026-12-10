@@ -267,7 +267,7 @@ export function ProvidersSection({ ctrl }: { ctrl: HostSettingsController }) {
           compact
           icon={<Cpu className="w-4 h-4" />}
           title="No provider accounts detected"
-          description="Sign in to Claude, Codex, Gemini, or other AI CLIs on your remote Orca host and tap Refresh."
+          description="Sign in to Claude, Codex, Gemini, or other AI CLIs on your remote Nexora host and tap Refresh."
         />
       ) : (
         <>

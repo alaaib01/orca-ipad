@@ -312,7 +312,7 @@ export function TerminalSection({ ctrl }: { ctrl: HostSettingsController }) {
 
         <SettingRow
           title="Use Separate Light Terminal Theme"
-          description="Automatically switch to your Light theme when Orca is in Paper Light mode."
+          description="Automatically switch to your Light theme when Nexora is in Paper Light mode."
           control={
             <ToggleSwitch
               checked={terminalSettings.useSeparateLightTheme}
@@ -333,7 +333,7 @@ export function TerminalSection({ ctrl }: { ctrl: HostSettingsController }) {
       {/* Typography, Contrast & Cursor */}
       <SettingCard
         title="Fonts, Contrast & Rendering"
-        description="Orca automatically appends bundled OrcaNerdSymbols right after your chosen font so Powerline/Starship/Claude icons never show missing boxes."
+        description="Nexora automatically appends bundled OrcaNerdSymbols right after your chosen font so Powerline/Starship/Claude icons never show missing boxes."
       >
         <SettingRow
           title="Terminal Font Family"
@@ -623,7 +623,7 @@ export function TerminalSection({ ctrl }: { ctrl: HostSettingsController }) {
         open={editOpen}
         onClose={() => setEditOpen(false)}
         title="Quick Command"
-        subtitle="Saved to your remote Orca host and synced across desktop, Mac, and iPad."
+        subtitle="Saved to your remote Nexora host and synced across desktop, Mac, and iPad."
         footer={
           <>
             <Button size="sm" variant="ghost" onClick={() => setEditOpen(false)}>

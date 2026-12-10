@@ -18,7 +18,7 @@ export function gateFromSetup(setup: SpeechSetupState | null): DictationGate {
     return {
       available: true,
       ready: false,
-      reason: 'Voice dictation is off on the computer. Turn it on in Orca settings, under Voice.'
+      reason: 'Voice dictation is off on the computer. Turn it on in Nexora settings, under Voice.'
     }
   }
   const model = setup.models?.find((m) => m.id === setup.selectedModelId)
@@ -26,14 +26,14 @@ export function gateFromSetup(setup: SpeechSetupState | null): DictationGate {
     return {
       available: true,
       ready: false,
-      reason: 'No speech model is selected on the computer. Choose one in Orca settings, under Voice.'
+      reason: 'No speech model is selected on the computer. Choose one in Nexora settings, under Voice.'
     }
   }
   if (model.status !== 'ready') {
     return {
       available: true,
       ready: false,
-      reason: `The speech model "${model.label}" is not ready on the computer. Finish setting it up in Orca settings, under Voice.`
+      reason: `The speech model "${model.label}" is not ready on the computer. Finish setting it up in Nexora settings, under Voice.`
     }
   }
   return { available: true, ready: true }

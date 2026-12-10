@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { Copy, History, Send, Sparkles, Wand2 } from 'lucide-react';
 import { forkApi } from '@/rpc';
 import {
@@ -11,7 +11,6 @@ import {
 } from '@/state';
 import { Badge, Button, EmptyState, LoadingState, cn } from '@/components/ui';
 import { AiProviderModelPicker } from '@/components/AiRunConfigPicker';
-import { MarkdownView } from '@/components/MarkdownView';
 import { PageFrame } from '../PageShell';
 
 interface PromptRevision {
@@ -94,9 +93,26 @@ export function PromptRefinerPage() {
     }
   };
 
+  // Desktop parity: a revision is saved when the final prompt leaves the page (send or copy).
+  // Unchanged text reuses its revision id so a repeat cannot duplicate history.
+  const savedRef = useRef<{ id: string; text: string } | null>(null);
+  const saveRevision = async (text: string) => {
+    if (!cwd || !text.trim() || !targetModel.trim()) return;
+    const reuse = savedRef.current?.text === text;
+    const revisionId = reuse && savedRef.current ? savedRef.current.id : `pr-${crypto.randomUUID()}`;
+    savedRef.current = { id: revisionId, text };
+    try {
+      await forkApi.promptRefiner.call({ op: 'save', cwd, revisionId, targetModel, text });
+      await load();
+    } catch (err) {
+      setError(err instanceof Error ? `Prompt not saved to history: ${err.message}` : 'Prompt not saved to history');
+    }
+  };
+
   const handleSendToAgent = () => {
     const prompt = refinedOutput.trim() || roughPrompt.trim();
     if (!prompt) return;
+    if (refinedOutput.trim()) void saveRevision(refinedOutput);
     openTab({
       kind: 'agent-session',
       title: 'Refined Prompt',
@@ -112,6 +128,7 @@ export function PromptRefinerPage() {
     if (!refinedOutput) return;
     try {
       await navigator.clipboard.writeText(refinedOutput);
+      void saveRevision(refinedOutput);
       setCopied(true);
       setTimeout(() => setCopied(false), 1800);
     } catch {
@@ -196,7 +213,10 @@ export function PromptRefinerPage() {
                     </Button>
                   </div>
                 </div>
-                <MarkdownView content={refinedOutput} />
+                {/* The prompt is agent input (XML-style sections, line-based lists), so show it verbatim. */}
+                <pre className="whitespace-pre-wrap break-words font-sans text-sm leading-relaxed text-foreground">
+                  {refinedOutput}
+                </pre>
                 {assumptions.length > 0 && (
                   <div className="pt-3 border-t border-border space-y-1.5">
                     <div className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
@@ -228,7 +248,11 @@ export function PromptRefinerPage() {
                 <button
                   key={rev.revisionId}
                   type="button"
-                  onClick={() => setRefinedOutput(rev.promptText)}
+                  onClick={() => {
+                    setRefinedOutput(rev.promptText);
+                    setAssumptions([]);
+                    savedRef.current = { id: rev.revisionId, text: rev.promptText };
+                  }}
                   className={cn(
                     'w-full text-left bg-card border border-border rounded-xl p-3 hover:border-ring/50 transition-colors space-y-1.5',
                   )}

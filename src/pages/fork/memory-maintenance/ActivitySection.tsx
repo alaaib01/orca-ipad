@@ -303,7 +303,9 @@ export function ActivitySection({
                   <div className="text-lg font-semibold text-foreground orca-tabular mt-1.5">
                     {stats?.tokens
                       ? `${formatTokens(stats.tokens.input + stats.tokens.output)}`
-                      : '—'}
+                      : stats?.memoryUse && stats.memoryUse.delivered > 0
+                        ? `${Math.round((stats.memoryUse.used / stats.memoryUse.delivered) * 100)}% recalled`
+                        : '—'}
                   </div>
                   <div className="text-[11px] text-muted-foreground mt-0.5 orca-tabular">
                     {stats?.memoryUse

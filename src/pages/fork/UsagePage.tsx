@@ -367,7 +367,7 @@ export function UsagePage() {
                 </div>
                 <div className="text-[11px] text-muted-foreground orca-tabular">
                   Est. spend: <strong className="text-foreground font-medium">{formatCostUsd(analyticsTotals.totalCost)}</strong> · Scope:{' '}
-                  {scope === 'all' ? 'All' : 'Orca'}
+                  {scope === 'all' ? 'All' : 'Nexora'}
                 </div>
               </div>
             </div>
@@ -395,7 +395,7 @@ export function UsagePage() {
                   compact
                   icon={<Gauge className="w-5 h-5" />}
                   title="No active AI accounts or rate limits"
-                  description="Sign in to Claude, Codex, Antigravity, Cursor, Copilot, or other providers on your paired Orca host to track live quotas here."
+                  description="Sign in to Claude, Codex, Antigravity, Cursor, Copilot, or other providers on your paired Nexora host to track live quotas here."
                   action={
                     <Button size="sm" variant="secondary" onClick={handleRefreshAll}>
                       Check Again

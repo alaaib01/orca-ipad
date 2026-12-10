@@ -267,7 +267,7 @@ export function TasksPage() {
               description={
                 !effectiveRepoId && provider === 'github'
                   ? 'Select a project in the sidebar to sync GitHub issues & PRs.'
-                  : 'Connect GitHub or Linear on your remote Orca host to sync issues.'
+                  : 'Connect GitHub or Linear on your remote Nexora host to sync issues.'
               }
             />
           ) : (

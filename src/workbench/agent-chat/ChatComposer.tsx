@@ -88,6 +88,7 @@ export function ChatComposer({ session, tab, reserveRight = 0 }: ChatComposerPro
     agentId,
     sessionId,
     streaming,
+    stopping,
     projection,
     promptSuggestion,
     input,
@@ -833,6 +834,7 @@ export function ChatComposer({ session, tab, reserveRight = 0 }: ChatComposerPro
               canSend={canSend && !attachments.busy && session.connected}
               connected={session.connected}
               streaming={streaming}
+              stopping={stopping}
               coarse={coarse}
               chordPreview={chordPreview}
               softwareKeyboard={softwareKeyboard}

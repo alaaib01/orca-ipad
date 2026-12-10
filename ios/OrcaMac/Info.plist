@@ -41,7 +41,7 @@
 		</dict>
 	</array>
 	<key>NSLocalNetworkUsageDescription</key>
-	<string>Nexora connects to your remote Orca host over your local network or Tailscale VPN.</string>
+	<string>Nexora connects to your remote Nexora host over your local network or Tailscale VPN.</string>
 	<key>NSMicrophoneUsageDescription</key>
 	<string>Nexora uses the microphone for voice dictation into agent chats.</string>
 	<key>NSAppTransportSecurity</key>

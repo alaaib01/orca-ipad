@@ -87,7 +87,7 @@ export function SidebarGroupModal({
       title={editingGroup ? 'Edit Project Group' : 'New Project Group'}
       subtitle={
         editingGroup
-          ? 'Rename or recolor this project group on your remote Orca host.'
+          ? 'Rename or recolor this project group on your remote Nexora host.'
           : 'Group related repositories and folder workspaces together in the sidebar.'
       }
       maxWidthClass="max-w-sm"
@@ -271,7 +271,7 @@ export function SidebarAddProjectModal({
       open={open}
       onClose={onClose}
       title={mode === 'clone' ? 'Clone Git Repository' : 'Add Remote Project'}
-      subtitle="Registers or clones a repository on your paired Orca host."
+      subtitle="Registers or clones a repository on your paired Nexora host."
       footer={
         <>
           <Button size="sm" variant="ghost" onClick={onClose}>

@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Inbox, MessageSquare, Minimize2, Sparkles, Wand2, X } from 'lucide-react';
 import { nativeBridge } from '@/native/bridge';
+import { useUiStore, useWorkbenchStore } from '@/state';
 import { StatusDot, cn } from '@/components/ui';
 import { PetAvatar, type PetVisualState } from './PetAvatar';
 import { PetCommandHub } from './PetCommandHub';
@@ -82,8 +83,28 @@ export function DesktopPetOverlay() {
 
   // Working/done bubbles auto-dismiss after 3s (paused on hover); questions/approvals stay until answered.
   const bubblesVisible = petSettings.showBubbles && !hubOpen && !petSettings.peekMinimized;
+  // A chat on screen already shows its own question/approval card; the pet's bubble would only cover it.
+  const activeView = useUiStore((s) => s.activeView);
+  const panes = useWorkbenchStore((s) => s.panes);
+  const activeTabByPane = useWorkbenchStore((s) => s.activeTabByPane);
+  const shownSessionIds = useMemo(() => {
+    const ids = new Set<string>();
+    if (activeView !== 'workbench') return ids;
+    for (const [paneId, tabs] of Object.entries(panes)) {
+      const tab = tabs.find((t) => t.id === activeTabByPane[paneId]);
+      if (tab?.kind === 'agent-session' && tab.sessionId) ids.add(tab.sessionId);
+    }
+    return ids;
+  }, [activeView, panes, activeTabByPane]);
+  const bubbleItems = useMemo(
+    () =>
+      attentionItems.filter(
+        (i) => !(i.kind === 'waiting' && i.sessionId && shownSessionIds.has(i.sessionId)),
+      ),
+    [attentionItems, shownSessionIds],
+  );
   const { visible: visibleBubbles, dismiss: dismissBubble, setPaused: setBubblesPaused } =
-    usePetBubbles(attentionItems, bubblesVisible);
+    usePetBubbles(bubbleItems, bubblesVisible);
 
   // When native macOS Floating Desktop Pet NSPanel is active, only render there (no duplicate pet!)
   if (!petSettings.enabled || usingNativeFloatingWindow) {

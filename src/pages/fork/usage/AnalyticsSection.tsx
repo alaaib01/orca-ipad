@@ -151,7 +151,7 @@ export function AnalyticsSection({
             onChange={onScopeChange}
             options={[
               { value: 'all', label: 'All' },
-              { value: 'orca', label: 'Orca' },
+              { value: 'orca', label: 'Nexora' },
             ]}
           />
           <SegmentedControl<UsageRange>

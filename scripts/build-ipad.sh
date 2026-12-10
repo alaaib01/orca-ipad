@@ -60,7 +60,7 @@ if [ "$BUILD_SIM" = true ]; then
 fi
 
 if [ "$BUILD_MAC" = true ]; then
-  echo "[orca-ipad] Building native macOS OrcaMac (Orca.app)..."
+  echo "[orca-ipad] Building native macOS OrcaMac (Nexora.app)..."
   MAC_DERIVED="$ROOT_DIR/dist/macos-derived"
   if [ "$MAC_UNSIGNED" = true ]; then
     echo "[orca-ipad] WARNING: unsigned macOS build — push notifications will not work."
@@ -77,6 +77,6 @@ if [ "$BUILD_MAC" = true ]; then
     -derivedDataPath "$MAC_DERIVED" \
     "${MAC_SIGN_ARGS[@]}" \
     build
-  APP_PATH="$MAC_DERIVED/Build/Products/Release/Orca.app"
+  APP_PATH="$MAC_DERIVED/Build/Products/Release/Nexora.app"
   echo "[orca-ipad] macOS build succeeded: $APP_PATH"
 fi

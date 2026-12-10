@@ -207,7 +207,7 @@ export function AutomationsPage() {
               compact
               icon={<Zap className="w-4 h-4" />}
               title="No automations yet"
-              description="Create scheduled agent runs that execute on your remote Orca host."
+              description="Create scheduled agent runs that execute on your remote Nexora host."
             />
           ) : (
             items.map((item) => {
@@ -381,7 +381,7 @@ export function AutomationsPage() {
         open={createOpen}
         onClose={() => setCreateOpen(false)}
         title="New Automation"
-        subtitle="Runs on your remote Orca host on schedule or on demand."
+        subtitle="Runs on your remote Nexora host on schedule or on demand."
         footer={
           <>
             <Button variant="ghost" onClick={() => setCreateOpen(false)}>

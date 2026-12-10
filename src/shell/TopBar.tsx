@@ -142,7 +142,7 @@ export function TopBar({ tier }: TopBarProps) {
     pairing?.hostDescriptor?.hostname ||
     pairing?.hostLabel ||
     pairing?.endpoint?.replace(/^wss?:\/\//, '').split('/')[0] ||
-    'Remote Orca';
+    'Remote Nexora';
 
   const isE2ee = Boolean(pairing?.publicKeyB64);
   const isMobileScope = pairing?.scope === 'mobile';

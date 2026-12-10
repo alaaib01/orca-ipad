@@ -414,6 +414,43 @@ export interface AgentSessionFindResult {
   covered: AgentSessionFindEntry[]
 }
 
+/** Positive host observations for `agentSession.readVisual` (orca-new `AGENT_SESSION_VISUAL_READ_ERRORS`). */
+export type AgentSessionVisualReadError =
+  | 'session_not_found'
+  | 'unsupported_location'
+  | 'not_found'
+  | 'not_a_file'
+  | 'outside_folder'
+  | 'too_large'
+  | 'not_text'
+
+/** `agentSession.readVisual` reply: the page, `unchanged` for a matching `knownRevision`, or a refusal. */
+export type AgentSessionReadVisualResult =
+  | { ok: true; revision: string; sizeBytes: number; path?: string; html: string }
+  | { ok: true; revision: string; sizeBytes: number; path?: string; unchanged: true }
+  | { ok: false; error: AgentSessionVisualReadError }
+
+export type AgentSessionVisualImageReadError =
+  | 'session_not_found'
+  | 'unsupported_location'
+  | 'not_found'
+  | 'not_an_image'
+  | 'too_large'
+  | 'denied'
+
+/** `base64` holds the bytes from `offset`; read on from `offset` + its length until `sizeBytes`. */
+export type AgentSessionReadVisualImageResult =
+  | {
+      ok: true
+      revision: string
+      mimeType: string
+      sizeBytes: number
+      offset: number
+      base64: string
+    }
+  | { ok: true; revision: string; unchanged: true }
+  | { ok: false; error: AgentSessionVisualImageReadError }
+
 /** The dictation methods a paired client may call (orca-new paired-desktop allowlist). */
 export type SpeechDictationMethod =
   | 'speech.dictation.start'
@@ -577,6 +614,17 @@ export interface AgentSessionStatusSummary {
   awaitsApproval?: { tool: string; input?: string }
   awaitsBlockingQuestion?: { text: string }
   awaitsAnswer?: boolean
+  /** Host-derived Stop progress while the turn ends; older hosts omit it. */
+  stopping?: true
+  /** A usage-limited chat's automatic continue (host capability `agent-session.usage-limit-auto-continue.v1`). */
+  usageLimitContinue?: {
+    turnItemId: string
+    resetsAt: number
+    continueAt?: number
+    switchResetAt?: number
+    limitedAccount?: string
+    state: 'scheduled' | 'cancelled' | 'failed' | 'off'
+  }
   [key: string]: unknown
 }
 

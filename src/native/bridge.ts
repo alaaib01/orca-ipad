@@ -422,7 +422,7 @@ export const nativeBridge = {
 
   async registerPush(): Promise<NativePushRegistration> {
     if (!this.isNativeApp) {
-      throw new Error('APNs push registration requires the native Orca app.')
+      throw new Error('APNs push registration requires the native Nexora app.')
     }
     const res = await invokeNative<NativePushRegistration>('push.register')
     if (!res || typeof res.token !== 'string' || res.token.length < 64) {

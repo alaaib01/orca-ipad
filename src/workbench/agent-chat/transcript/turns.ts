@@ -45,7 +45,8 @@ function hasMessageContent(msg: ProjectedMessage): boolean {
       msg.state === 'running' ||
       (msg.images && msg.images.length > 0) ||
       (msg.skills && msg.skills.length > 0) ||
-      (msg.subagents && msg.subagents.length > 0)
+      (msg.subagents && msg.subagents.length > 0) ||
+      (msg.backgroundTasks && msg.backgroundTasks.length > 0)
   )
 }
 
@@ -137,6 +138,7 @@ export function foldTurnChildren(
         break
       case 'message':
         if (item.subagents && item.subagents.length > 0) break
+        if (item.backgroundTasks && item.backgroundTasks.length > 0) break
         if (item.role === 'reasoning' || item.role === 'tool') folded.add(child.key)
         else if (item.role === 'assistant' && child.key !== lastAnswerKey) folded.add(child.key)
         break

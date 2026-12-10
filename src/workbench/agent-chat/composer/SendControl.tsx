@@ -9,6 +9,8 @@ interface SendControlProps {
   intent: SendIntent
   canSend: boolean
   streaming: boolean
+  /** A Stop is pressed or the host is still ending one: the turn has not ended yet. */
+  stopping?: boolean
   connected?: boolean
   coarse: boolean
   /** The chord's modifier is held: the button previews what Cmd/Ctrl+Enter would do. */
@@ -27,6 +29,7 @@ export function SendControl({
   intent,
   canSend,
   streaming,
+  stopping = false,
   connected = true,
   coarse,
   chordPreview,
@@ -96,13 +99,20 @@ export function SendControl({
         <Button
           size={size}
           variant="danger"
-          title={connected ? 'Stop the current turn (Esc)' : 'Reconnect to stop the remote turn'}
-          aria-label="Stop the current turn"
-          disabled={!connected}
+          title={
+            stopping
+              ? 'Stopping the turn…'
+              : connected
+                ? 'Stop the current turn (Esc)'
+                : 'Reconnect to stop the remote turn'
+          }
+          aria-label={stopping ? 'Stopping the current turn' : 'Stop the current turn'}
+          aria-busy={stopping || undefined}
+          disabled={!connected || stopping}
           icon={<Square className="h-3 w-3" />}
           onClick={onStop}
         >
-          Stop
+          {stopping ? 'Stopping…' : 'Stop'}
         </Button>
       )}
       <div className="flex items-stretch">

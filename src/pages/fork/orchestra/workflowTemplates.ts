@@ -139,7 +139,7 @@ export const STEP_TYPE_CATALOG: readonly StepTypeCatalogItem[] = [
     label: 'Notify',
     shortLabel: 'Notify',
     category: 'Human & Notify',
-    description: 'Send a desktop Orca or paired phone notification.',
+    description: 'Send a desktop Nexora or paired phone notification.',
     accent: '#10b981',
     badgeBg: 'bg-emerald-500/14 text-emerald-400 border-emerald-500/25',
   },
@@ -798,7 +798,7 @@ export const WORKFLOW_GALLERY_TEMPLATES: readonly WorkflowGalleryTemplate[] = [
     name: 'Test and alert',
     tagline: 'Run Tests → Condition → End / Alert Phone & Fail',
     description:
-      'Runs the test suite, checks completion status, finishes cleanly on pass or sends an Orca + phone alert on failure.',
+      'Runs the test suite, checks completion status, finishes cleanly on pass or sends a Nexora + phone alert on failure.',
     build: (projectIds) =>
       buildFromGrid(
         'check-and-alert',

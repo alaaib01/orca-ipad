@@ -1,4 +1,4 @@
-import { useId, useState } from 'react'
+import { useId, useLayoutEffect, useRef, useState } from 'react'
 import { ArrowUpRight, Bot, ChevronDown, RefreshCw, SlidersHorizontal, Sparkles } from 'lucide-react'
 import type { PaneTab } from '@/state'
 import { nativeBridge } from '@/native/bridge'
@@ -55,9 +55,19 @@ export function ChatSetupCard({ session, tab }: ChatSetupCardProps) {
     ? tab.cwd.split('/').slice(-2).join('/')
     : worktreeTarget || null
 
+  // The transcript sticks to the bottom; a new chat should open at its hero, not scrolled past it.
+  const rootRef = useRef<HTMLDivElement>(null)
+  useLayoutEffect(() => {
+    const feed = rootRef.current?.closest('[role="feed"]')
+    if (feed) feed.scrollTop = 0
+  }, [])
+
   return (
-    <div className="min-h-[52vh] flex flex-col items-center justify-center py-8 sm:py-12 px-2">
-      <div className="w-full max-w-2xl space-y-7">
+    <div
+      ref={rootRef}
+      className="min-h-[52vh] flex flex-col items-center justify-center py-8 sm:py-12 px-2 [@media(max-height:760px)]:min-h-0 [@media(max-height:760px)]:py-3"
+    >
+      <div className="w-full max-w-2xl space-y-7 [@media(max-height:760px)]:space-y-4">
         {/* Hero */}
         <div className="flex flex-col items-center text-center space-y-3">
           <div

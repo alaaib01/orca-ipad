@@ -87,7 +87,7 @@ export function HostGeneralSection({ ctrl }: { ctrl: HostSettingsController }) {
       {/* Connection Summary & Controls */}
       <SettingCard
         title="Connection"
-        description="Single remote Orca host (E2EE v2 encrypted WebSocket)"
+        description="Single remote Nexora host (E2EE v2 encrypted WebSocket)"
         actions={
           <div className="flex flex-wrap items-center gap-1.5">
             <Button
@@ -452,7 +452,7 @@ export function HostGeneralSection({ ctrl }: { ctrl: HostSettingsController }) {
           }
         />
         <SettingRow
-          title="Delete Orca Chats With Workspace"
+          title="Delete Nexora Chats With Workspace"
           control={
             <ToggleSwitch
               checked={hostSettings.deleteOrcaChatsWithWorkspace === true}
@@ -460,10 +460,10 @@ export function HostGeneralSection({ ctrl }: { ctrl: HostSettingsController }) {
               onChange={(next) =>
                 void updateHostSettings(
                   { deleteOrcaChatsWithWorkspace: next },
-                  'Delete Orca chats'
+                  'Delete Nexora chats'
                 )
               }
-              label="Delete Orca chats with workspace"
+              label="Delete Nexora chats with workspace"
             />
           }
         />
