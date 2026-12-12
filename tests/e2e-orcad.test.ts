@@ -277,6 +277,26 @@ describe.skipIf(!HAS_ORCAD)('live orcad E2E (E2EE v2 + RPC v3 + Binary Terminal 
     const launchSettings = await agentLaunchApi.getAgentLaunchSettings()
     expect(launchSettings).toBeDefined()
 
+    // Account switching: accounts.list rosters are `{ accounts, activeAccountId }`, and the strict
+    // accounts.antigravityList takes `{ runtime: 'host' }` (the old `{}` fails validation).
+    const accountsSnapshot = (await settingsApi.listAccounts(false)) as Record<string, unknown>
+    const claudeRoster = accountsSnapshot.claude as Record<string, unknown>
+    expect(Array.isArray(claudeRoster.accounts)).toBe(true)
+    expect('activeAccountId' in claudeRoster).toBe(true)
+    const agy = await settingsApi.listAntigravityAccounts().then(
+      (value) => ({ ok: true as const, value }),
+      (error: unknown) => ({ ok: false as const, message: String((error as Error)?.message ?? error) })
+    )
+    if (agy.ok) {
+      expect(Array.isArray((agy.value as Record<string, unknown>).accounts)).toBe(true)
+    } else {
+      // A host without native agy support may refuse, but never on params.
+      expect(agy.message).not.toMatch(/invalid|unrecognized|required/i)
+    }
+    // System default when no managed account exists: the switch is a no-op and must be accepted.
+    const claudeSwitch = await settingsApi.selectClaude(null, 'keep')
+    expect(Array.isArray((claudeSwitch as Record<string, unknown>).accounts)).toBe(true)
+
     const projects = await forkApi.plans.listProjects()
     expect(projects).toBeDefined()
 

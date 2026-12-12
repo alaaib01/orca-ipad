@@ -15,10 +15,12 @@ import {
   Badge,
   Button,
   EmptyState,
+  ErrorBanner,
   LoadingState,
   SegmentedControl,
   cn,
 } from '@/components/ui';
+import { AccountSwitchNoticeBanner, useAccountSwitch } from '@/components/AccountSwitch';
 import { PageFrame } from '../PageShell';
 import { AccountQuotaCard } from './usage/AccountQuotaCard';
 import { AnalyticsSection } from './usage/AnalyticsSection';
@@ -59,7 +61,6 @@ export function UsagePage() {
 
   const [loadingAccounts, setLoadingAccounts] = useState(false);
   const [loadingAnalytics, setLoadingAnalytics] = useState(false);
-  const [switchingKey, setSwitchingKey] = useState<string | null>(null);
   const [enablingPrefix, setEnablingPrefix] = useState<AnalyticsProviderPrefix | null>(null);
   const [showIdleProviders, setShowIdleProviders] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -151,27 +152,21 @@ export function UsagePage() {
     void Promise.allSettled([loadAccounts(true), loadAnalytics(true)]);
   }, [loadAccounts, loadAnalytics]);
 
+  const reloadAfterSwitch = useCallback(() => loadAccounts(true), [loadAccounts]);
+  const sw = useAccountSwitch(reloadAfterSwitch);
+  const switchingKey = sw.switchingKey;
   const handleSwitchAccount = useCallback(
     async (provider: 'claude' | 'codex', accountId: string) => {
-      const key = `${provider}:${accountId}`;
-      setSwitchingKey(key);
-      setError(null);
-      try {
-        if (provider === 'claude') {
-          await forkApi.usage.selectClaude(accountId);
-        } else {
-          await forkApi.usage.selectCodex(accountId);
-        }
-        await loadAccounts(true);
-      } catch (err) {
-        setError(
-          err instanceof Error ? err.message : `Failed to switch ${provider} account`,
-        );
-      } finally {
-        setSwitchingKey(null);
-      }
+      const roster = accountsSnapshot?.[provider];
+      await sw.switchAccount(provider, accountId, {
+        accounts: (roster?.accounts ?? []).map((a) => ({
+          id: a.id,
+          label: a.displayName || a.label || a.email || a.id,
+        })),
+        activeAccountId: roster?.activeAccountId ?? null,
+      });
     },
-    [loadAccounts],
+    [accountsSnapshot, sw],
   );
 
   const handleEnableScanning = useCallback(
@@ -389,6 +384,20 @@ export function UsagePage() {
                   </Badge>
                 )}
               </div>
+
+              {sw.error && (
+                <ErrorBanner message={sw.error} onDismiss={sw.dismissError} className="mb-3" />
+              )}
+              {sw.notice && (
+                <div className="mb-3">
+                  <AccountSwitchNoticeBanner
+                    notice={sw.notice}
+                    restarting={sw.restarting}
+                    onRestart={() => void sw.restartAsked()}
+                    onDismiss={sw.dismissNotice}
+                  />
+                </div>
+              )}
 
               {activeRows.length === 0 ? (
                 <EmptyState

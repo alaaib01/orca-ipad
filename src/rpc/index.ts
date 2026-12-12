@@ -8,6 +8,16 @@ import {
   type RpcSubscriptionHandle,
   type RpcSubscriptionHandlers
 } from '../protocol/rpc-client'
+import {
+  ANTIGRAVITY_RUNNING_TERMINALS_CAPABILITY,
+  antigravityAskAnswerParams,
+  antigravityListParams,
+  antigravitySelectParams,
+  claudeAskAnswerParams,
+  claudeSelectParams,
+  codexSelectParams,
+  type RunningSessionsChoice
+} from './accountSwitch'
 import type {
   ActivityNotification,
   AgentJournalCursor,
@@ -53,6 +63,7 @@ import type {
 } from './types'
 
 export * from './types'
+export * from './accountSwitch'
 export { createTextAppendReader } from './agentSessionTextAppend'
 export type {
   TextAppendReader,
@@ -2897,6 +2908,42 @@ export const speechApi = {
     orcaRpc.call<T>(method, params, timeoutMs ? { timeoutMs } : undefined)
 }
 
+/**
+ * Provider account switching (see `accountSwitch.ts`). Selection applies before slow usage
+ * refreshes on the host, so calls wait 30 s (as orca-new's clients) before reporting a failure.
+ */
+const ACCOUNT_SWITCH_TIMEOUT_MS = 30_000
+export const accountSwitchApi = {
+  selectClaude: (accountId: string | null, choice?: RunningSessionsChoice) =>
+    orcaRpc.call<unknown>('accounts.selectClaude', claudeSelectParams(accountId, choice), {
+      timeoutMs: ACCOUNT_SWITCH_TIMEOUT_MS
+    }),
+  /** Answers the Ask an earlier switch left open: restarts those sessions, switches nothing. */
+  restartClaudeSessions: (accountId: string | null, askId?: string) =>
+    orcaRpc.call<unknown>('accounts.selectClaude', claudeAskAnswerParams(accountId, askId), {
+      timeoutMs: ACCOUNT_SWITCH_TIMEOUT_MS
+    }),
+  selectCodex: (accountId: string | null) =>
+    orcaRpc.call<unknown>('accounts.selectCodex', codexSelectParams(accountId), {
+      timeoutMs: ACCOUNT_SWITCH_TIMEOUT_MS
+    }),
+  listAntigravityAccounts: () =>
+    orcaRpc.call<unknown>('accounts.antigravityList', antigravityListParams()),
+  selectAntigravityAccount: (accountId: string, choice?: RunningSessionsChoice) =>
+    orcaRpc.call<unknown>(
+      'accounts.antigravitySelect',
+      antigravitySelectParams(accountId, {
+        runningTerminals: orcaRpc.hasServerCapability(ANTIGRAVITY_RUNNING_TERMINALS_CAPABILITY),
+        ...(choice ? { choice } : {})
+      }),
+      { timeoutMs: ACCOUNT_SWITCH_TIMEOUT_MS }
+    ),
+  restartAntigravitySessions: (accountId: string) =>
+    orcaRpc.call<unknown>('accounts.antigravitySelect', antigravityAskAnswerParams(accountId), {
+      timeoutMs: ACCOUNT_SWITCH_TIMEOUT_MS
+    })
+}
+
 export const settingsApi = {
   get: async (): Promise<Record<string, unknown>> =>
     unwrapSettingsPayload(await orcaRpc.call<unknown>('settings.get', undefined)),
@@ -2910,13 +2957,7 @@ export const settingsApi = {
     unwrapSettingsPayload(await orcaRpc.call<unknown>('settings.mutateAgentLaunch', mutation)),
   listAccounts: (refreshUsage = true) =>
     orcaRpc.call<unknown>('accounts.list', refreshUsage ? { refreshUsage: true } : {}),
-  selectClaude: (accountId: string | null) =>
-    orcaRpc.call<unknown>('accounts.selectClaude', { accountId }),
-  selectCodex: (accountId: string | null) =>
-    orcaRpc.call<unknown>('accounts.selectCodex', { accountId }),
-  listAntigravityAccounts: () => orcaRpc.call<unknown>('accounts.antigravityList', {}),
-  selectAntigravityAccount: (accountId: string) =>
-    orcaRpc.call<unknown>('accounts.antigravitySelect', { accountId }),
+  ...accountSwitchApi,
   getTerminalQuickCommands: async (): Promise<HostTerminalQuickCommand[]> => {
     const raw = await orcaRpc.call<unknown>('settings.getTerminalQuickCommands', undefined)
     if (Array.isArray(raw)) return raw as HostTerminalQuickCommand[]
@@ -3560,10 +3601,9 @@ export const forkApi = {
     }) => orcaRpc.call<T>('accounts.list', params ?? { refreshUsage: true }),
     subscribeAccounts: (handlers: RpcSubscriptionHandlers<unknown>): RpcSubscriptionHandle =>
       orcaRpc.subscribe('accounts.subscribe', null, handlers),
-    selectClaude: (accountId: string | null) =>
-      orcaRpc.call<unknown>('accounts.selectClaude', { accountId }),
-    selectCodex: (accountId: string | null) =>
-      orcaRpc.call<unknown>('accounts.selectCodex', { accountId })
+    selectClaude: accountSwitchApi.selectClaude,
+    restartClaudeSessions: accountSwitchApi.restartClaudeSessions,
+    selectCodex: accountSwitchApi.selectCodex
   },
 
   /** 9. Engineering Mastery (`fork.mastery.call` — always includes `hostId: 'local'`) */

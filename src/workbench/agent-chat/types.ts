@@ -68,6 +68,11 @@ export interface ProjectedToolCall {
   exitCode?: number
   durationMs?: number
   mcpIdentity?: { server: string; tool: string }
+  /**
+   * The tool row carries an MCP App (host `mcpApp` on a tool-call body/block). The iPad does not
+   * run the app's iframe or call `agentSession.mcpApp*`; it shows a placeholder row instead.
+   */
+  mcpApp?: { server: string; tool: string }
   webSearchResults?: Array<{ title: string; url: string }>
   editPatch?: EditPatch
   fullOutputItemId?: string

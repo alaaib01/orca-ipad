@@ -36,6 +36,22 @@ import {
 } from '../src/protocol/terminal-stream'
 import { useWorkbenchStore } from '../src/state/workbenchStore'
 import {
+  antigravityAskAnswerParams,
+  antigravityListParams,
+  antigravitySelectParams,
+  claudeAskAnswerParams,
+  claudeSelectParams,
+  codexSelectParams,
+  describeAccountSwitch,
+  readHostRunningSessionsMove,
+  readRunningSessionsChoice
+} from '../src/rpc/accountSwitch'
+import { readMcpAppRef } from '../src/workbench/agent-chat/journalProjection'
+import {
+  parseAccountsSnapshot,
+  parseAntigravityList
+} from '../src/pages/core/settings/ProvidersSection'
+import {
   AgentSessionRefusalError,
   canonicalizeAgentSessionValue,
   computeAgentSessionPayloadFingerprint,
@@ -681,5 +697,171 @@ describe('RPC helpers (unwrapForkEnvelope, createUnifiedDiff, createMutationEnve
     useWorkbenchStore.getState().switchWorkspace('wt-a')
     st = useWorkbenchStore.getState()
     expect(st.panes[st.activePaneId]).toHaveLength(2)
+  })
+})
+
+describe('provider account switching (orca-new accounts.* contract)', () => {
+  it('builds Claude select params without movesRunningSessions (host moves its own terminals)', () => {
+    expect(claudeSelectParams('acc-1', 'ask')).toEqual({ accountId: 'acc-1', runningSessions: 'ask' })
+    expect(claudeSelectParams(null)).toEqual({ accountId: null })
+    expect(claudeSelectParams('a', 'restart')).not.toHaveProperty('movesRunningSessions')
+    expect(claudeAskAnswerParams('acc-1', 'ask-9')).toEqual({
+      accountId: 'acc-1',
+      runningSessions: 'restart',
+      answersAsk: true,
+      answersAskId: 'ask-9'
+    })
+    expect(claudeAskAnswerParams('acc-1')).not.toHaveProperty('answersAskId')
+    expect(codexSelectParams(null)).toEqual({ accountId: null })
+  })
+
+  it('sends the strict Antigravity target and gates runningSessions on the capability', () => {
+    expect(antigravityListParams()).toEqual({ runtime: 'host' })
+    expect(antigravitySelectParams('g1', { runningTerminals: false, choice: 'restart' })).toEqual({
+      target: { runtime: 'host' },
+      accountId: 'g1'
+    })
+    expect(antigravitySelectParams('g1', { runningTerminals: true, choice: 'keep' })).toEqual({
+      target: { runtime: 'host' },
+      accountId: 'g1',
+      runningSessions: 'keep'
+    })
+    expect(antigravityAskAnswerParams('g1')).toEqual({
+      target: { runtime: 'host' },
+      accountId: 'g1',
+      runningSessions: 'restart',
+      answersAsk: true
+    })
+  })
+
+  it('reads the host running-session move and mirrors announceHostAccountMove', () => {
+    expect(readHostRunningSessionsMove({ accounts: [] })).toBeUndefined()
+    expect(readHostRunningSessionsMove({ runningSessions: 'x' })).toBeUndefined()
+    const labels = { previous: 'a@x', next: 'b@x' }
+    const restarted = describeAccountSwitch(
+      'claude',
+      'b',
+      readHostRunningSessionsMove({ runningSessions: { restarting: 2, notMoved: 1, fresh: 0 } }),
+      labels
+    )
+    expect(restarted.message).toBe('Restarting 2 Claude sessions on b@x')
+    expect(restarted.detail).toContain('1 Claude session may still be on a@x')
+    expect(restarted.ask).toBeUndefined()
+    const asked = describeAccountSwitch(
+      'claude',
+      'b',
+      readHostRunningSessionsMove({
+        runningSessions: { restarting: 0, notMoved: 3, canRestart: 3, askId: 'k' }
+      }),
+      labels
+    )
+    expect(asked.tone).toBe('warning')
+    expect(asked.ask).toEqual({ provider: 'claude', accountId: 'b', askId: 'k' })
+    const stranded = describeAccountSwitch(
+      'antigravity',
+      'g',
+      { restarting: 0, notMoved: 1, canRestart: 0, fresh: 0 },
+      labels
+    )
+    expect(stranded.message).toContain('Restart it manually')
+    expect(describeAccountSwitch('codex', null, undefined, { previous: 'x', next: 'System default' }).message).toBe(
+      'Codex now uses System default.'
+    )
+  })
+
+  it('defaults the per-device running-sessions choice to ask', () => {
+    expect(readRunningSessionsChoice({ getItem: () => null })).toBe('ask')
+    expect(readRunningSessionsChoice({ getItem: () => 'restart' })).toBe('restart')
+    expect(readRunningSessionsChoice({ getItem: () => 'bogus' })).toBe('ask')
+  })
+
+  it('parses accounts.list rosters ({ accounts, activeAccountId }) and the agy list', () => {
+    const parsed = parseAccountsSnapshot({
+      claude: {
+        accounts: [
+          { id: 'c1', email: 'one@x', displayName: 'Work' },
+          { id: 'c2', email: 'two@x' }
+        ],
+        activeAccountId: 'c2',
+        systemDefaultEmail: 'me@x'
+      },
+      codex: { accounts: [{ id: 'x1', email: 'cx@x' }], activeAccountId: null, systemDefault: { email: 'sd@x' } },
+      rateLimits: null
+    })
+    expect(parsed.claude.map((a) => [a.id, a.label, a.active])).toEqual([
+      ['c1', 'Work', false],
+      ['c2', 'two@x', true]
+    ])
+    expect(parsed.claudeActiveId).toBe('c2')
+    expect(parsed.claudeRosterKnown).toBe(true)
+    expect(parsed.claudeSystemDefault).toBe('me@x')
+    expect(parsed.codexActiveId).toBeNull()
+    expect(parsed.codexSystemDefault).toBe('sd@x')
+    expect(parseAccountsSnapshot(null).claudeRosterKnown).toBe(false)
+    const agy = parseAntigravityList({
+      accounts: [
+        { id: 'g1', email: 'g1@x' },
+        { id: 'g2', email: null, displayName: 'Two' }
+      ],
+      activeAccountId: 'g2'
+    })
+    expect(agy.map((a) => [a.id, a.label, a.active])).toEqual([
+      ['g1', 'g1@x', false],
+      ['g2', 'Two', true]
+    ])
+  })
+})
+
+describe('MCP App journal rows (agentSession.mcpApp* is not called by the iPad)', () => {
+  it('keeps only server/tool strings from a tool-call body or block mcpApp', () => {
+    expect(readMcpAppRef(undefined)).toBeUndefined()
+    expect(readMcpAppRef({ server: 'figma', tool: 'board', resourceUri: 'ui://x', snapshotPath: '/p' })).toEqual({
+      server: 'figma',
+      tool: 'board'
+    })
+    const res = projectJournalItems([
+      {
+        itemId: 'tc-app',
+        revision: 1,
+        sequence: 1,
+        observedAt: 1,
+        body: {
+          kind: 'tool-call',
+          name: 'mcp__figma__board',
+          state: 'completed',
+          mcpApp: {
+            server: 'figma',
+            tool: 'board',
+            resourceUri: 'ui://board',
+            snapshotPath: '/s',
+            documentPath: '/d'
+          }
+        }
+      },
+      {
+        itemId: 'msg-app',
+        revision: 1,
+        sequence: 2,
+        observedAt: 2,
+        body: {
+          kind: 'message',
+          role: 'assistant',
+          state: 'completed',
+          blocks: [
+            {
+              type: 'tool-call',
+              name: 'mcp__figma__board',
+              mcpApp: { server: 'figma', tool: 'board', resourceUri: 'ui://b', itemId: 'tc-app' }
+            }
+          ]
+        }
+      }
+    ])
+    const tool = res.items.find((i) => i.itemId === 'tc-app') as { mcpApp?: unknown }
+    expect(tool.mcpApp).toEqual({ server: 'figma', tool: 'board' })
+    const msg = res.items.find((i) => i.itemId === 'msg-app') as {
+      inlineTools?: Array<{ mcpApp?: unknown }>
+    }
+    expect(msg.inlineTools?.[0]?.mcpApp).toEqual({ server: 'figma', tool: 'board' })
   })
 })

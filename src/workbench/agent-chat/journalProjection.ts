@@ -35,6 +35,18 @@ function asRecord(v: unknown): Record<string, unknown> | null {
     : null
 }
 
+/**
+ * Host `mcpApp` (journal tool-call body or tool-call block): keep only the server/tool names as
+ * strings for a placeholder row. Snapshot/document paths and the block's itemId stay on the host.
+ */
+export function readMcpAppRef(raw: unknown): { server: string; tool: string } | undefined {
+  const app = asRecord(raw)
+  if (!app) return undefined
+  const server = typeof app.server === 'string' ? app.server : ''
+  const tool = typeof app.tool === 'string' ? app.tool : ''
+  return server || tool ? { server, tool } : undefined
+}
+
 function normalizePromptOptions(raw: unknown): AgentSessionPromptOption[] {
   if (!Array.isArray(raw)) return []
   return raw
@@ -881,6 +893,7 @@ export function projectJournalItems(
         ...(asRecord(body.mcpIdentity)
           ? { mcpIdentity: body.mcpIdentity as { server: string; tool: string } }
           : {}),
+        ...(readMcpAppRef(body.mcpApp) ? { mcpApp: readMcpAppRef(body.mcpApp) } : {}),
         ...(Array.isArray(body.webSearchResults)
           ? {
               webSearchResults: body.webSearchResults as Array<{ title: string; url: string }>
@@ -1083,6 +1096,7 @@ export function projectJournalItems(
             ...(asRecord(bo.mcpIdentity)
               ? { mcpIdentity: bo.mcpIdentity as { server: string; tool: string } }
               : {}),
+            ...(readMcpAppRef(bo.mcpApp) ? { mcpApp: readMcpAppRef(bo.mcpApp) } : {}),
             ...(Array.isArray(bo.webSearchResults)
               ? { webSearchResults: bo.webSearchResults as Array<{ title: string; url: string }> }
               : {})

@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import {
   ArrowUpRight,
   Check,
@@ -6,8 +6,12 @@ import {
   RefreshCw,
 } from 'lucide-react';
 import { useUiStore } from '@/state';
-import { settingsApi } from '@/rpc';
-import { nativeBridge } from '@/native/bridge';
+import { settingsApi, type SwitchProvider } from '@/rpc';
+import {
+  AccountSwitchNoticeBanner,
+  RunningSessionsChoiceControl,
+  useAccountSwitch,
+} from '@/components/AccountSwitch';
 import { Badge, Button, EmptyState, ErrorBanner, LoadingState, cn } from '@/components/ui';
 import {
   SectionHeader,
@@ -30,26 +34,48 @@ interface ParsedAccounts {
   codex: AccountEntry[];
   antigravity: AccountEntry[];
   otherProviders: Array<{ name: string; status: string }>;
+  claudeActiveId: string | null;
+  codexActiveId: string | null;
+  claudeRosterKnown: boolean;
+  codexRosterKnown: boolean;
+  claudeSystemDefault?: string;
+  codexSystemDefault?: string;
 }
 
 function asObj(v: unknown): Record<string, unknown> | null {
   return v && typeof v === 'object' && !Array.isArray(v) ? (v as Record<string, unknown>) : null;
 }
 
-function parseAccountsSnapshot(raw: unknown): ParsedAccounts {
+/** Host roster `{ accounts, activeAccountId }` (ProviderAccountsSnapshot.claude/.codex, antigravityList). */
+function rosterOf(raw: unknown): { list: unknown; activeId: string | null; known: boolean } {
+  if (Array.isArray(raw)) return { list: raw, activeId: null, known: true };
+  const o = asObj(raw);
+  if (!o) return { list: [], activeId: null, known: false };
+  return {
+    list: o.accounts,
+    activeId: typeof o.activeAccountId === 'string' ? o.activeAccountId : null,
+    known: Array.isArray(o.accounts),
+  };
+}
+
+export function parseAccountsSnapshot(raw: unknown): ParsedAccounts {
   const root = asObj(raw) ?? {};
+  const claudeRoster = rosterOf(root.claude ?? root.claudeAccounts);
+  const codexRoster = rosterOf(root.codex ?? root.codexAccounts);
   const activeClaudeId =
-    typeof root.activeClaudeId === 'string'
+    claudeRoster.activeId ??
+    (typeof root.activeClaudeId === 'string'
       ? root.activeClaudeId
       : typeof root.activeClaudeAccountId === 'string'
         ? root.activeClaudeAccountId
-        : null;
+        : null);
   const activeCodexId =
-    typeof root.activeCodexId === 'string'
+    codexRoster.activeId ??
+    (typeof root.activeCodexId === 'string'
       ? root.activeCodexId
       : typeof root.activeCodexAccountId === 'string'
         ? root.activeCodexAccountId
-        : null;
+        : null);
 
   const parseMulti = (arr: unknown, activeId: string | null): AccountEntry[] => {
     if (!Array.isArray(arr)) return [];
@@ -77,8 +103,10 @@ function parseAccountsSnapshot(raw: unknown): ParsedAccounts {
       .filter((x): x is AccountEntry => x !== null);
   };
 
-  const claude = parseMulti(root.claude ?? root.claudeAccounts, activeClaudeId);
-  const codex = parseMulti(root.codex ?? root.codexAccounts, activeCodexId);
+  const claude = parseMulti(claudeRoster.list, activeClaudeId);
+  const codex = parseMulti(codexRoster.list, activeCodexId);
+  const claudeObj = asObj(root.claude);
+  const codexDefault = asObj(asObj(root.codex)?.systemDefault);
 
   const rl = asObj(root.rateLimits) ?? {};
   const agyRaw = Array.isArray(rl.antigravityAccounts)
@@ -133,7 +161,110 @@ function parseAccountsSnapshot(raw: unknown): ParsedAccounts {
     otherProviders.push({ name, status });
   }
 
-  return { claude, codex, antigravity, otherProviders };
+  return {
+    claude,
+    codex,
+    antigravity,
+    otherProviders,
+    claudeActiveId: activeClaudeId,
+    codexActiveId: activeCodexId,
+    // System default is a row only where the host listed the roster (orca-new owner-account-rows).
+    claudeRosterKnown: claudeRoster.known,
+    codexRosterKnown: codexRoster.known,
+    ...(typeof claudeObj?.systemDefaultEmail === 'string'
+      ? { claudeSystemDefault: claudeObj.systemDefaultEmail }
+      : {}),
+    ...(typeof codexDefault?.email === 'string' ? { codexSystemDefault: codexDefault.email } : {}),
+  };
+}
+
+/** `accounts.antigravityList` `{ accounts, activeAccountId }` into rows with the active marker. */
+export function parseAntigravityList(raw: unknown): AccountEntry[] {
+  const roster = rosterOf(raw);
+  if (!Array.isArray(roster.list)) return [];
+  return roster.list
+    .map((item, idx) => {
+      const o = asObj(item);
+      if (!o) return null;
+      const id = String(o.id ?? o.accountId ?? idx);
+      return {
+        id,
+        label: String(o.displayName || o.email || o.name || `Antigravity ${idx + 1}`),
+        subtitle: typeof o.email === 'string' ? o.email : undefined,
+        active:
+          (roster.activeId !== null && id === roster.activeId) ||
+          o.active === true ||
+          o.selected === true,
+      } as AccountEntry;
+    })
+    .filter((x): x is AccountEntry => x !== null);
+}
+
+function AccountRosterCard({
+  provider,
+  title,
+  description,
+  rows,
+  systemDefault,
+  switchingKey,
+  onSelect,
+}: {
+  provider: SwitchProvider;
+  title: string;
+  description: string;
+  rows: AccountEntry[];
+  /** Shown only when the host listed this roster; null accountId = System default. */
+  systemDefault?: { active: boolean; subtitle?: string };
+  switchingKey: string | null;
+  onSelect: (provider: SwitchProvider, accountId: string | null) => void;
+}) {
+  const all: Array<AccountEntry & { accountId: string | null }> = [
+    ...rows.map((r) => ({ ...r, accountId: r.id })),
+    ...(systemDefault
+      ? [
+          {
+            id: 'system-default',
+            accountId: null,
+            label: 'System default',
+            subtitle: systemDefault.subtitle,
+            active: systemDefault.active,
+          },
+        ]
+      : []),
+  ];
+  return (
+    <SettingCard title={title} description={description}>
+      {all.map((acc) => (
+        <div key={acc.id} className="flex items-center justify-between gap-3 px-4 py-3 text-xs">
+          <div className="min-w-0">
+            <div className="flex items-center gap-2">
+              <span className="font-semibold text-foreground truncate">{acc.label}</span>
+              {acc.plan && <Badge variant="outline">{acc.plan}</Badge>}
+            </div>
+            {acc.subtitle && acc.subtitle !== acc.label && (
+              <div className="text-[11px] text-muted-foreground truncate mt-0.5">{acc.subtitle}</div>
+            )}
+          </div>
+          {acc.active ? (
+            <Badge variant="success">
+              <Check className="w-3 h-3" />
+              Active
+            </Badge>
+          ) : (
+            <Button
+              size="xs"
+              variant="secondary"
+              disabled={switchingKey !== null}
+              loading={switchingKey === `${provider}:${acc.accountId ?? 'system-default'}`}
+              onClick={() => onSelect(provider, acc.accountId)}
+            >
+              Use Account
+            </Button>
+          )}
+        </div>
+      ))}
+    </SettingCard>
+  );
 }
 
 export function ProvidersSection({ ctrl }: { ctrl: HostSettingsController }) {
@@ -149,49 +280,24 @@ export function ProvidersSection({ ctrl }: { ctrl: HostSettingsController }) {
   const setActiveView = useUiStore((s) => s.setActiveView);
 
   const [loading, setLoading] = useState(true);
-  const [switchingKey, setSwitchingKey] = useState<string | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  const [parsed, setParsed] = useState<ParsedAccounts>({
-    claude: [],
-    codex: [],
-    antigravity: [],
-    otherProviders: [],
-  });
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [parsed, setParsed] = useState<ParsedAccounts>(() => parseAccountsSnapshot(null));
 
   const load = useCallback(async () => {
     setLoading(true);
-    setError(null);
+    setLoadError(null);
     try {
       const [snapshot, agyList] = await Promise.all([
         settingsApi.listAccounts(true),
         settingsApi.listAntigravityAccounts().catch(() => null),
       ]);
       const next = parseAccountsSnapshot(snapshot);
-      if (next.antigravity.length === 0 && agyList && typeof agyList === 'object') {
-        const agyObj = asObj(agyList);
-        const list = Array.isArray(agyList)
-          ? agyList
-          : Array.isArray(agyObj?.accounts)
-            ? agyObj.accounts
-            : [];
-        if (list.length > 0) {
-          next.antigravity = list
-            .map((item, idx) => {
-              const o = asObj(item);
-              if (!o) return null;
-              return {
-                id: String(o.id ?? o.accountId ?? idx),
-                label: String(o.displayName || o.email || o.name || `Antigravity ${idx + 1}`),
-                subtitle: typeof o.email === 'string' ? o.email : undefined,
-                active: Boolean(o.active || o.isActive || o.selected),
-              } as AccountEntry;
-            })
-            .filter((x): x is AccountEntry => x !== null);
-        }
-      }
+      // The host's agy roster carries the active id; rate-limit rows are only a fallback.
+      const agyRows = parseAntigravityList(agyList);
+      if (agyRows.length > 0) next.antigravity = agyRows;
       setParsed(next);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to load host accounts');
+      setLoadError(err instanceof Error ? err.message : 'Failed to load host accounts');
     } finally {
       setLoading(false);
     }
@@ -201,26 +307,23 @@ export function ProvidersSection({ ctrl }: { ctrl: HostSettingsController }) {
     void load();
   }, [load]);
 
-  const handleSelect = async (provider: 'claude' | 'codex' | 'antigravity', accountId: string) => {
-    const key = `${provider}:${accountId}`;
-    setSwitchingKey(key);
-    setError(null);
-    try {
-      if (provider === 'claude') {
-        await settingsApi.selectClaude(accountId);
-      } else if (provider === 'codex') {
-        await settingsApi.selectCodex(accountId);
-      } else {
-        await settingsApi.selectAntigravityAccount(accountId);
-      }
-      nativeBridge.haptic('success');
-      await load();
-    } catch (err) {
-      setError(err instanceof Error ? err.message : `Failed to switch ${provider} account`);
-    } finally {
-      setSwitchingKey(null);
-    }
+  const sw = useAccountSwitch(load);
+  const error = loadError ?? sw.error;
+
+  const rosterFor = (provider: SwitchProvider) => {
+    const rows =
+      provider === 'claude' ? parsed.claude : provider === 'codex' ? parsed.codex : parsed.antigravity;
+    const activeAccountId =
+      provider === 'claude'
+        ? parsed.claudeActiveId
+        : provider === 'codex'
+          ? parsed.codexActiveId
+          : (rows.find((r) => r.active)?.id ?? null);
+    return { accounts: rows, activeAccountId };
   };
+
+  const handleSelect = (provider: SwitchProvider, accountId: string | null) =>
+    void sw.switchAccount(provider, accountId, rosterFor(provider));
 
   const totalAccounts =
     parsed.claude.length +
@@ -271,123 +374,65 @@ export function ProvidersSection({ ctrl }: { ctrl: HostSettingsController }) {
         />
       ) : (
         <>
+          {sw.notice && (
+            <AccountSwitchNoticeBanner
+              notice={sw.notice}
+              restarting={sw.restarting}
+              onRestart={() => void sw.restartAsked()}
+              onDismiss={sw.dismissNotice}
+            />
+          )}
+
           {parsed.claude.length > 0 && (
-            <SettingCard
+            <AccountRosterCard
+              provider="claude"
               title={`Claude Accounts (${parsed.claude.length})`}
-              description="Tap any account to make it active for new Claude sessions on the remote host."
-            >
-              {parsed.claude.map((acc) => (
-                <div
-                  key={acc.id}
-                  className="flex items-center justify-between gap-3 px-4 py-3 text-xs"
-                >
-                  <div className="min-w-0">
-                    <div className="flex items-center gap-2">
-                      <span className="font-semibold text-foreground truncate">{acc.label}</span>
-                      {acc.plan && <Badge variant="outline">{acc.plan}</Badge>}
-                    </div>
-                    {acc.subtitle && (
-                      <div className="text-[11px] text-muted-foreground truncate mt-0.5">
-                        {acc.subtitle}
-                      </div>
-                    )}
-                  </div>
-                  {acc.active ? (
-                    <Badge variant="success">
-                      <Check className="w-3 h-3" />
-                      Active
-                    </Badge>
-                  ) : (
-                    <Button
-                      size="xs"
-                      variant="secondary"
-                      loading={switchingKey === `claude:${acc.id}`}
-                      onClick={() => void handleSelect('claude', acc.id)}
-                    >
-                      Use Account
-                    </Button>
-                  )}
-                </div>
-              ))}
-            </SettingCard>
+              description="Tap any account to make it active for Claude on the remote host. Running Claude terminals follow the setting below."
+              rows={parsed.claude}
+              systemDefault={
+                parsed.claudeRosterKnown
+                  ? { active: parsed.claudeActiveId === null, subtitle: parsed.claudeSystemDefault }
+                  : undefined
+              }
+              switchingKey={sw.switchingKey}
+              onSelect={handleSelect}
+            />
           )}
 
           {parsed.codex.length > 0 && (
-            <SettingCard
+            <AccountRosterCard
+              provider="codex"
               title={`Codex Accounts (${parsed.codex.length})`}
               description="Tap any account to switch the active Codex profile on the remote host."
-            >
-              {parsed.codex.map((acc) => (
-                <div
-                  key={acc.id}
-                  className="flex items-center justify-between gap-3 px-4 py-3 text-xs"
-                >
-                  <div className="min-w-0">
-                    <div className="flex items-center gap-2">
-                      <span className="font-semibold text-foreground truncate">{acc.label}</span>
-                      {acc.plan && <Badge variant="outline">{acc.plan}</Badge>}
-                    </div>
-                    {acc.subtitle && (
-                      <div className="text-[11px] text-muted-foreground truncate mt-0.5">
-                        {acc.subtitle}
-                      </div>
-                    )}
-                  </div>
-                  {acc.active ? (
-                    <Badge variant="success">
-                      <Check className="w-3 h-3" />
-                      Active
-                    </Badge>
-                  ) : (
-                    <Button
-                      size="xs"
-                      variant="secondary"
-                      loading={switchingKey === `codex:${acc.id}`}
-                      onClick={() => void handleSelect('codex', acc.id)}
-                    >
-                      Use Account
-                    </Button>
-                  )}
-                </div>
-              ))}
-            </SettingCard>
+              rows={parsed.codex}
+              systemDefault={
+                parsed.codexRosterKnown
+                  ? { active: parsed.codexActiveId === null, subtitle: parsed.codexSystemDefault }
+                  : undefined
+              }
+              switchingKey={sw.switchingKey}
+              onSelect={handleSelect}
+            />
           )}
 
           {parsed.antigravity.length > 0 && (
-            <SettingCard
+            <AccountRosterCard
+              provider="antigravity"
               title={`Antigravity Accounts (${parsed.antigravity.length})`}
               description="Switch the active Antigravity login on your remote host."
-            >
-              {parsed.antigravity.map((acc) => (
-                <div
-                  key={acc.id}
-                  className="flex items-center justify-between gap-3 px-4 py-3 text-xs"
-                >
-                  <div className="min-w-0">
-                    <div className="font-semibold text-foreground truncate">{acc.label}</div>
-                    {acc.subtitle && acc.subtitle !== acc.label && (
-                      <div className="text-[11px] text-muted-foreground truncate mt-0.5">
-                        {acc.subtitle}
-                      </div>
-                    )}
-                  </div>
-                  {acc.active ? (
-                    <Badge variant="success">
-                      <Check className="w-3 h-3" />
-                      Active
-                    </Badge>
-                  ) : (
-                    <Button
-                      size="xs"
-                      variant="secondary"
-                      loading={switchingKey === `antigravity:${acc.id}`}
-                      onClick={() => void handleSelect('antigravity', acc.id)}
-                    >
-                      Use Account
-                    </Button>
-                  )}
-                </div>
-              ))}
+              rows={parsed.antigravity}
+              switchingKey={sw.switchingKey}
+              onSelect={handleSelect}
+            />
+          )}
+
+          {(parsed.claude.length > 0 || parsed.antigravity.length > 0) && (
+            <SettingCard title="Running Sessions">
+              <SettingRow
+                title="When you switch accounts while agents are running in terminals"
+                description="Restart resumes each Claude conversation on the new account; Ask leaves them running with a Restart button; Keep running leaves them on the previous account. Saved on this device."
+                control={<RunningSessionsChoiceControl value={sw.choice} onChange={sw.setChoice} />}
+              />
             </SettingCard>
           )}
 

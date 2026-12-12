@@ -174,6 +174,22 @@ function LoadFullButton({
 
 /* ------------------------------ Tool Call Card ---------------------------- */
 
+/** MCP App rows run only on desktop (iframe + agentSession.mcpApp*); the iPad shows this note. */
+export function McpAppPlaceholder({ app }: { app: { server: string; tool: string } }) {
+  const name = [app.server, app.tool].filter(Boolean).join(' · ')
+  return (
+    <div
+      role="note"
+      className="flex items-center gap-2 px-3 py-1.5 text-[11px] text-muted-foreground bg-card"
+    >
+      <ExternalLink className="w-3 h-3 shrink-0" aria-hidden />
+      <span className="truncate min-w-0">
+        MCP App - open on desktop{name ? ` (${name})` : ''}
+      </span>
+    </div>
+  )
+}
+
 export function ToolCallItemCard({
   tool,
   onLoadFullOutput,
@@ -257,6 +273,11 @@ export function ToolCallItemCard({
         )}
         <Badge variant={badgeVariant}>{tool.state}</Badge>
       </button>
+      )}
+      {!bare && tool.mcpApp && (
+        <div className="border-t border-border/80">
+          <McpAppPlaceholder app={tool.mcpApp} />
+        </div>
       )}
 
       {(bare || open) && (

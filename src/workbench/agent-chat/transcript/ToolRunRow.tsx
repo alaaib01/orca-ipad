@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react'
 import { ChevronDown, ChevronRight, Loader2 } from 'lucide-react'
 import { cn } from '@/components/ui'
-import { ToolCallItemCard } from '../MessageItems'
+import { McpAppPlaceholder, ToolCallItemCard } from '../MessageItems'
 import type { ProjectedToolCall } from '../types'
 import { toolRunOpen } from './disclosure'
 import {
@@ -173,6 +173,13 @@ export function ToolRunRow({
           <span className="font-mono text-[10px] text-muted-foreground shrink-0">{duration}</span>
         )}
       </button>
+      {calls
+        .filter((call) => call.mcpApp)
+        .map((call) => (
+          <div key={`mcp-app-${call.itemId}`} className="border-t border-border/70">
+            <McpAppPlaceholder app={call.mcpApp!} />
+          </div>
+        ))}
       {open && (
         <div className="border-t border-border/70 bg-card">
           {calls.map((call) => (
