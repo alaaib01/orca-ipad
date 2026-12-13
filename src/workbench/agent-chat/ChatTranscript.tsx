@@ -84,10 +84,20 @@ export function ChatTranscript({ session, tab, wideTier = false, bookmarkIds, on
   // Rows keep their identity while their content is unchanged, so memoized rows skip re-rendering.
   const prevRowsRef = useRef<TranscriptRow[]>([])
   const rows = useMemo(() => {
-    const next = stabilizeRows(prevRowsRef.current, buildTranscript(projection.items).rows)
+    // Pending prompts are docked at the tail (below), never buried in older history.
+    const docked = new Set([
+      ...projection.pendingQuestions.map((q) => q.itemId),
+      ...projection.pendingApprovals.map((a) => a.itemId)
+    ])
+    const items = docked.size ? projection.items.filter((it) => !docked.has(it.itemId)) : projection.items
+    const next = stabilizeRows(prevRowsRef.current, buildTranscript(items).rows)
     prevRowsRef.current = next
     return next
-  }, [projection.items])
+  }, [projection.items, projection.pendingQuestions, projection.pendingApprovals])
+  const dockedPrompts = useMemo(
+    () => [...projection.pendingApprovals, ...projection.pendingQuestions].sort((a, b) => a.sequence - b.sequence),
+    [projection.pendingApprovals, projection.pendingQuestions]
+  )
 
   // Items that arrived after the opening history load: only those may announce failures to screen
   // readers. Decided once per id, so the memoized rows never see it change.
@@ -439,6 +449,18 @@ export function ChatTranscript({ session, tab, wideTier = false, bookmarkIds, on
             </div>
           )}
 
+          {dockedPrompts.length > 0 && (
+            <div className="space-y-3 mt-3">
+              {dockedPrompts.map((item) => (
+                <TranscriptChild
+                  key={`${item.itemId}:${item.revision}`}
+                  child={{ kind: 'item', key: item.itemId, item, index: 0, showActions: false }}
+                  ctx={ctx}
+                  activeId={null}
+                />
+              ))}
+            </div>
+          )}
           <WorkingAnnouncer working={Boolean(streaming)} sessionId={sessionId} />
           {/* Live Streaming Activity Indicator */}
           {streaming && (

@@ -193,6 +193,10 @@ export interface UseAgentChatSessionArgs {
 }
 
 /** All session state, subscription/hydration effects, projection and actions for one chat pane. */
+function asRecordLoose(v: unknown): Record<string, unknown> | null {
+  return v && typeof v === 'object' && !Array.isArray(v) ? (v as Record<string, unknown>) : null
+}
+
 export function useAgentChatSession({ paneId, tab }: UseAgentChatSessionArgs) {
   const connStatus = useConnectionStore((s) => s.status)
   const updateTab = useWorkbenchStore((s) => s.updateTab)
@@ -339,6 +343,15 @@ export function useAgentChatSession({ paneId, tab }: UseAgentChatSessionArgs) {
   const stickToBottomRef = useRef<boolean>(true)
   /** The session every async result is checked against; set synchronously by switch/adopt. */
   const sessionIdRef = useRef<string | null>(tab.sessionId ?? null)
+  /** Id reserved for a not-yet-created session so attachments can upload before the first send. */
+  const draftSessionRef = useRef<{ tabId: string; id: string } | null>(null)
+  const draftSessionId = () => {
+    const cur = draftSessionRef.current
+    if (cur && cur.tabId === tab.id) return cur.id
+    const next = { tabId: tab.id, id: generateAgentSessionId() }
+    draftSessionRef.current = next
+    return next.id
+  }
   /** Session for which appends were refused after a reader mismatch (until the session changes). */
   const appendsOffRef = useRef<string | null>(null)
   /** A typed built-in slash command is running: a second Enter must not run it again. */
@@ -1625,7 +1638,7 @@ export function useAgentChatSession({ paneId, tab }: UseAgentChatSessionArgs) {
           throw new Error('Select a project or worktree in the sidebar before starting a chat.')
         }
         // A retry must reuse both ids or the host sees a different create.
-        const newSessionId = generateAgentSessionId()
+        const newSessionId = draftSessionId()
         const creation = retryWhileUnknown({
           attempt: () =>
             agentApi.create({
@@ -2010,22 +2023,33 @@ export function useAgentChatSession({ paneId, tab }: UseAgentChatSessionArgs) {
           sourceChat: { sessionId, workspaceId: tab.worktreeId },
           fork: true
         })
-        const providerId = typeof prep?.sessionId === 'string' ? prep.sessionId : ''
+        // The host replies with the saved copy under `cliForkSource` (or `forkedSession`); the
+        // provider session id is never top-level.
+        const src = asRecordLoose(prep?.cliForkSource)
+        const copy = asRecordLoose(prep?.forkedSession)
+        const providerId =
+          (typeof src?.sessionId === 'string' && src.sessionId) ||
+          (typeof copy?.sessionId === 'string' && copy.sessionId) ||
+          ''
+        const filePath =
+          (typeof src?.filePath === 'string' && src.filePath) ||
+          (typeof copy?.filePath === 'string' && copy.filePath) ||
+          ''
+        const launchAgent = (typeof src?.agent === 'string' ? src.agent : agentId) as typeof agentId
         if (providerId) {
           openTab(
             {
               kind: 'terminal',
-              title: `${formatAgentName(agentId)} · CLI`,
-              agentId,
+              title: `${formatAgentName(launchAgent)} · CLI`,
+              agentId: launchAgent,
               worktreeId: tab.worktreeId,
-              cwd: tab.cwd,
+              cwd: (typeof src?.cwd === 'string' && src.cwd) || tab.cwd,
               metadata: {
                 resumeProviderSession: {
-                  key: providerSessionKeyForAgent(agentId),
+                  key: providerSessionKeyForAgent(launchAgent),
                   id: providerId,
-                  ...(typeof prep.filePath === 'string' &&
-                  (agentId === 'pi' || agentId === 'prime-agent')
-                    ? { transcriptPath: prep.filePath }
+                  ...(filePath && (launchAgent === 'pi' || launchAgent === 'prime-agent')
+                    ? { transcriptPath: filePath }
                     : {})
                 }
               }
@@ -2034,8 +2058,12 @@ export function useAgentChatSession({ paneId, tab }: UseAgentChatSessionArgs) {
           )
           return
         }
-      } catch {
-        // Fall through to launching fresh Agent Terminal in this worktree
+        setError('The host returned no saved conversation to continue.')
+        return
+      } catch (err) {
+        // Never open an unrelated fresh TUI: the user asked for this conversation.
+        setError(err instanceof Error ? err.message : 'Could not continue this chat in the Agent TUI')
+        return
       }
     }
     openTab(
@@ -2052,11 +2080,7 @@ export function useAgentChatSession({ paneId, tab }: UseAgentChatSessionArgs) {
 
   const handleUploadFiles = async (files: FileList | null) => {
     if (!files || files.length === 0) return
-    if (!sessionId) {
-      setError('Send a first message or open a session before uploading image attachments.')
-      return
-    }
-    const sid = sessionId
+    const sid = sessionId ?? draftSessionId()
     setUploadingImage(true)
     setError(null)
     try {
@@ -2067,12 +2091,13 @@ export function useAgentChatSession({ paneId, tab }: UseAgentChatSessionArgs) {
           bytes: buf
         })
         // An attachment uploaded for a previous session must not join this one's composer.
-        if (sessionIdRef.current !== sid) return
+        // A draft id (no session yet) stays valid until another session takes the tab.
+        if (sessionIdRef.current && sessionIdRef.current !== sid) return
         setAttachedImages((prev) => [...prev, uploaded])
       }
       nativeBridge.haptic('success')
     } catch (err) {
-      if (sessionIdRef.current !== sid) return
+      if (sessionIdRef.current && sessionIdRef.current !== sid) return
       setError(err instanceof Error ? err.message : 'Failed to upload attachment')
     } finally {
       setUploadingImage(false)
