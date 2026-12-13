@@ -1,12 +1,14 @@
 /**
  * Orchestra helpers for the designer and run views: per-workflow run statistics, list
- * search/sort, which steps a validation problem names, the designer's undo history, and a
- * Markdown report of a run. Pure, so they run under node tests.
+ * search/sort, which steps a validation problem names, the designer's undo history, zoom
+ * fitting, step copy/paste and nudging, step-catalog search, and a Markdown report of a run.
+ * Pure, so they run under node tests.
  */
 
 import {
   formatDuration,
   stepDisplayName,
+  type ForkWorkflowEdge,
   type ForkWorkflowNode,
   type ForkWorkflowRun,
   type ForkWorkflowRunStatus,
@@ -129,6 +131,104 @@ export function redoDraft<T>(h: DraftHistory<T>, current: T): { history: DraftHi
 /** Snaps a canvas coordinate to the 8 px grid. */
 export function snap(v: number): number {
   return Math.round(v / 8) * 8;
+}
+
+/** Designer zoom range, in percent. */
+export const MIN_ZOOM = 40;
+export const MAX_ZOOM = 160;
+
+export function clampZoom(z: number): number {
+  return Math.max(MIN_ZOOM, Math.min(MAX_ZOOM, Math.round(z)));
+}
+
+/** The zoom (percent) that fits `content` inside `viewport`, never above 100 % so small graphs stay readable. */
+export function fitZoom(
+  content: { width: number; height: number },
+  viewport: { width: number; height: number },
+): number {
+  if (content.width <= 0 || content.height <= 0 || viewport.width <= 0 || viewport.height <= 0) return 100;
+  const z = Math.floor(Math.min(viewport.width / content.width, viewport.height / content.height) * 100);
+  return clampZoom(Math.min(100, z));
+}
+
+/** Steps copied in the designer: kept between workflows so a step can be pasted into another one. */
+export interface StepClipboard {
+  nodes: ForkWorkflowNode[];
+  edges: ForkWorkflowEdge[];
+}
+
+/** Copies the given steps and the links between them. */
+export function copySteps(template: ForkWorkflowTemplate, ids: readonly string[]): StepClipboard | null {
+  const set = new Set(ids);
+  const nodes = template.nodes.filter((n) => set.has(n.id));
+  if (nodes.length === 0) return null;
+  const edges = template.edges.filter((e) => set.has(e.source) && set.has(e.target));
+  return { nodes: structuredClone(nodes), edges: structuredClone(edges) };
+}
+
+function freshId(base: string, taken: Set<string>): string {
+  const stem = base.replace(/_\d+$/, '') || 'step';
+  let i = 2;
+  let id = taken.has(base) ? `${stem}_${i}` : base;
+  while (taken.has(id)) id = `${stem}_${++i}`;
+  taken.add(id);
+  return id;
+}
+
+/**
+ * Pastes copied steps into `template`, renaming ids that are taken and shifting them by `offset`.
+ * Links between pasted steps are kept; references to step outputs inside text are left alone.
+ */
+export function pasteSteps(
+  template: ForkWorkflowTemplate,
+  clip: StepClipboard,
+  offset: { x: number; y: number },
+): { template: ForkWorkflowTemplate; pastedIds: string[] } {
+  const takenNodes = new Set(template.nodes.map((n) => n.id));
+  const takenEdges = new Set(template.edges.map((e) => e.id));
+  const rename = new Map<string, string>();
+  const nodes = clip.nodes.map((n) => {
+    const id = freshId(n.id, takenNodes);
+    rename.set(n.id, id);
+    return {
+      ...structuredClone(n),
+      id,
+      position: { x: snap(n.position.x + offset.x), y: snap(n.position.y + offset.y) },
+    } as ForkWorkflowNode;
+  });
+  const edges = clip.edges.map((e) => ({
+    ...e,
+    id: freshId(e.id, takenEdges),
+    source: rename.get(e.source) ?? e.source,
+    target: rename.get(e.target) ?? e.target,
+  }));
+  return {
+    template: { ...template, nodes: [...template.nodes, ...nodes], edges: [...template.edges, ...edges] },
+    pastedIds: nodes.map((n) => n.id),
+  };
+}
+
+/** Moves one step by (dx, dy) canvas units. */
+export function nudgeStep(template: ForkWorkflowTemplate, id: string, dx: number, dy: number): ForkWorkflowTemplate {
+  return {
+    ...template,
+    nodes: template.nodes.map((n) =>
+      n.id === id ? { ...n, position: { x: n.position.x + dx, y: n.position.y + dy } } : n,
+    ),
+  };
+}
+
+/** Catalog entries whose label, type, category or description contain every word of `query`. */
+export function filterStepCatalog<T extends { type: string; label: string; description: string; category: string }>(
+  catalog: readonly T[],
+  query: string,
+): T[] {
+  const words = query.trim().toLowerCase().split(/\s+/).filter(Boolean);
+  if (words.length === 0) return [...catalog];
+  return catalog.filter((item) => {
+    const hay = `${item.label} ${item.type} ${item.category} ${item.description}`.toLowerCase();
+    return words.every((w) => hay.includes(w));
+  });
 }
 
 const MAX_RESULT_CHARS = 1_200;

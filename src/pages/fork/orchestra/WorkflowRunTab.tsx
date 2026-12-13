@@ -75,8 +75,24 @@ export function WorkflowRunTab({
     window.setTimeout(() => setReportCopied(null), 2000);
   };
   const [answers, setAnswers] = useState<Record<string, string>>({});
-  const [expandedSteps, setExpandedSteps] = useState<Record<string, boolean>>({});
+  // Failed steps start open so the error is visible without a tap.
+  const [expandedSteps, setExpandedSteps] = useState<Record<string, boolean>>(() =>
+    Object.fromEntries(
+      Object.entries(run.nodes)
+        .filter(([, s]) => s.status === 'failed' || s.status === 'awaiting')
+        .map(([id]) => [id, true]),
+    ),
+  );
   const [selectedStepId, setSelectedStepId] = useState<string | null>(null);
+
+  const stepCardId = (nodeId: string) => `wf-step-${run.id}-${nodeId}`;
+  const focusStep = (nodeId: string) => {
+    setSelectedStepId(nodeId);
+    setExpandedSteps((prev) => ({ ...prev, [nodeId]: true }));
+    window.requestAnimationFrame(() =>
+      document.getElementById(stepCardId(nodeId))?.scrollIntoView({ behavior: 'smooth', block: 'nearest' }),
+    );
+  };
 
   const active = isWorkflowRunActive(run);
 
@@ -376,7 +392,13 @@ export function WorkflowRunTab({
           </div>
         </div>
         <div className="overflow-auto orca-scroll p-2 bg-background/40">
-          <svg width={svgBounds.width} height={svgBounds.height} className="block">
+          {/* Scales down to the card width (never up), so the whole run fits on an iPad. */}
+          <svg
+            width="100%"
+            viewBox={`0 0 ${svgBounds.width} ${svgBounds.height}`}
+            style={{ maxWidth: svgBounds.width, minWidth: Math.min(svgBounds.width, 480) }}
+            className="block h-auto"
+          >
             <defs>
               <marker
                 id="wf-arrow"
@@ -454,14 +476,8 @@ export function WorkflowRunTab({
               const isSelected = selectedStepId === node.id;
               const title = stepDisplayName(node);
               return (
-                <g
-                  key={node.id}
-                  onClick={() => {
-                    setSelectedStepId(node.id);
-                    setExpandedSteps((prev) => ({ ...prev, [node.id]: true }));
-                  }}
-                  className="cursor-pointer"
-                >
+                <g key={node.id} onClick={() => focusStep(node.id)} className="cursor-pointer">
+                  <title>{`${title} · ${status}${state?.error ? ` · ${state.error}` : ''}`}</title>
                   <rect
                     x={x}
                     y={y}
@@ -510,9 +526,35 @@ export function WorkflowRunTab({
 
       {/* Linear Step Execution List */}
       <div className="space-y-2">
-        <h3 className="text-xs font-semibold text-foreground px-0.5">
-          Steps ({laidNodes.length})
-        </h3>
+        <div className="flex flex-wrap items-center justify-between gap-2 px-0.5">
+          <h3 className="text-xs font-semibold text-foreground">Steps ({laidNodes.length})</h3>
+          <div className="flex items-center gap-1">
+            {(() => {
+              const firstFailed = laidNodes.find((n) => run.nodes[n.id]?.status === 'failed');
+              return firstFailed ? (
+                <Button
+                  size="xs"
+                  variant="ghost"
+                  className="text-destructive"
+                  onClick={() => focusStep(firstFailed.id)}
+                  icon={<AlertCircle className="w-3 h-3" />}
+                >
+                  Jump to failure
+                </Button>
+              ) : null;
+            })()}
+            <Button
+              size="xs"
+              variant="ghost"
+              onClick={() => setExpandedSteps(Object.fromEntries(laidNodes.map((n) => [n.id, true])))}
+            >
+              Expand all
+            </Button>
+            <Button size="xs" variant="ghost" onClick={() => setExpandedSteps({})}>
+              Collapse all
+            </Button>
+          </div>
+        </div>
         {laidNodes.map((node) => {
           const state = run.nodes[node.id];
           const status: ForkNodeRunStatus = state?.status ?? 'waiting';
@@ -525,8 +567,9 @@ export function WorkflowRunTab({
           return (
             <div
               key={node.id}
+              id={stepCardId(node.id)}
               className={cn(
-                'orca-card overflow-hidden transition-colors',
+                'orca-card overflow-hidden transition-colors scroll-mt-4',
                 selectedStepId === node.id && 'border-ring/60'
               )}
             >

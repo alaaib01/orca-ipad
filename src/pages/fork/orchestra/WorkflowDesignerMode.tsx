@@ -2,16 +2,22 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
   CheckCircle2,
+  ClipboardPaste,
   Clock,
   Copy,
   CopyPlus,
   Download,
   ExternalLink,
+  Eye,
   FolderGit2,
   History,
+  Keyboard,
   LayoutGrid,
   Link2,
   Maximize2,
+  MoreHorizontal,
+  PanelLeft,
+  PanelRight,
   Play,
   Plus,
   Redo2,
@@ -22,6 +28,7 @@ import {
   Undo2,
   Upload,
   Workflow,
+  X,
   ZoomIn,
   ZoomOut,
 } from 'lucide-react';
@@ -42,7 +49,15 @@ import {
   type OrchestraTerminal,
 } from './types';
 import {
+  MAX_ZOOM,
+  MIN_ZOOM,
+  clampZoom,
+  copySteps,
+  filterStepCatalog,
   filterTemplates,
+  fitZoom,
+  nudgeStep,
+  pasteSteps,
   problemNodeIds,
   problemTarget,
   recordEdit,
@@ -51,6 +66,7 @@ import {
   templateStats,
   undoDraft,
   type DraftHistory,
+  type StepClipboard,
   type TemplateSort,
 } from './workflowInsights';
 import {
@@ -103,6 +119,57 @@ function timeAgo(ms: number): string {
 const NODE_W = 210;
 const NODE_H = 74;
 
+/** Step status colours for a past run shown over the canvas. */
+const OVERLAY_STROKE: Record<string, string> = {
+  completed: '#22c55e',
+  running: '#f59e0b',
+  awaiting: '#eab308',
+  failed: '#ef4444',
+  skipped: '#475569',
+  waiting: '#64748b',
+};
+
+/** Copied steps survive switching workflows, so they can be pasted into another one. */
+let stepClipboard: StepClipboard | null = null;
+
+const PANELS_STORAGE_KEY = 'orca.ipad.orchestra.designerPanels.v1';
+
+function readPanels(): { list: boolean; inspector: boolean } {
+  const narrow = typeof window !== 'undefined' && window.innerWidth < 1280;
+  try {
+    const raw = window.localStorage.getItem(PANELS_STORAGE_KEY);
+    if (raw) {
+      const p = JSON.parse(raw) as { list?: unknown; inspector?: unknown };
+      return { list: p.list !== false, inspector: p.inspector !== false };
+    }
+  } catch {
+    // ignore storage errors
+  }
+  return { list: !narrow, inspector: true };
+}
+
+/** Grid columns for the open panels (literal class names so Tailwind generates them). */
+const GRID_COLS = {
+  both: 'lg:grid-cols-[240px_minmax(0,1fr)_330px]',
+  list: 'lg:grid-cols-[240px_minmax(0,1fr)]',
+  inspector: 'lg:grid-cols-[minmax(0,1fr)_330px]',
+  none: 'lg:grid-cols-[minmax(0,1fr)]',
+} as const;
+
+const SHORTCUTS: Array<[string, string]> = [
+  ['A', 'Add a step'],
+  ['F', 'Fit the workflow to the view'],
+  ['⌘ / Ctrl + scroll', 'Zoom the canvas'],
+  ['Arrow keys', 'Nudge the selected step (⇧ for a bigger step)'],
+  ['⌘C / ⌘V', 'Copy and paste steps, also into another workflow'],
+  ['⌘D', 'Duplicate the selected step'],
+  ['Delete', 'Remove the selected step or link'],
+  ['⌘Z / ⇧⌘Z', 'Undo / redo'],
+  ['⌘S', 'Save'],
+  ['Esc', 'Close menus, cancel connecting, clear the selection'],
+  ['?', 'Show these shortcuts'],
+];
+
 export function WorkflowDesignerMode({
   templates,
   terminals,
@@ -153,6 +220,25 @@ export function WorkflowDesignerMode({
   const [runModalOpen, setRunModalOpen] = useState(false);
   const [showProblems, setShowProblems] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
+
+  const [panels, setPanels] = useState(readPanels);
+  const [moreOpen, setMoreOpen] = useState(false);
+  const [shortcutsOpen, setShortcutsOpen] = useState(false);
+  const [paletteQuery, setPaletteQuery] = useState('');
+  /** A past run of the open workflow whose step states are drawn over the canvas. */
+  const [overlayRunId, setOverlayRunId] = useState<string | null>(null);
+  const [hasClipboard, setHasClipboard] = useState(() => stepClipboard !== null);
+
+  const togglePanel = (key: 'list' | 'inspector') =>
+    setPanels((p) => {
+      const next = { ...p, [key]: !p[key] };
+      try {
+        window.localStorage.setItem(PANELS_STORAGE_KEY, JSON.stringify(next));
+      } catch {
+        // ignore storage errors
+      }
+      return next;
+    });
 
   const [zoom, setZoom] = useState(100);
   const scale = zoom / 100;
@@ -218,6 +304,7 @@ export function WorkflowDesignerMode({
     setSelectedEdgeId(null);
     setConnectSourceId(null);
     setConfirmDelete(false);
+    setOverlayRunId(null);
     setStatusMsg(msg ? { kind: 'ok', text: msg } : null);
   };
 
@@ -340,6 +427,32 @@ export function WorkflowDesignerMode({
     setSelectedNodeId(node.id);
     setSelectedEdgeId(null);
     setPaletteOpen(false);
+    setPaletteQuery('');
+  };
+
+  const handleCopySteps = (ids: string[]) => {
+    if (!draft) return;
+    const clip = copySteps(draft, ids);
+    if (!clip) return;
+    stepClipboard = clip;
+    setHasClipboard(true);
+    setStatusMsg({
+      kind: 'ok',
+      text: `Copied ${clip.nodes.length === 1 ? `"${stepDisplayName(clip.nodes[0])}"` : `${clip.nodes.length} steps`}. Paste with ⌘V, here or in another workflow.`,
+    });
+  };
+
+  const handlePasteSteps = () => {
+    if (!draft || !stepClipboard) return;
+    const fromThis = stepClipboard.nodes.some((n) => nodeMap.has(n.id));
+    const { template, pastedIds } = pasteSteps(
+      draft,
+      stepClipboard,
+      fromThis ? { x: 40, y: 110 } : { x: 0, y: 0 },
+    );
+    updateDraft({ ...template, updatedAt: Date.now() });
+    setSelectedNodeId(pastedIds[0] ?? null);
+    setSelectedEdgeId(null);
   };
 
   const handleDuplicateNode = (nodeId: string) => {
@@ -430,16 +543,45 @@ export function WorkflowDesignerMode({
   };
 
   const fitToView = () => {
-    const width = canvasWrapRef.current?.clientWidth;
-    if (!width) return;
-    const fit = Math.floor(((width - 24) / canvasBounds.width) * 100);
-    setZoom(Math.max(60, Math.min(140, fit)));
+    const el = canvasWrapRef.current;
+    if (!el) return;
+    setZoom(
+      fitZoom(
+        { width: canvasBounds.width, height: canvasBounds.height },
+        { width: el.clientWidth - 32, height: el.clientHeight - 32 },
+      ),
+    );
   };
 
-  // Hardware keyboard: ⌘Z / ⇧⌘Z undo and redo, ⌘S save, ⌘D duplicate, Delete removes, Esc cancels.
+  // Fit each workflow when it opens, once the canvas has its size.
+  const fitRef = useRef(fitToView);
+  fitRef.current = fitToView;
+  const draftId = draft?.id ?? null;
+  useEffect(() => {
+    if (!draftId) return;
+    const raf = window.requestAnimationFrame(() => fitRef.current());
+    return () => window.cancelAnimationFrame(raf);
+  }, [draftId, panels.list, panels.inspector]);
+
+  // ⌘ / Ctrl + wheel (and trackpad pinch, which arrives as ctrl + wheel) zooms the canvas.
+  useEffect(() => {
+    const el = canvasWrapRef.current;
+    if (!el) return;
+    const onWheel = (e: WheelEvent) => {
+      if (!e.ctrlKey && !e.metaKey) return;
+      e.preventDefault();
+      setZoom((z) => clampZoom(z * (e.deltaY > 0 ? 0.92 : 1.08)));
+    };
+    el.addEventListener('wheel', onWheel, { passive: false });
+    return () => el.removeEventListener('wheel', onWheel);
+  }, [draftId]);
+
+  // Hardware keyboard (the full list is in SHORTCUTS).
   const keyHandlerRef = useRef<(e: KeyboardEvent) => void>(() => undefined);
   keyHandlerRef.current = (e: KeyboardEvent) => {
     if (!draft || pendingSwitch) return;
+    // Another modal (gallery, import, versions, run) owns the keyboard while it is open.
+    if (galleryOpen || importOpen || historyOpen || runModalOpen) return;
     const target = e.target as HTMLElement | null;
     const typing =
       !!target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.tagName === 'SELECT' || target.isContentEditable);
@@ -450,7 +592,50 @@ export function WorkflowDesignerMode({
       void handleSave();
       return;
     }
+    if (e.key === 'Escape' && (paletteOpen || moreOpen || shortcutsOpen || showProblems)) {
+      e.preventDefault();
+      setPaletteOpen(false);
+      setMoreOpen(false);
+      setShortcutsOpen(false);
+      setShowProblems(false);
+      return;
+    }
     if (typing) return;
+    if (!mod && !e.altKey) {
+      if (key === 'a') {
+        e.preventDefault();
+        setPaletteOpen(true);
+        return;
+      }
+      if (key === 'f') {
+        e.preventDefault();
+        fitToView();
+        return;
+      }
+      if (e.key === '?') {
+        e.preventDefault();
+        setShortcutsOpen((v) => !v);
+        return;
+      }
+      if (selectedNodeId && e.key.startsWith('Arrow')) {
+        e.preventDefault();
+        const step = e.shiftKey ? 40 : 8;
+        const dx = e.key === 'ArrowLeft' ? -step : e.key === 'ArrowRight' ? step : 0;
+        const dy = e.key === 'ArrowUp' ? -step : e.key === 'ArrowDown' ? step : 0;
+        updateDraft({ ...nudgeStep(draft, selectedNodeId, dx, dy), updatedAt: Date.now() });
+        return;
+      }
+    }
+    if (mod && key === 'c' && selectedNodeId && !window.getSelection()?.toString()) {
+      e.preventDefault();
+      handleCopySteps([selectedNodeId]);
+      return;
+    }
+    if (mod && key === 'v' && stepClipboard) {
+      e.preventDefault();
+      handlePasteSteps();
+      return;
+    }
     if (mod && key === 'z') {
       e.preventDefault();
       stepHistory(e.shiftKey ? 'redo' : 'undo');
@@ -465,8 +650,11 @@ export function WorkflowDesignerMode({
       if (selectedNodeId) handleDeleteNode(selectedNodeId);
       else if (selectedEdgeId) handleDeleteEdge(selectedEdgeId);
     } else if (e.key === 'Escape') {
-      setConnectSourceId(null);
-      setSelectedEdgeId(null);
+      if (connectSourceId) setConnectSourceId(null);
+      else {
+        setSelectedEdgeId(null);
+        setSelectedNodeId(null);
+      }
     }
   };
   useEffect(() => {
@@ -685,6 +873,32 @@ export function WorkflowDesignerMode({
         : [],
     [draft, runs],
   );
+  const overlayRun = useMemo(
+    () => (overlayRunId ? runs.find((r) => r.id === overlayRunId) ?? null : null),
+    [overlayRunId, runs],
+  );
+  const paletteItems = useMemo(() => filterStepCatalog(STEP_TYPE_CATALOG, paletteQuery), [paletteQuery]);
+  const selectedNode = selectedNodeId ? nodeMap.get(selectedNodeId) ?? null : null;
+  const gridCols =
+    panels.list && panels.inspector
+      ? GRID_COLS.both
+      : panels.list
+        ? GRID_COLS.list
+        : panels.inspector
+          ? GRID_COLS.inspector
+          : GRID_COLS.none;
+
+  const handleRunClick = () => {
+    if (problems.length > 0) {
+      setShowProblems(true);
+      setStatusMsg({
+        kind: 'err',
+        text: `Fix ${problems.length} problem${problems.length === 1 ? '' : 's'} before running. Tap a problem to jump to its step.`,
+      });
+      return;
+    }
+    setRunModalOpen(true);
+  };
 
   const toggleProjectBinding = (repoId: string) => {
     if (!draft) return;
@@ -708,9 +922,15 @@ export function WorkflowDesignerMode({
   };
 
   return (
-    <div className="flex-1 min-h-0 grid grid-cols-1 lg:grid-cols-[260px_1fr_330px] divide-y lg:divide-y-0 lg:divide-x divide-border overflow-hidden">
-      {/* LEFT: Saved Workflows List */}
-      <aside className="flex flex-col min-h-0 bg-sidebar/30 overflow-hidden">
+    <div
+      className={cn(
+        'flex-1 min-h-0 grid grid-cols-1 divide-y lg:divide-y-0 lg:divide-x divide-border overflow-hidden',
+        gridCols,
+      )}
+    >
+      {/* LEFT: Saved Workflows List (collapsible) */}
+      {panels.list && (
+      <aside className="flex flex-col min-h-0 max-h-[40vh] lg:max-h-none bg-sidebar/30 overflow-hidden">
         <div className="p-3 border-b border-border bg-card/55 space-y-2 shrink-0">
           <div className="flex items-center gap-1.5">
             <Button
@@ -848,6 +1068,7 @@ export function WorkflowDesignerMode({
           )}
         </div>
       </aside>
+      )}
 
       {/* CENTER: Designer Header + Interactive DAG Canvas */}
       <div className="flex flex-col min-h-0 min-w-0 overflow-hidden bg-background">
@@ -872,21 +1093,29 @@ export function WorkflowDesignerMode({
         ) : (
           <>
             {/* Designer Header */}
-            <div className="px-3.5 py-2.5 border-b border-border bg-card/65 space-y-2 shrink-0">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="flex items-center gap-2 min-w-0 flex-1">
-                  <input
-                    value={draft.name}
-                    onChange={(e) =>
-                      updateDraft({ ...draft, name: e.target.value, updatedAt: Date.now() })
-                    }
-                    placeholder="Workflow name…"
-                    className="min-w-[140px] max-w-[260px] rounded-lg bg-input border border-border px-2.5 py-1 text-xs font-semibold text-foreground focus:outline-none focus:ring-2 focus:ring-ring/40"
-                  />
-                  {isDirty && <Badge variant="warning">Unsaved</Badge>}
-                </div>
+            <div className="px-3 py-2 border-b border-border bg-card/65 space-y-2 shrink-0">
+              <div className="flex flex-wrap items-center gap-1.5">
+                <IconButton
+                  size="xs"
+                  label={panels.list ? 'Hide the workflow list' : 'Show the workflow list'}
+                  active={panels.list}
+                  onClick={() => togglePanel('list')}
+                >
+                  <PanelLeft className="w-3.5 h-3.5" />
+                </IconButton>
+                <input
+                  value={draft.name}
+                  onChange={(e) =>
+                    updateDraft({ ...draft, name: e.target.value, updatedAt: Date.now() })
+                  }
+                  placeholder="Workflow name…"
+                  aria-label="Workflow name"
+                  className="w-[200px] min-w-[120px] max-w-full rounded-lg bg-input border border-border px-2.5 py-1 text-xs font-semibold text-foreground focus:outline-none focus:ring-2 focus:ring-ring/40"
+                />
+                {isDirty && <Badge variant="warning">Unsaved</Badge>}
+                <div className="flex-1" />
 
-                <div className="flex flex-wrap items-center gap-1.5">
+                <div className="flex items-center gap-0.5">
                   <IconButton
                     size="xs"
                     label="Undo (⌘Z)"
@@ -903,58 +1132,201 @@ export function WorkflowDesignerMode({
                   >
                     <Redo2 className="w-3.5 h-3.5" />
                   </IconButton>
-                  <IconButton size="xs" label="Duplicate workflow" onClick={handleDuplicateWorkflow}>
-                    <CopyPlus className="w-3.5 h-3.5" />
-                  </IconButton>
-                  <Button
-                    size="xs"
-                    variant="outline"
-                    onClick={() => setProjectsOpen((v) => !v)}
-                    icon={<FolderGit2 className="w-3.5 h-3.5" />}
-                  >
-                    Projects ({draft.projectIds?.length ?? 0})
-                  </Button>
-                  <Button
-                    size="xs"
-                    variant="outline"
-                    onClick={() => setHistoryOpen(true)}
-                    icon={<History className="w-3.5 h-3.5" />}
-                  >
-                    Versions
-                  </Button>
-                  <Button
-                    size="xs"
-                    variant="secondary"
-                    loading={busy}
-                    onClick={() => void handleSave()}
-                    icon={<Save className="w-3.5 h-3.5" />}
-                  >
-                    Save
-                  </Button>
-                  <Button
-                    size="xs"
-                    variant="primary"
-                    disabled={busy || problems.length > 0}
-                    onClick={() => setRunModalOpen(true)}
-                    icon={<Play className="w-3.5 h-3.5" />}
-                    title={
-                      problems.length > 0
-                        ? `Fix ${problems.length} validation problem(s) first`
-                        : 'Start a workflow run'
-                    }
-                  >
-                    Run
-                  </Button>
-                  <Button
-                    size="xs"
-                    variant={confirmDelete ? 'danger' : 'ghost'}
-                    disabled={busy}
-                    onClick={() => void handleDeleteWorkflow()}
-                    icon={<Trash2 className="w-3.5 h-3.5" />}
-                  >
-                    {confirmDelete ? 'Confirm' : ''}
-                  </Button>
                 </div>
+                <span className="w-px h-5 bg-border" aria-hidden />
+                <Button
+                  size="xs"
+                  variant={paletteOpen ? 'primary' : 'secondary'}
+                  onClick={() => setPaletteOpen((v) => !v)}
+                  icon={<Plus className="w-3.5 h-3.5" />}
+                  title="Add a step (A)"
+                  aria-expanded={paletteOpen}
+                >
+                  Add step
+                </Button>
+                <IconButton size="xs" label="Auto-layout" onClick={handleAutoLayout}>
+                  <LayoutGrid className="w-3.5 h-3.5" />
+                </IconButton>
+                <span className="w-px h-5 bg-border" aria-hidden />
+                <div className="flex items-center gap-0.5">
+                  <IconButton
+                    size="xs"
+                    label="Zoom out"
+                    disabled={zoom <= MIN_ZOOM}
+                    onClick={() => setZoom((z) => clampZoom(z - 15))}
+                  >
+                    <ZoomOut className="w-3.5 h-3.5" />
+                  </IconButton>
+                  <button
+                    type="button"
+                    onClick={() => setZoom(100)}
+                    title="Reset zoom to 100 %"
+                    className="text-[11px] font-mono text-muted-foreground hover:text-foreground w-10 text-center orca-tabular cursor-pointer"
+                  >
+                    {zoom}%
+                  </button>
+                  <IconButton
+                    size="xs"
+                    label="Zoom in"
+                    disabled={zoom >= MAX_ZOOM}
+                    onClick={() => setZoom((z) => clampZoom(z + 15))}
+                  >
+                    <ZoomIn className="w-3.5 h-3.5" />
+                  </IconButton>
+                  <IconButton size="xs" label="Fit to view (F)" onClick={fitToView}>
+                    <Maximize2 className="w-3.5 h-3.5" />
+                  </IconButton>
+                </div>
+                <span className="w-px h-5 bg-border" aria-hidden />
+                <Button
+                  size="xs"
+                  variant={problems.length > 0 ? 'danger' : 'ghost'}
+                  onClick={() => setShowProblems((v) => !v)}
+                  aria-expanded={showProblems}
+                  title={problems.length > 0 ? 'Show validation problems' : 'All checks pass'}
+                  icon={
+                    problems.length > 0 ? (
+                      <AlertCircle className="w-3.5 h-3.5" />
+                    ) : (
+                      <CheckCircle2 className="w-3.5 h-3.5 text-success" />
+                    )
+                  }
+                >
+                  {problems.length > 0 ? problems.length : 'Valid'}
+                </Button>
+                <Button
+                  size="xs"
+                  variant="secondary"
+                  loading={busy}
+                  onClick={() => void handleSave()}
+                  icon={<Save className="w-3.5 h-3.5" />}
+                  title="Save (⌘S)"
+                >
+                  Save
+                </Button>
+                <Button
+                  size="xs"
+                  variant="primary"
+                  disabled={busy}
+                  onClick={handleRunClick}
+                  icon={<Play className="w-3.5 h-3.5" />}
+                  title={
+                    problems.length > 0
+                      ? `Fix ${problems.length} validation problem(s) first`
+                      : 'Start a workflow run'
+                  }
+                >
+                  Run
+                </Button>
+                <div className="relative">
+                  <IconButton
+                    size="xs"
+                    label="More workflow actions"
+                    active={moreOpen}
+                    aria-expanded={moreOpen}
+                    aria-haspopup="menu"
+                    onClick={() => setMoreOpen((v) => !v)}
+                  >
+                    <MoreHorizontal className="w-3.5 h-3.5" />
+                  </IconButton>
+                  {moreOpen && (
+                    <>
+                      <button
+                        type="button"
+                        aria-label="Close menu"
+                        className="fixed inset-0 z-30 cursor-default"
+                        onClick={() => {
+                          setMoreOpen(false);
+                          setConfirmDelete(false);
+                        }}
+                      />
+                      <div
+                        role="menu"
+                        className="absolute right-0 top-full mt-1 z-40 w-60 rounded-xl border border-border bg-card p-1 shadow-lg text-xs"
+                      >
+                        {(
+                          [
+                            {
+                              label: `Bound projects (${draft.projectIds?.length ?? 0})`,
+                              icon: <FolderGit2 className="w-3.5 h-3.5" />,
+                              run: () => setProjectsOpen(true),
+                            },
+                            {
+                              label: 'Version history',
+                              icon: <History className="w-3.5 h-3.5" />,
+                              run: () => setHistoryOpen(true),
+                            },
+                            {
+                              label: 'Duplicate workflow',
+                              icon: <CopyPlus className="w-3.5 h-3.5" />,
+                              run: handleDuplicateWorkflow,
+                            },
+                            {
+                              label: 'Export JSON',
+                              icon: <Download className="w-3.5 h-3.5" />,
+                              run: handleExportJson,
+                            },
+                            ...(hasClipboard
+                              ? [
+                                  {
+                                    label: 'Paste copied steps (⌘V)',
+                                    icon: <ClipboardPaste className="w-3.5 h-3.5" />,
+                                    run: handlePasteSteps,
+                                  },
+                                ]
+                              : []),
+                            {
+                              label: 'Keyboard shortcuts (?)',
+                              icon: <Keyboard className="w-3.5 h-3.5" />,
+                              run: () => setShortcutsOpen(true),
+                            },
+                          ] as const
+                        ).map((item) => (
+                          <button
+                            key={item.label}
+                            type="button"
+                            role="menuitem"
+                            onClick={() => {
+                              setMoreOpen(false);
+                              item.run();
+                            }}
+                            className="w-full flex items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-foreground hover:bg-muted cursor-pointer"
+                          >
+                            <span className="text-muted-foreground">{item.icon}</span>
+                            {item.label}
+                          </button>
+                        ))}
+                        <div className="my-1 h-px bg-border" />
+                        <button
+                          type="button"
+                          role="menuitem"
+                          disabled={busy}
+                          onClick={() => {
+                            if (confirmDelete) setMoreOpen(false);
+                            void handleDeleteWorkflow();
+                          }}
+                          className={cn(
+                            'w-full flex items-center gap-2 rounded-lg px-2.5 py-1.5 text-left cursor-pointer',
+                            confirmDelete
+                              ? 'bg-destructive text-white'
+                              : 'text-destructive hover:bg-destructive/10',
+                          )}
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                          {confirmDelete ? 'Tap again to delete' : 'Delete workflow'}
+                        </button>
+                      </div>
+                    </>
+                  )}
+                </div>
+                <IconButton
+                  size="xs"
+                  label={panels.inspector ? 'Hide the inspector' : 'Show the inspector'}
+                  active={panels.inspector}
+                  onClick={() => togglePanel('inspector')}
+                >
+                  <PanelRight className="w-3.5 h-3.5" />
+                </IconButton>
               </div>
 
               {pendingSwitch && (
@@ -979,288 +1351,85 @@ export function WorkflowDesignerMode({
                 </div>
               )}
 
-              {/* Project Bindings Multi-Select Strip */}
-              {projectsOpen && (
-                <div className="rounded-xl border border-border bg-surface/65 p-2.5 space-y-1.5">
-                  <div className="flex items-center justify-between text-[11px]">
-                    <span className="font-semibold text-foreground">
-                      Bound Projects (select at least one)
-                    </span>
-                    <button
-                      type="button"
-                      onClick={() => setProjectsOpen(false)}
-                      className="text-muted-foreground hover:text-foreground cursor-pointer"
-                    >
-                      Done
-                    </button>
-                  </div>
-                  {repos.length === 0 ? (
-                    <p className="text-[11px] text-muted-foreground">
-                      No workspaces loaded from server.
-                    </p>
-                  ) : (
-                    <div className="flex flex-wrap gap-1.5">
-                      {repos.map((repo) => {
-                        const bound = draft.projectIds?.includes(repo.id) ?? false;
-                        return (
-                          <button
-                            key={repo.id}
-                            type="button"
-                            onClick={() => toggleProjectBinding(repo.id)}
-                            className={cn(
-                              'px-2.5 py-1 rounded-full text-[11px] border transition-colors cursor-pointer',
-                              bound
-                                ? 'bg-primary text-primary-foreground border-transparent'
-                                : 'bg-card text-foreground border-border hover:bg-muted'
-                            )}
-                          >
-                            {repo.displayName || repo.name}
-                          </button>
-                        );
-                      })}
-                    </div>
-                  )}
-                </div>
-              )}
-
-              {/* Canvas Action Bar */}
-              <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5">
-                <div className="flex flex-wrap items-center gap-1.5">
-                  <Button
-                    size="xs"
-                    variant={paletteOpen ? 'primary' : 'secondary'}
-                    onClick={() => setPaletteOpen((v) => !v)}
-                    icon={<Plus className="w-3.5 h-3.5" />}
-                  >
-                    Add Step (15)
-                  </Button>
-                  <Button
-                    size="xs"
-                    variant="outline"
-                    onClick={handleAutoLayout}
-                    icon={<LayoutGrid className="w-3.5 h-3.5" />}
-                  >
-                    Auto-layout
-                  </Button>
-                  {selectedNodeId && (
-                    <>
-                      <Button
-                        size="xs"
-                        variant={connectSourceId === selectedNodeId ? 'primary' : 'outline'}
-                        onClick={() =>
-                          setConnectSourceId((cur) =>
-                            cur === selectedNodeId ? null : selectedNodeId
-                          )
-                        }
-                        icon={<Link2 className="w-3.5 h-3.5" />}
-                      >
-                        {connectSourceId === selectedNodeId ? 'Tap target step…' : 'Connect to…'}
-                      </Button>
-                      <IconButton
-                        size="xs"
-                        label="Duplicate selected step"
-                        onClick={() => handleDuplicateNode(selectedNodeId)}
-                      >
-                        <Copy className="w-3.5 h-3.5" />
-                      </IconButton>
-                      <IconButton
-                        size="xs"
-                        label="Delete selected step"
-                        onClick={() => handleDeleteNode(selectedNodeId)}
-                      >
-                        <Trash2 className="w-3.5 h-3.5 text-destructive" />
-                      </IconButton>
-                    </>
-                  )}
-                </div>
-
-                <div className="flex items-center gap-1.5">
-                  <Button
-                    size="xs"
-                    variant={problems.length > 0 ? 'danger' : 'ghost'}
-                    onClick={() => setShowProblems((v) => !v)}
-                    icon={
-                      problems.length > 0 ? (
-                        <AlertCircle className="w-3.5 h-3.5" />
-                      ) : (
-                        <CheckCircle2 className="w-3.5 h-3.5 text-success" />
-                      )
-                    }
-                  >
-                    {problems.length > 0 ? `${problems.length} issue(s)` : 'Valid'}
-                  </Button>
-                  <IconButton
-                    size="xs"
-                    label="Zoom out"
-                    disabled={zoom <= 60}
-                    onClick={() => setZoom((z) => Math.max(60, z - 15))}
-                  >
-                    <ZoomOut className="w-3.5 h-3.5" />
-                  </IconButton>
-                  <span className="text-[11px] font-mono text-muted-foreground w-9 text-center orca-tabular">
-                    {zoom}%
-                  </span>
-                  <IconButton
-                    size="xs"
-                    label="Zoom in"
-                    disabled={zoom >= 140}
-                    onClick={() => setZoom((z) => Math.min(140, z + 15))}
-                  >
-                    <ZoomIn className="w-3.5 h-3.5" />
-                  </IconButton>
-                  <IconButton size="xs" label="Fit to view" onClick={fitToView}>
-                    <Maximize2 className="w-3.5 h-3.5" />
-                  </IconButton>
-                </div>
-              </div>
-
               {/* Status Banner */}
               {statusMsg && (
                 <div
+                  role="status"
                   className={cn(
-                    'rounded-lg px-3 py-1.5 text-xs border',
+                    'rounded-lg px-3 py-1.5 text-xs border flex items-start gap-2',
                     statusMsg.kind === 'err'
                       ? 'bg-destructive/10 border-destructive/25 text-destructive'
                       : 'bg-success/10 border-success/25 text-success'
                   )}
                 >
-                  {statusMsg.text}
+                  <span className="flex-1">{statusMsg.text}</span>
+                  <button
+                    type="button"
+                    aria-label="Dismiss"
+                    onClick={() => setStatusMsg(null)}
+                    className="opacity-70 hover:opacity-100 cursor-pointer"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
                 </div>
               )}
 
-              {/* Validation Problems Drawer */}
-              {showProblems && (
-                <div className="rounded-xl border border-border bg-surface/70 p-3 space-y-1.5 text-xs">
-                  <div className="flex items-center justify-between font-semibold">
-                    <span>Workflow Validation</span>
-                    <button
-                      type="button"
-                      onClick={() => setShowProblems(false)}
-                      className="text-[11px] text-muted-foreground hover:text-foreground cursor-pointer"
-                    >
-                      Close
-                    </button>
-                  </div>
-                  {problems.length === 0 ? (
-                    <p className="text-success">All checks passed. Ready to save and run.</p>
-                  ) : (
-                    <ul className="list-disc pl-4 space-y-1 text-destructive">
-                      {problems.map((p, idx) => {
-                        const target = problemTarget(p, draft.nodes);
-                        return (
-                          <li key={idx}>
-                            {target ? (
-                              <button
-                                type="button"
-                                className="text-left underline decoration-dotted underline-offset-2 hover:decoration-solid cursor-pointer"
-                                title="Select this step"
-                                onClick={() => {
-                                  setSelectedNodeId(target);
-                                  setSelectedEdgeId(null);
-                                }}
-                              >
-                                {p}
-                              </button>
-                            ) : (
-                              p
-                            )}
-                          </li>
-                        );
-                      })}
-                    </ul>
-                  )}
-                </div>
-              )}
-
-              {/* 15 Step Types Palette Drawer */}
-              {paletteOpen && (
-                <div className="rounded-xl border border-border bg-card p-3 space-y-2.5 max-h-64 overflow-y-auto orca-scroll shadow-md">
-                  <div className="flex items-center justify-between">
-                    <span className="text-xs font-semibold text-foreground">
-                      Add Step — 15 Step Types
-                    </span>
-                    <button
-                      type="button"
-                      onClick={() => setPaletteOpen(false)}
-                      className="text-[11px] text-muted-foreground hover:text-foreground cursor-pointer"
-                    >
-                      Close
-                    </button>
-                  </div>
-                  {(['Agents', 'Control', 'Human & Notify', 'Data & Subflow'] as const).map(
-                    (cat) => (
-                      <div key={cat} className="space-y-1.5">
-                        <span className="text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
-                          {cat}
-                        </span>
-                        <div className="grid grid-cols-2 sm:grid-cols-3 gap-1.5">
-                          {STEP_TYPE_CATALOG.filter((i) => i.category === cat).map((item) => (
-                            <button
-                              key={item.type}
-                              type="button"
-                              onClick={() => handleAddStep(item.type)}
-                              className="text-left rounded-lg border border-border bg-surface/60 hover:bg-muted p-2 transition-colors cursor-pointer space-y-0.5"
-                            >
-                              <div className="flex items-center gap-1.5">
-                                <span
-                                  className="w-2 h-2 rounded-full shrink-0"
-                                  style={{ backgroundColor: item.accent }}
-                                />
-                                <span className="text-[11.5px] font-semibold text-foreground truncate">
-                                  {item.label}
-                                </span>
-                              </div>
-                              <p className="text-[10px] text-muted-foreground line-clamp-2 leading-tight">
-                                {item.description}
-                              </p>
-                            </button>
-                          ))}
-                        </div>
-                      </div>
-                    )
-                  )}
+              {/* Recent runs: tap to show a run's step states on the canvas */}
+              {draftRuns.length > 0 && (
+                <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+                  <span className="font-semibold text-muted-foreground">Recent runs</span>
+                  {draftRuns.map((run) => {
+                    const shown = overlayRunId === run.id;
+                    return (
+                      <span
+                        key={run.id}
+                        className={cn(
+                          'inline-flex items-center rounded-full border text-foreground',
+                          shown ? 'border-ring bg-ring/15' : 'border-border bg-card/70',
+                        )}
+                      >
+                        <button
+                          type="button"
+                          aria-pressed={shown}
+                          onClick={() => setOverlayRunId(shown ? null : run.id)}
+                          title={`${run.status}${run.error ? `: ${run.error}` : ''} · ${shown ? 'hide' : 'show'} its step states on the canvas`}
+                          className="inline-flex items-center gap-1.5 pl-2 pr-1.5 py-0.5 rounded-l-full hover:bg-muted cursor-pointer"
+                        >
+                          <span className={cn('w-1.5 h-1.5 rounded-full', RUN_STATUS_DOT[run.status] ?? 'bg-muted-foreground')} />
+                          <span>{timeAgo(run.startedAt)}</span>
+                          <span className="text-muted-foreground orca-tabular">
+                            {formatDuration(run.startedAt, run.finishedAt)}
+                          </span>
+                          {shown && <Eye className="w-2.5 h-2.5 text-ring" />}
+                        </button>
+                        {onOpenRun && (
+                          <button
+                            type="button"
+                            onClick={() => onOpenRun(run.id)}
+                            title="Open this run in Runs"
+                            aria-label="Open this run in Runs"
+                            className="px-1.5 py-1 border-l border-border rounded-r-full hover:bg-muted cursor-pointer"
+                          >
+                            <ExternalLink className="w-2.5 h-2.5 text-muted-foreground" />
+                          </button>
+                        )}
+                      </span>
+                    );
+                  })}
                 </div>
               )}
             </div>
 
             {/* Interactive SVG DAG Canvas */}
-            <div ref={canvasWrapRef} className="flex-1 min-h-0 overflow-auto orca-scroll bg-background/60 p-3">
-              {draftRuns.length > 0 && (
-                <div className="mb-2 flex flex-wrap items-center gap-1.5 text-[11px]">
-                  <span className="font-semibold text-muted-foreground">Recent runs</span>
-                  {draftRuns.map((run) => (
-                    <button
-                      key={run.id}
-                      type="button"
-                      disabled={!onOpenRun}
-                      onClick={() => onOpenRun?.(run.id)}
-                      title={`${run.status}${run.error ? `: ${run.error}` : ''} · open in Runs`}
-                      className="inline-flex items-center gap-1.5 rounded-full border border-border bg-card/70 px-2 py-0.5 text-foreground hover:bg-muted cursor-pointer disabled:cursor-default"
-                    >
-                      <span className={cn('w-1.5 h-1.5 rounded-full', RUN_STATUS_DOT[run.status] ?? 'bg-muted-foreground')} />
-                      <span>{timeAgo(run.startedAt)}</span>
-                      <span className="text-muted-foreground orca-tabular">
-                        {formatDuration(run.startedAt, run.finishedAt)}
-                      </span>
-                      {onOpenRun && <ExternalLink className="w-2.5 h-2.5 text-muted-foreground" />}
-                    </button>
-                  ))}
-                </div>
+            <div className="relative flex-1 min-h-0 flex flex-col">
+            <div
+              ref={canvasWrapRef}
+              className={cn(
+                'flex-1 min-h-0 overflow-auto orca-scroll bg-background/60 p-4',
+                // Room for the floating hint/legend so it never covers the first row of steps.
+                (connectSourceId || overlayRun) && 'pt-14',
               )}
-              {connectSourceId && (
-                <div className="mb-2 inline-flex items-center gap-2 rounded-full bg-ai-action/15 border border-ai-action/30 px-3 py-1 text-xs text-ai-action">
-                  <Link2 className="w-3.5 h-3.5" />
-                  <span>Tap another step on the canvas to connect from "{connectSourceId}"</span>
-                  <button
-                    type="button"
-                    onClick={() => setConnectSourceId(null)}
-                    className="underline cursor-pointer"
-                  >
-                    Cancel
-                  </button>
-                </div>
-              )}
-
+            >
               <svg
                 width={Math.round(canvasBounds.width * scale)}
                 height={Math.round(canvasBounds.height * scale)}
@@ -1380,6 +1549,8 @@ export function WorkflowDesignerMode({
                             ? `≤${node.maxIterations} tries`
                             : node.id;
                   const hasIssue = issueNodeIds.has(node.id);
+                  const runStatus = overlayRun ? overlayRun.nodes[node.id]?.status ?? 'waiting' : null;
+                  const runStroke = runStatus ? OVERLAY_STROKE[runStatus] ?? OVERLAY_STROKE.waiting : null;
                   return (
                     <g
                       key={node.id}
@@ -1405,8 +1576,11 @@ export function WorkflowDesignerMode({
                         height={NODE_H}
                         rx={13}
                         fill="var(--card)"
-                        stroke={isSource ? '#8b5cf6' : isSelected ? '#3b82f6' : 'var(--border)'}
-                        strokeWidth={isSelected || isSource ? 2.4 : 1.4}
+                        stroke={
+                          isSource ? '#8b5cf6' : isSelected ? '#3b82f6' : runStroke ?? 'var(--border)'
+                        }
+                        strokeWidth={isSelected || isSource ? 2.4 : runStroke ? 2 : 1.4}
+                        strokeDasharray={runStatus === 'skipped' || runStatus === 'waiting' ? '5 4' : undefined}
                       />
                       {/* Left color accent bar */}
                       <rect
@@ -1431,9 +1605,10 @@ export function WorkflowDesignerMode({
                         y={y + 22}
                         textAnchor="end"
                         fontSize={9}
-                        fill="var(--muted-foreground)"
+                        fontWeight={runStatus ? 700 : 400}
+                        fill={runStroke ?? 'var(--muted-foreground)'}
                       >
-                        {node.id}
+                        {runStatus ?? node.id}
                       </text>
                       <text
                         x={x + 14}
@@ -1466,12 +1641,291 @@ export function WorkflowDesignerMode({
                 })}
               </svg>
             </div>
+
+              {/* Top-left: connect hint or run overlay legend */}
+              {(connectSourceId || overlayRun) && (
+                <div className="absolute left-3 top-3 z-10 flex flex-col items-start gap-1.5 pointer-events-none">
+                  {connectSourceId && (
+                    <div className="pointer-events-auto inline-flex items-center gap-2 rounded-full bg-card border border-ai-action/40 px-3 py-1 text-xs text-ai-action shadow-md">
+                      <Link2 className="w-3.5 h-3.5" />
+                      <span>Tap another step to connect from "{connectSourceId}"</span>
+                      <button type="button" onClick={() => setConnectSourceId(null)} className="underline cursor-pointer">
+                        Cancel
+                      </button>
+                    </div>
+                  )}
+                  {overlayRun && (
+                    <div className="pointer-events-auto inline-flex flex-wrap items-center gap-2 rounded-full bg-card border border-border px-3 py-1 text-[11px] text-foreground shadow-md">
+                      <Eye className="w-3.5 h-3.5 text-ring" />
+                      <span>
+                        Run {timeAgo(overlayRun.startedAt)} · <strong>{overlayRun.status}</strong>
+                      </span>
+                      {(['completed', 'running', 'failed', 'skipped'] as const).map((s) => (
+                        <span key={s} className="inline-flex items-center gap-1 text-muted-foreground">
+                          <span className="w-2 h-2 rounded-full" style={{ backgroundColor: OVERLAY_STROKE[s] }} />
+                          {s}
+                        </span>
+                      ))}
+                      {overlayRun.template.nodes.length !== draft.nodes.length && (
+                        <span className="text-warning">workflow changed since this run</span>
+                      )}
+                      <button
+                        type="button"
+                        aria-label="Hide run states"
+                        onClick={() => setOverlayRunId(null)}
+                        className="text-muted-foreground hover:text-foreground cursor-pointer"
+                      >
+                        <X className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {/* Add Step palette (floating, searchable) */}
+              {paletteOpen && (
+                <div
+                  role="dialog"
+                  aria-label="Add a step"
+                  className="absolute left-3 top-3 z-20 w-[min(560px,calc(100%-24px))] max-h-[calc(100%-24px)] flex flex-col rounded-xl border border-border bg-card shadow-xl"
+                >
+                  <div className="flex items-center gap-2 p-2.5 border-b border-border">
+                    <Search className="w-3.5 h-3.5 text-muted-foreground shrink-0" />
+                    <input
+                      autoFocus
+                      value={paletteQuery}
+                      onChange={(e) => setPaletteQuery(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter' && paletteItems[0]) {
+                          e.preventDefault();
+                          handleAddStep(paletteItems[0].type);
+                        }
+                      }}
+                      placeholder={
+                        selectedNode
+                          ? `Search 15 step types · adds after "${stepDisplayName(selectedNode)}"`
+                          : 'Search 15 step types…'
+                      }
+                      aria-label="Search step types"
+                      className="flex-1 min-w-0 bg-transparent text-xs text-foreground placeholder:text-muted-foreground focus:outline-none"
+                    />
+                    <IconButton size="xs" label="Close (Esc)" onClick={() => setPaletteOpen(false)}>
+                      <X className="w-3.5 h-3.5" />
+                    </IconButton>
+                  </div>
+                  <div className="overflow-y-auto orca-scroll p-2.5 space-y-2.5">
+                    {paletteItems.length === 0 && (
+                      <p className="py-4 text-center text-[11px] text-muted-foreground">
+                        No step type matches "{paletteQuery.trim()}".
+                      </p>
+                    )}
+                    {(['Agents', 'Control', 'Human & Notify', 'Data & Subflow'] as const).map((cat) => {
+                      const items = paletteItems.filter((i) => i.category === cat);
+                      if (items.length === 0) return null;
+                      return (
+                        <div key={cat} className="space-y-1.5">
+                          <span className="text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
+                            {cat}
+                          </span>
+                          <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
+                            {items.map((item) => (
+                              <button
+                                key={item.type}
+                                type="button"
+                                onClick={() => handleAddStep(item.type)}
+                                className={cn(
+                                  'text-left rounded-lg border bg-surface/60 hover:bg-muted p-2 transition-colors cursor-pointer space-y-0.5',
+                                  item === paletteItems[0] && paletteQuery.trim()
+                                    ? 'border-ring/60'
+                                    : 'border-border',
+                                )}
+                              >
+                                <div className="flex items-center gap-1.5">
+                                  <span className="w-2 h-2 rounded-full shrink-0" style={{ backgroundColor: item.accent }} />
+                                  <span className="text-[11.5px] font-semibold text-foreground">{item.label}</span>
+                                </div>
+                                <p className="text-[10.5px] text-muted-foreground leading-snug">{item.description}</p>
+                              </button>
+                            ))}
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+
+              {/* Validation problems (floating) */}
+              {showProblems && (
+                <div
+                  role="dialog"
+                  aria-label="Workflow validation"
+                  className="absolute right-3 top-3 z-20 w-[min(380px,calc(100%-24px))] max-h-[calc(100%-24px)] overflow-y-auto orca-scroll rounded-xl border border-border bg-card p-3 space-y-2 text-xs shadow-xl"
+                >
+                  <div className="flex items-center justify-between font-semibold">
+                    <span>
+                      {problems.length === 0
+                        ? 'Workflow validation'
+                        : `${problems.length} problem${problems.length === 1 ? '' : 's'} to fix`}
+                    </span>
+                    <IconButton size="xs" label="Close (Esc)" onClick={() => setShowProblems(false)}>
+                      <X className="w-3.5 h-3.5" />
+                    </IconButton>
+                  </div>
+                  {problems.length === 0 ? (
+                    <p className="text-success">All checks passed. Ready to save and run.</p>
+                  ) : (
+                    <ul className="space-y-1">
+                      {problems.map((p, idx) => {
+                        const target = problemTarget(p, draft.nodes);
+                        const isProjects = /project/i.test(p);
+                        return (
+                          <li key={idx}>
+                            <button
+                              type="button"
+                              disabled={!target && !isProjects}
+                              className="w-full flex items-start gap-2 rounded-lg px-2 py-1.5 text-left text-destructive hover:bg-destructive/10 disabled:hover:bg-transparent cursor-pointer disabled:cursor-default"
+                              title={target ? 'Select this step' : isProjects ? 'Bind projects' : undefined}
+                              onClick={() => {
+                                if (target) {
+                                  setSelectedNodeId(target);
+                                  setSelectedEdgeId(null);
+                                } else if (isProjects) {
+                                  setProjectsOpen(true);
+                                }
+                              }}
+                            >
+                              <AlertCircle className="w-3.5 h-3.5 shrink-0 mt-px" />
+                              <span className="flex-1">{p}</span>
+                            </button>
+                          </li>
+                        );
+                      })}
+                    </ul>
+                  )}
+                </div>
+              )}
+
+              {/* Selected step: floating action bar */}
+              {selectedNode && !paletteOpen && (
+                <div className="absolute bottom-3 left-1/2 -translate-x-1/2 z-10 max-w-[calc(100%-24px)] flex items-center gap-1 rounded-full border border-border bg-card/95 backdrop-blur px-2 py-1 shadow-lg">
+                  <span
+                    className="w-2 h-2 rounded-full shrink-0 ml-1"
+                    style={{ backgroundColor: STEP_META_BY_TYPE[selectedNode.type].accent }}
+                  />
+                  <span className="text-[11px] font-semibold text-foreground truncate max-w-[160px] px-1">
+                    {stepDisplayName(selectedNode)}
+                  </span>
+                  <span className="w-px h-4 bg-border" aria-hidden />
+                  <Button
+                    size="xs"
+                    variant={connectSourceId === selectedNode.id ? 'primary' : 'ghost'}
+                    disabled={selectedNode.type === 'end'}
+                    onClick={() =>
+                      setConnectSourceId((cur) => (cur === selectedNode.id ? null : selectedNode.id))
+                    }
+                    icon={<Link2 className="w-3.5 h-3.5" />}
+                  >
+                    {connectSourceId === selectedNode.id ? 'Tap target…' : 'Connect'}
+                  </Button>
+                  <IconButton size="xs" label="Add a step after this one (A)" onClick={() => setPaletteOpen(true)}>
+                    <Plus className="w-3.5 h-3.5" />
+                  </IconButton>
+                  <IconButton size="xs" label="Copy step (⌘C)" onClick={() => handleCopySteps([selectedNode.id])}>
+                    <Copy className="w-3.5 h-3.5" />
+                  </IconButton>
+                  <IconButton size="xs" label="Duplicate step (⌘D)" onClick={() => handleDuplicateNode(selectedNode.id)}>
+                    <CopyPlus className="w-3.5 h-3.5" />
+                  </IconButton>
+                  <IconButton size="xs" label="Delete step (Delete)" onClick={() => handleDeleteNode(selectedNode.id)}>
+                    <Trash2 className="w-3.5 h-3.5 text-destructive" />
+                  </IconButton>
+                </div>
+              )}
+
+              {/* Bound projects (floating) */}
+              {projectsOpen && (
+                <div
+                  role="dialog"
+                  aria-label="Bound projects"
+                  className="absolute right-3 top-3 z-20 w-[min(380px,calc(100%-24px))] rounded-xl border border-border bg-card p-3 space-y-2 shadow-xl"
+                >
+                  <div className="flex items-center justify-between text-xs font-semibold text-foreground">
+                    <span>Bound projects (at least one)</span>
+                    <Button size="xs" variant="secondary" onClick={() => setProjectsOpen(false)}>
+                      Done
+                    </Button>
+                  </div>
+                  {repos.length === 0 ? (
+                    <p className="text-[11px] text-muted-foreground">No workspaces loaded from the host.</p>
+                  ) : (
+                    <div className="flex flex-wrap gap-1.5">
+                      {repos.map((repo) => {
+                        const bound = draft.projectIds?.includes(repo.id) ?? false;
+                        return (
+                          <button
+                            key={repo.id}
+                            type="button"
+                            aria-pressed={bound}
+                            onClick={() => toggleProjectBinding(repo.id)}
+                            className={cn(
+                              'px-2.5 py-1 rounded-full text-[11px] border transition-colors cursor-pointer',
+                              bound
+                                ? 'bg-primary text-primary-foreground border-transparent'
+                                : 'bg-card text-foreground border-border hover:bg-muted'
+                            )}
+                          >
+                            {repo.displayName || repo.name}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
           </>
         )}
       </div>
 
+      {/* Keyboard shortcuts sheet */}
+      {shortcutsOpen && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4"
+          onClick={() => setShortcutsOpen(false)}
+        >
+          <div
+            role="dialog"
+            aria-label="Designer keyboard shortcuts"
+            className="w-full max-w-md rounded-2xl border border-border bg-card p-4 shadow-2xl space-y-3"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between">
+              <span className="text-sm font-semibold text-foreground inline-flex items-center gap-2">
+                <Keyboard className="w-4 h-4" /> Designer shortcuts
+              </span>
+              <IconButton size="xs" label="Close" onClick={() => setShortcutsOpen(false)}>
+                <X className="w-3.5 h-3.5" />
+              </IconButton>
+            </div>
+            <dl className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-1.5 text-xs">
+              {SHORTCUTS.map(([keys, what]) => (
+                <React.Fragment key={keys}>
+                  <dt>
+                    <kbd className="rounded-md border border-border bg-surface px-1.5 py-0.5 font-mono text-[11px] text-foreground">
+                      {keys}
+                    </kbd>
+                  </dt>
+                  <dd className="text-muted-foreground">{what}</dd>
+                </React.Fragment>
+              ))}
+            </dl>
+          </div>
+        </div>
+      )}
+
       {/* RIGHT: 5-Tab Workflow Inspector */}
-      {draft ? (
+      {draft && panels.inspector ? (
         <WorkflowInspector
           template={draft}
           allTemplates={templates}
@@ -1485,11 +1939,11 @@ export function WorkflowDesignerMode({
           onDuplicateNode={handleDuplicateNode}
           onDeleteNode={handleDeleteNode}
         />
-      ) : (
+      ) : !draft && panels.inspector ? (
         <aside className="bg-sidebar/25 border-l border-border p-4 flex items-center justify-center text-xs text-muted-foreground">
           No workflow open
         </aside>
-      )}
+      ) : null}
 
       {/* Modals */}
       <TemplateGalleryModal

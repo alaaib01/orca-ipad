@@ -2,6 +2,14 @@ import { describe, expect, it } from 'vitest'
 import type { ForkWorkflowNode, ForkWorkflowRun, ForkWorkflowTemplate } from '../src/pages/fork/orchestra/types'
 import {
   MAX_UNDO,
+  MAX_ZOOM,
+  MIN_ZOOM,
+  clampZoom,
+  copySteps,
+  filterStepCatalog,
+  fitZoom,
+  nudgeStep,
+  pasteSteps,
   filterTemplates,
   problemNodeIds,
   problemTarget,
@@ -130,5 +138,78 @@ describe('runReportMarkdown', () => {
     expect(md).toContain('### b (error)')
     expect(md).toContain(`${'x'.repeat(1200)}…`)
     expect(md).not.toContain('x'.repeat(1201))
+  })
+})
+
+describe('designer zoom', () => {
+  it('clamps to the zoom range', () => {
+    expect(clampZoom(10)).toBe(MIN_ZOOM)
+    expect(clampZoom(999)).toBe(MAX_ZOOM)
+    expect(clampZoom(87.6)).toBe(88)
+  })
+
+  it('fits the tighter axis and never zooms past 100 %', () => {
+    expect(fitZoom({ width: 2000, height: 400 }, { width: 1000, height: 800 })).toBe(50)
+    expect(fitZoom({ width: 400, height: 2000 }, { width: 1000, height: 800 })).toBe(MIN_ZOOM)
+    expect(fitZoom({ width: 200, height: 100 }, { width: 1000, height: 800 })).toBe(100)
+    expect(fitZoom({ width: 0, height: 100 }, { width: 1000, height: 800 })).toBe(100)
+  })
+})
+
+describe('step copy, paste and nudge', () => {
+  const at = (id: string, x: number, y: number): ForkWorkflowNode =>
+    ({ ...node(id, id), position: { x, y } }) as ForkWorkflowNode
+  const base: ForkWorkflowTemplate = {
+    ...tpl('w', 'W', 0, [at('a', 0, 0), at('b', 280, 0), at('c', 560, 0)]),
+    edges: [
+      { id: 'e0', source: 'a', target: 'b' },
+      { id: 'e1', source: 'b', target: 'c' }
+    ]
+  }
+
+  it('copies the chosen steps and only the links between them', () => {
+    const clip = copySteps(base, ['a', 'b'])!
+    expect(clip.nodes.map((n) => n.id)).toEqual(['a', 'b'])
+    expect(clip.edges.map((e) => e.id)).toEqual(['e0'])
+    expect(copySteps(base, ['zzz'])).toBeNull()
+  })
+
+  it('renames taken ids, rewires pasted links and offsets on the grid', () => {
+    const clip = copySteps(base, ['a', 'b'])!
+    const { template, pastedIds } = pasteSteps(base, clip, { x: 40, y: 110 })
+    expect(pastedIds).toEqual(['a_2', 'b_2'])
+    expect(template.nodes).toHaveLength(5)
+    expect(template.nodes.find((n) => n.id === 'a_2')!.position).toEqual({ x: 40, y: 112 })
+    const pastedEdge = template.edges[template.edges.length - 1]
+    expect(pastedEdge).toMatchObject({ id: 'e0_2', source: 'a_2', target: 'b_2' })
+    // The original is untouched.
+    expect(base.nodes).toHaveLength(3)
+  })
+
+  it('keeps ids that are free in the target workflow', () => {
+    const other = tpl('o', 'O', 0, [at('x', 0, 0)])
+    const { pastedIds } = pasteSteps(other, copySteps(base, ['c'])!, { x: 0, y: 0 })
+    expect(pastedIds).toEqual(['c'])
+  })
+
+  it('nudges one step', () => {
+    const moved = nudgeStep(base, 'b', 8, -8)
+    expect(moved.nodes.find((n) => n.id === 'b')!.position).toEqual({ x: 288, y: -8 })
+    expect(moved.nodes.find((n) => n.id === 'a')!.position).toEqual({ x: 0, y: 0 })
+  })
+})
+
+describe('step catalog search', () => {
+  const catalog = [
+    { type: 'task', label: 'Agent Task', description: 'Run an AI worker', category: 'Agents' },
+    { type: 'delay', label: 'Delay', description: 'Wait some minutes', category: 'Control' },
+    { type: 'notify', label: 'Notify', description: 'Send a phone alert', category: 'Human & Notify' }
+  ]
+
+  it('matches every word across label, type, category and description', () => {
+    expect(filterStepCatalog(catalog, '')).toHaveLength(3)
+    expect(filterStepCatalog(catalog, 'agent').map((c) => c.type)).toEqual(['task'])
+    expect(filterStepCatalog(catalog, 'phone alert').map((c) => c.type)).toEqual(['notify'])
+    expect(filterStepCatalog(catalog, 'wait task')).toEqual([])
   })
 })

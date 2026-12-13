@@ -653,7 +653,7 @@ export function OrchestraPage() {
           onFocusHandled={clearFocusTemplate}
         />
       ) : (
-        <div className="flex-1 min-h-0 grid grid-cols-1 lg:grid-cols-[310px_1fr] divide-y lg:divide-y-0 lg:divide-x divide-border overflow-hidden">
+        <div className="flex-1 min-h-0 grid grid-cols-1 lg:grid-cols-[300px_minmax(0,1fr)] divide-y lg:divide-y-0 lg:divide-x divide-border overflow-hidden">
           {/* Left Run List Sidebar */}
           <RunListSidebar
             entries={entries}
@@ -679,7 +679,7 @@ export function OrchestraPage() {
           />
 
           {/* Right Run Detail Area */}
-          <main className="flex-1 min-h-0 overflow-y-auto orca-scroll p-4 sm:p-5 space-y-4">
+          <main className="flex-1 min-h-0 min-w-0 overflow-y-auto overflow-x-hidden orca-scroll p-4 sm:p-5 space-y-4">
             {/* Inline Receipt Inspector Banner on Write Failure */}
             {mutationError && (
               <ReceiptInspectorBanner
@@ -918,6 +918,7 @@ export function OrchestraPage() {
                 {/* If workflow-only run with no server run yet */}
                 {!activeServerRunId && selectedEntry.workflow ? (
                   <WorkflowRunTab
+                    key={selectedEntry.workflow.id}
                     run={selectedEntry.workflow}
                     busy={busy}
                     onCancel={handleCancelWorkflow}
@@ -977,6 +978,7 @@ export function OrchestraPage() {
                     {/* Active Tab Content */}
                     {effectiveTab === 'workflow' && selectedEntry.workflow ? (
                       <WorkflowRunTab
+                        key={selectedEntry.workflow.id}
                         run={selectedEntry.workflow}
                         busy={busy}
                         onCancel={handleCancelWorkflow}
