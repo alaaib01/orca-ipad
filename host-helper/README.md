@@ -94,6 +94,7 @@ database in one transaction, fenced by `draft_rev`. Reads first bring `draft/` u
 | Install | `setup.run` (`check`, `install`, `uninstall` with `--global`, `--repo`, `--installed-repos`; `repair`; `verify [--strict] [--tests]`), always from the latest release; `tests.run` (`scripts/test_*.py` on a throwaway copy of the draft) |
 | Rule switches | `rules.enableSupport`, `rules.setSwitch` |
 | Host | `service` (`install`, `uninstall`, `state`) |
+| Scope map | `scopes.sync` (`paths`: project folders added in the app; adds the missing ones to `~/.local/share/ai-setup/scopes.json`, which `orca-util` resolves projects from, with ids derived from the path; no database needed). A global `setup.run` `install`/`repair` keeps these entries when the release's own map replaces the file. The app calls it after adding or cloning a project. |
 
 Saving JSON keeps the original text of every value that did not change, so the diff of a hand-formatted
 `rule-sets.json` or `skill-catalog.json` stays small. Every installer and test command is built from a fixed list of

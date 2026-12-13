@@ -15,6 +15,7 @@ import {
 } from 'lucide-react';
 import { useUiStore, useWorkspaceStore } from '@/state';
 import { workspacesApi } from '@/rpc';
+import { syncProjectScopes } from '@/pages/core/agent-setup/syncScopes';
 import { nativeBridge } from '@/native/bridge';
 import { DynamicIcon, IconPickerInput } from '@/components/IconPicker';
 import {
@@ -119,6 +120,7 @@ export function ProjectsSection({ ctrl }: { ctrl: HostSettingsController }) {
       if (addMode === 'existing') {
         if (!addPath.trim()) throw new Error('Enter an absolute path on the remote host.');
         await workspacesApi.addRepo(addPath.trim(), addKind, addDisplayName.trim() || undefined);
+        void syncProjectScopes();
         await notifyUpdated(`Added project ${addDisplayName.trim() || addPath.trim()}`);
       } else {
         if (!cloneUrl.trim() || !cloneDest.trim()) {
@@ -129,6 +131,7 @@ export function ProjectsSection({ ctrl }: { ctrl: HostSettingsController }) {
           destination: cloneDest.trim(),
           folderName: cloneFolder.trim() || undefined,
         });
+        void syncProjectScopes();
         await notifyUpdated(`Cloned ${cloneUrl.trim()}`);
       }
       setAddOpen(false);

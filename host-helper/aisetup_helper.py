@@ -68,7 +68,7 @@ def _load_store() -> Any:
 
 store_mod = _load_store()
 
-HELPER_VERSION = "2.0.0"
+HELPER_VERSION = "2.1.0"
 SERVICE_LABEL = "com.orca.aisetup-helper"
 KEEP_BACKUPS = 30
 MAX_READ_BYTES = 2 * 1024 * 1024
@@ -1120,6 +1120,57 @@ def setup_argv(root: Path, params: Dict[str, Any]) -> List[str]:
     return argv
 
 
+def scopes_file() -> Path:
+    """The scope map orca-util reads: the installer copies the release's `tools/orca-util/scopes.json` here."""
+    return home() / ".local" / "share" / "ai-setup" / "scopes.json"
+
+
+def scope_entry(path: str) -> Dict[str, Any]:
+    """A new project entry; its ids come from the path, so registering the same folder twice gives the same ids."""
+    digest = hashlib.sha256(path.encode("utf-8")).hexdigest()[:24]
+    return {"path": path, "scope": {"kind": "project", "workspaceId": f"ws_{digest}", "projectId": f"prj_{digest}"}}
+
+
+def read_scope_entries() -> List[Dict[str, Any]]:
+    data = read_json(scopes_file(), {})
+    projects = data.get("projects") if isinstance(data, dict) else None
+    return [e for e in projects if isinstance(e, dict) and isinstance(e.get("path"), str)] if isinstance(projects, list) else []
+
+
+def merge_scope_entries(entries: List[Dict[str, Any]], paths: List[str]) -> List[str]:
+    """Adds `entries` and new folders for `paths` that the installed scope map lacks; returns the added paths."""
+    target = scopes_file()
+    data = read_json(target, {})
+    if not isinstance(data, dict):
+        data = {}
+    projects = data.get("projects") if isinstance(data.get("projects"), list) else []
+    known = {e.get("path") for e in projects if isinstance(e, dict)}
+    added: List[str] = []
+    for entry in [*entries, *(scope_entry(p) for p in paths)]:
+        if entry["path"] not in known:
+            projects.append(entry)
+            known.add(entry["path"])
+            added.append(entry["path"])
+    if added:
+        atomic_write(target, json.dumps({**data, "projects": projects}, indent=2) + "\n")
+    return added
+
+
+def op_scopes_sync(root: Path, params: Dict[str, Any], ctx: "Context") -> Dict[str, Any]:
+    """Registers the folders of the projects added in the app in the scope map orca-util resolves projects from."""
+    paths = params.get("paths")
+    if not isinstance(paths, list) or len(paths) > 500:
+        raise HelperError("invalid_request", "paths must be a list of at most 500 folders")
+    clean: List[str] = []
+    for item in paths:
+        if not isinstance(item, str) or "\0" in item or not item.startswith("/"):
+            raise HelperError("invalid_request", "every path must be absolute")
+        item = os.path.normpath(item)
+        if item != "/" and Path(item).is_dir():
+            clean.append(item)
+    return {"added": merge_scope_entries([], clean)}
+
+
 def op_setup(root: Path, params: Dict[str, Any], ctx: "Context") -> Dict[str, Any]:
     """Run ai-setup's installer from the latest release (never from the draft)."""
     release = ctx.store.release()
@@ -1127,7 +1178,11 @@ def op_setup(root: Path, params: Dict[str, Any], ctx: "Context") -> Dict[str, An
         raise HelperError("no_release", "publish a release first: installs always run from a published release")
     folder = store_mod.materialize_release(ctx.home, ctx.store, release)
     argv = setup_argv(folder, params)
+    global_write = params.get("action") in ("install", "repair") and params.get("scope") != "repo"
+    kept = read_scope_entries() if global_write else []        # the install replaces the scope map with the release's
     result = run(argv, folder, timeout=RUN_TIMEOUT, log=ctx.log)
+    if result["code"] == 0 and global_write:
+        merge_scope_entries(kept, [])
     if result["code"] == 0 and params.get("action") in ("install", "repair") and params.get("scope") != "repo":
         link_source(folder)
     store_mod.prune_releases(ctx.home, [release["id"], installed_release(ctx) or 0])
@@ -1340,12 +1395,12 @@ OPS: Dict[str, Callable[[Path, Dict[str, Any], "Context"], Dict[str, Any]]] = {
     "release.diff": op_release_diff, "release.publish": op_release_publish, "release.list": op_release_list,
     "release.discard": op_release_discard, "release.restore": op_release_restore,
     "store.import": op_store_import, "store.export": op_store_export,
-    "blocks.recent": op_blocks, "service": op_service,
+    "blocks.recent": op_blocks, "service": op_service, "scopes.sync": op_scopes_sync,
 }
 # Ops that change files in the draft folder: their changes are sent to the database right after (one transaction).
 DRAFT_WRITES = {"rules.enableSupport", "config.save", "catalog.save", "ruleSet.create", "ruleSet.delete",
                 "doc.create", "skill.create", "skill.move", "skill.delete", "file.write", "file.delete", "file.rename"}
-NO_STORE = {"blocks.recent", "service"}            # host-only ops: no database needed
+NO_STORE = {"blocks.recent", "service", "scopes.sync"}           # host-only ops: no database needed
 STATUS_OPS = {"status", "snapshot"}                # still answer before the store is migrated or imported
 LONG_OPS = {"setup.run", "tests.run"}              # minutes long: hold the draft lock only while preparing
 

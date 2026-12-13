@@ -38,6 +38,7 @@ import {
 } from 'lucide-react';
 import { resolveWorktreeSelector, useUiStore, useWorkbenchStore, useWorkspaceStore } from '@/state';
 import { gitApi, workspacesApi, type ProjectGroupSummary, type WorktreeSummary } from '@/rpc';
+import { syncProjectScopes } from '@/pages/core/agent-setup/syncScopes';
 import { nativeBridge } from '@/native/bridge';
 import {
   Badge,
@@ -2016,11 +2017,13 @@ export function ContextSidebar({ tier, onNavigate }: ContextSidebarProps) {
         onClose={() => setAddProjectOpen(false)}
         onAddExisting={async (path, kind, displayName) => {
           await workspacesApi.addRepo(path, kind, displayName);
+          void syncProjectScopes();
           await refresh();
           flashToast(`Added ${displayName || path}`);
         }}
         onClone={async (url, destination, folderName) => {
           await workspacesApi.cloneRepo({ url, destination, folderName });
+          void syncProjectScopes();
           await refresh();
           flashToast(`Cloned ${url}`);
         }}

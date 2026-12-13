@@ -381,6 +381,21 @@ class BackendTest(unittest.TestCase):
                          (self.backend / "releases" / "1").resolve())
         self.assertEqual(self.ok("status")["store"]["installedRelease"], 1)
 
+    def test_scopes_sync_registers_projects_and_survives_an_install(self) -> None:
+        share = Path(os.environ["HOME"], ".local/share/ai-setup")
+        share.mkdir(parents=True, exist_ok=True)
+        (share / "scopes.json").write_text(json.dumps({"projects": [{"path": "/x", "scope": {"kind": "project"}}]}))
+        project = Path(self.tmp.name) / "proj"
+        project.mkdir()
+        self.assertEqual(self.ok("scopes.sync", paths=[str(project), "/nonexistent-dir"])["added"], [str(project)])
+        self.assertEqual(self.ok("scopes.sync", paths=[str(project)])["added"], [])
+        bad = self.call("scopes.sync", paths=["relative"])
+        self.assertEqual(bad["error"]["code"], "invalid_request")
+        kept = helper.read_scope_entries()
+        (share / "scopes.json").write_text(json.dumps({"projects": []}))      # what an install does to the map
+        self.assertEqual(helper.merge_scope_entries(kept, []), ["/x", str(project)])
+        self.assertEqual([e["path"] for e in helper.read_scope_entries()], ["/x", str(project)])
+
     def test_tests_run_on_a_copy_of_the_draft(self) -> None:
         self.assertEqual(self.ok("tests.run")["suites"], ["test_demo.py"])
         result = self.ok("tests.run", suite="test_demo.py")
