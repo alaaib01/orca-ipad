@@ -1,10 +1,104 @@
 import React from 'react'
-import { FileDiff, FlaskConical, FolderInput, FolderOutput, History, Rocket, Undo2 } from 'lucide-react'
+import { FileDiff, FlaskConical, FolderInput, FolderOutput, GitCompare, History, Rocket, Undo2 } from 'lucide-react'
 import { DiffViewer } from '@/components/DiffViewer'
 import { Badge, Button, LoadingState, cn } from '@/components/ui'
 import { useAgentSetupStore } from './useAgentSetupStore'
 import { ArmedIconButton, Card, ConfirmButton, Field, inputClass, selectClass, textareaClass } from './parts'
-import { changeLabel, suggestReleaseMessage, type ReleaseInfo } from './types'
+import { changeLabel, suggestReleaseMessage, type CompareResult, type ReleaseInfo } from './types'
+
+/** Compare two releases: the changed files, and the diff of one picked file. */
+function CompareCard({ releases }: { releases: ReleaseInfo[] }) {
+  const call = useAgentSetupStore((s) => s.call)
+  const [from, setFrom] = React.useState('')
+  const [to, setTo] = React.useState('')
+  const [result, setResult] = React.useState<CompareResult | null>(null)
+  const [file, setFile] = React.useState<string | null>(null)
+  const [diff, setDiff] = React.useState<string | null>(null)
+  const [busy, setBusy] = React.useState(false)
+  // Releases arrive newest first: default to "previous -> latest".
+  React.useEffect(() => {
+    if (releases.length < 2) return
+    setTo((t) => t || String(releases[0].id))
+    setFrom((f) => f || String(releases[1].id))
+  }, [releases])
+
+  const compare = async () => {
+    setBusy(true)
+    setFile(null)
+    setDiff(null)
+    try {
+      setResult(await call<CompareResult>('release.compare', { from: Number(from), to: Number(to) }))
+    } catch {
+      setResult(null)
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const open = (path: string) => {
+    setFile(path)
+    setDiff(null)
+    call<CompareResult>('release.compare', { from: Number(from), to: Number(to), path })
+      .then((r) => setDiff(r.diff))
+      .catch(() => setDiff(''))
+  }
+
+  return (
+    <Card title="Compare releases" icon={<GitCompare className="w-3.5 h-3.5" />}>
+      <div className="flex flex-wrap items-center gap-2 text-xs">
+        <span className="text-muted-foreground">From</span>
+        <select className={selectClass} value={from} onChange={(e) => setFrom(e.target.value)}>
+          <option value="">Choose…</option>
+          {releases.map((r) => (
+            <option key={r.id} value={r.id}>{`#${r.id} ${r.message}`.slice(0, 60)}</option>
+          ))}
+        </select>
+        <span className="text-muted-foreground">to</span>
+        <select className={selectClass} value={to} onChange={(e) => setTo(e.target.value)}>
+          <option value="">Choose…</option>
+          {releases.map((r) => (
+            <option key={r.id} value={r.id}>{`#${r.id} ${r.message}`.slice(0, 60)}</option>
+          ))}
+        </select>
+        <Button size="xs" disabled={!from || !to || from === to} loading={busy} onClick={() => void compare()}>
+          Compare
+        </Button>
+      </div>
+      {result ? (
+        <div className="grid gap-4 xl:grid-cols-[minmax(260px,380px)_1fr]">
+          {result.files.length === 0 ? (
+            <p className="text-xs text-muted-foreground">No differences between #{result.from} and #{result.to}.</p>
+          ) : (
+            <ul className="divide-y divide-border/60 rounded-xl border border-border overflow-hidden max-h-[360px] overflow-y-auto orca-scroll">
+              {result.files.map((f) => {
+                const tag = changeLabel(f.status)
+                return (
+                  <li key={f.path} className={cn('flex items-center gap-2 px-2 py-1.5', file === f.path ? 'bg-primary/8' : 'hover:bg-surface/50')}>
+                    <button type="button" className="flex-1 min-w-0 text-left text-xs truncate" title={f.path} onClick={() => open(f.path)}>
+                      {f.path}
+                    </button>
+                    <Badge variant={tag.tone}>{tag.label}</Badge>
+                  </li>
+                )
+              })}
+            </ul>
+          )}
+          <div className="min-w-0">
+            {!file ? (
+              <p className="text-xs text-muted-foreground">Pick a file to see its diff.</p>
+            ) : diff === null ? (
+              <LoadingState compact label="Loading diff…" />
+            ) : diff ? (
+              <DiffViewer diff={diff} filePath={file} />
+            ) : (
+              <p className="text-xs text-muted-foreground">No textual diff.</p>
+            )}
+          </div>
+        </div>
+      ) : null}
+    </Card>
+  )
+}
 
 /**
  * Releases: review the draft's changes against the latest release, publish them as a new release, install it, roll
@@ -226,6 +320,8 @@ export function PublishTab() {
           <p className="text-[11px] text-muted-foreground">Suites run on a throwaway copy of the draft, so they test unpublished changes.</p>
         </Card>
       </div>
+
+      <CompareCard releases={releases ?? []} />
 
       <Card title="Work on ai-setup in a folder" icon={<FolderOutput className="w-3.5 h-3.5" />}>
         <p className="text-[11px] text-muted-foreground">

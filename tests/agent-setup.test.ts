@@ -15,7 +15,14 @@ import {
   shellQuote
 } from '../src/rpc/aiSetupHelper'
 import {
+  attentionItems,
   changeLabel,
+  collectScanPaths,
+  coverageTone,
+  filterCoverage,
+  groupCoverage,
+  groupFilteredCoverage,
+  isStaleRelease,
   expandSets,
   removeAssignment,
   ruleOffFor,
@@ -26,6 +33,8 @@ import {
   type RuleSetsConfig
 } from '../src/pages/core/agent-setup/types'
 import { findAiSetupBackend } from '../src/pages/core/agent-setup/locate'
+import { AGENT_SETUP_TABS, parseAgentSetupTab } from '../src/pages/core/agent-setup/AgentSetupTabs'
+import { coverageRepo, sampleCoverage, sampleOverview, sampleRules, sampleStatus } from './support/aiSetupFixture'
 
 const config: RuleSetsConfig = {
   sets: [
@@ -126,5 +135,145 @@ describe('agent setup model helpers', () => {
       ])
     ).toEqual({ selector: 'path:/Users/me/.local/state/ai-setup/app', path: '/Users/me/.local/state/ai-setup/app' })
     expect(findAiSetupBackend([{ id: 'r3', name: 'x', path: '/Users/me/notes' }])).toBeNull()
+  })
+})
+
+describe('coverage helpers', () => {
+  it('maps statuses to tones', () => {
+    expect(coverageTone('enforced')).toBe('success')
+    expect(['stale', 'drift', 'not-installed'].map((s) => coverageTone(s as 'stale'))).toEqual(['warning', 'warning', 'warning'])
+    expect(coverageTone('unassigned')).toBe('danger')
+    expect(coverageTone('orphan')).toBe('danger')
+    expect(coverageTone('missing')).toBe('neutral')
+  })
+
+  it('groups rows by main checkout with worktrees under their main', () => {
+    const groups = groupCoverage(sampleCoverage().repos)
+    expect(groups.map((g) => g.mainPath)).toEqual(['/r/app', '/r/old', '/r/new', '/r/free', '/r/orphan', '/r/gone'])
+    expect(groups[0].main?.path).toBe('/r/app')
+    expect(groups[0].worktrees.map((w) => w.path)).toEqual(['/r/app-wt'])
+    // A worktree whose main was not scanned still forms a group, without a main row.
+    const lone = groupCoverage([coverageRepo({ path: '/x/wt', mainPath: '/x/main', kind: 'worktree' })])
+    expect(lone[0].main).toBeNull()
+    expect(lone[0].worktrees).toHaveLength(1)
+  })
+
+  it('filters by status and text, keeping the main row for a matching worktree', () => {
+    const repos = sampleCoverage().repos
+    expect(filterCoverage(repos, 'stale', '').map((r) => r.path)).toEqual(['/r/old'])
+    expect(filterCoverage(repos, 'all', 'CLAUDE.md').map((r) => r.path)).toEqual(['/r/app-wt'])
+    expect(filterCoverage(repos, 'all', '  ').length).toBe(repos.length)
+    const grouped = groupFilteredCoverage(repos, 'drift', '')
+    expect(grouped).toHaveLength(1)
+    expect(grouped[0].main?.path).toBe('/r/app')
+    expect(grouped[0].worktrees.map((w) => w.path)).toEqual(['/r/app-wt'])
+  })
+
+  it('collects scan paths: repos and live worktrees, minus the backend home', () => {
+    const paths = collectScanPaths(
+      [{ path: '/r/a/' }, { path: '/h/.local/state/ai-setup/app' }, { path: '' }],
+      [{ path: '/r/a-wt' }, { path: '/r/old-wt', archived: true }, { path: '/r/b-wt', isArchived: true }, { path: '/r/a' }],
+      '/h/.local/state/ai-setup/app'
+    )
+    expect(paths).toEqual(['/r/a', '/r/a-wt'])
+    expect(collectScanPaths([{ path: '/a' }, { path: '/b' }], [], null, 1)).toEqual(['/a'])
+  })
+
+  it('compares installed and latest releases', () => {
+    expect(isStaleRelease(1, 2)).toBe(true)
+    expect(isStaleRelease(2, 2)).toBe(false)
+    expect(isStaleRelease(null, 2)).toBe(false)
+  })
+
+  it('validates a remembered tab against the tab list', () => {
+    expect(parseAgentSetupTab('coverage')).toBe('coverage')
+    expect(parseAgentSetupTab('nope')).toBeNull()
+    expect(parseAgentSetupTab(null)).toBeNull()
+    expect(AGENT_SETUP_TABS[1].value).toBe('coverage')
+  })
+})
+
+describe('attentionItems', () => {
+  const ids = (items: ReturnType<typeof attentionItems>) => items.map((i) => i.id)
+
+  it('is empty when everything is enforced', () => {
+    const coverage = { ...sampleCoverage(), repos: [coverageRepo({ path: '/r/ok' })] }
+    coverage.global = { installed: true, release: 2, stale: false, claudeHooks: true, codexHooks: true, hooksDir: true }
+    coverage.summary = {
+      total: 1,
+      enforced: 1,
+      attention: 0,
+      byStatus: { enforced: 1, stale: 0, drift: 0, 'not-installed': 0, unassigned: 0, orphan: 0, missing: 0 }
+    }
+    expect(attentionItems(sampleStatus(), sampleOverview(), sampleRules(), coverage)).toEqual([])
+  })
+
+  it('reports unpublished changes with a link to Releases', () => {
+    const items = attentionItems(sampleStatus({ files: 3 }), sampleOverview(), sampleRules(), null)
+    expect(items).toHaveLength(1)
+    expect(items[0]).toMatchObject({ id: 'draft', tone: 'warning', title: '3 unpublished draft changes', action: { tab: 'publish' } })
+    expect(attentionItems(sampleStatus({ files: 1 }), sampleOverview(), sampleRules(), null)[0].title).toBe('1 unpublished draft change')
+  })
+
+  it('offers the global install job when it is missing or older than the latest release', () => {
+    const missing = attentionItems(sampleStatus({ installedGlobal: false }), sampleOverview(), sampleRules(), null)
+    expect(missing[0]).toMatchObject({
+      id: 'global-missing',
+      tone: 'danger',
+      action: { job: { op: 'setup.run', params: { action: 'install', scope: 'global' } } }
+    })
+    const stale = attentionItems(sampleStatus(), sampleOverview(), sampleRules(), { ...sampleCoverage(), repos: [] })
+    expect(stale.find((i) => i.id === 'global-stale')?.title).toContain('#1 < #2')
+    expect(stale.find((i) => i.id === 'global-stale')?.action?.job?.title).toBe('Install global')
+  })
+
+  it('summarises coverage problems, most severe first', () => {
+    const items = attentionItems(sampleStatus(), sampleOverview({ orphanInstalls: [{ target: '/r/orphan', entries: 3, installedAt: 1, installedRelease: null }] }), sampleRules(), sampleCoverage())
+    expect(ids(items)).toEqual(['orphans', 'unassigned', 'global-stale', 'drift', 'stale', 'missing'])
+    expect(items.find((i) => i.id === 'unassigned')?.action?.tab).toBe('repos')
+    expect(items.find((i) => i.id === 'stale')?.action?.tab).toBe('coverage')
+    expect(items.find((i) => i.id === 'missing')?.tone).toBe('info')
+  })
+
+  it('reports assigned repos that are not installed', () => {
+    const overview = sampleOverview({
+      assignments: [
+        { path: '/r/new', sets: ['agent-core'], project: 'new', exists: true, installed: false, entries: 0 },
+        { path: '/r/gone', sets: ['agent-core'], exists: false, installed: false, entries: 0 },
+        { path: '/r/ok', sets: ['agent-core'], exists: true, installed: true, entries: 4 }
+      ]
+    })
+    const item = attentionItems(sampleStatus(), overview, sampleRules(), null).find((i) => i.id === 'not-installed')
+    expect(item?.title).toBe('1 assigned repo not installed')
+    expect(item?.detail).toBe('new')
+  })
+
+  it('treats a switched-off hard rule as danger and other switched-off rules as a warning', () => {
+    const hard = attentionItems(sampleStatus(), sampleOverview(), sampleRules({ off: ['R-GIT'], projects: { '/r/a': ['R-CLEAN'] } }), null)
+    expect(hard.find((i) => i.id === 'hard-off')).toMatchObject({ tone: 'danger', detail: 'R-GIT', action: { tab: 'rules' } })
+    expect(hard.find((i) => i.id === 'rules-off')).toMatchObject({ tone: 'warning', detail: 'R-CLEAN', action: { tab: 'rules' } })
+    expect(ids(hard)[0]).toBe('hard-off')
+  })
+
+  it('flags missing switch support and skill or config problems', () => {
+    const items = attentionItems(
+      sampleStatus(),
+      sampleOverview({ skillProblems: ['demo: bad description'], orphanFolders: ['stray'] }),
+      sampleRules({ patched: false }),
+      null
+    )
+    expect(items.find((i) => i.id === 'switch-support')?.tone).toBe('info')
+    const config = items.find((i) => i.id === 'config-problems')
+    expect(config?.title).toBe('2 skill or config problems')
+    expect(config?.action?.tab).toBe('skills')
+  })
+
+  it('tolerates an old backend without coverage, ledger or orphan data', () => {
+    const status = sampleStatus()
+    delete status.installed.globalRelease
+    const overview = sampleOverview()
+    delete overview.orphanInstalls
+    expect(attentionItems(status, overview, null, undefined)).toEqual([])
+    expect(attentionItems(null, null, null, null)).toEqual([])
   })
 })

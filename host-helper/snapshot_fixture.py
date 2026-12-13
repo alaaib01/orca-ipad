@@ -2,7 +2,9 @@
 """Test support for the app's render test: import an ai-setup folder into a throwaway Postgres store and print the
 backend's `snapshot` response as JSON. Exits 3 when the PostgreSQL server binaries are missing (the caller skips).
 
-    python3 -B host-helper/snapshot_fixture.py <ai-setup folder> <scratch folder>
+    python3 -B host-helper/snapshot_fixture.py <ai-setup folder> <scratch folder> [<repo or worktree folder> ...]
+
+The folders after the scratch folder are the snapshot's `paths` (what `coverage` scans besides the assignments).
 """
 from __future__ import annotations
 
@@ -25,7 +27,7 @@ def _load(name: str) -> Any:
     return module
 
 
-def main(source: str, scratch: str) -> int:
+def main(source: str, scratch: str, paths: list) -> int:
     pg_fixture = _load("pg_fixture")
     if not pg_fixture.available():
         return 3
@@ -43,11 +45,12 @@ def main(source: str, scratch: str) -> int:
         if not imported["ok"]:
             print(json.dumps(imported))
             return 1
-        print(json.dumps(helper.execute({"id": "s", "op": "snapshot", "root": str(backend)})))
+        request = {"id": "s", "op": "snapshot", "root": str(backend), "params": {"paths": paths}}
+        print(json.dumps(helper.execute(request)))
         return 0
     finally:
         cluster.stop()
 
 
 if __name__ == "__main__":
-    sys.exit(main(sys.argv[1], sys.argv[2]))
+    sys.exit(main(sys.argv[1], sys.argv[2], sys.argv[3:]))

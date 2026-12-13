@@ -5,7 +5,7 @@ import {
   type AiSetupTarget,
   type HelperDeployState
 } from '@/rpc/aiSetupHelper'
-import type { HelperStatus, Overview, RulesResult, RunResult } from './types'
+import type { Coverage, HelperStatus, Overview, RulesResult, RunResult } from './types'
 
 export interface AgentSetupJob {
   id: number
@@ -25,14 +25,24 @@ interface AgentSetupState {
   status: HelperStatus | null
   overview: Overview | null
   rules: RulesResult | null
+  /** Enforcement scan of `scanPaths`; null before the first snapshot or on a backend without coverage. */
+  coverage: Coverage | null
+  /** Orca repo and worktree folders the coverage scan covers (set by the page). */
+  scanPaths: string[]
+  /** A repo the Repos tab should select next (set by other tabs, cleared by the Repos tab). */
+  focusRepo: string | null
   loading: boolean
   error: string | null
   jobs: AgentSetupJob[]
   consoleOpen: boolean
   setTarget: (target: AiSetupTarget | null) => void
+  setScanPaths: (paths: string[]) => void
+  setFocusRepo: (path: string | null) => void
   refresh: (opts?: { quiet?: boolean }) => Promise<void>
   /** A short backend call; errors land in `error` and are rethrown. */
   call: <T>(op: string, params?: Record<string, unknown>) => Promise<T>
+  /** Like `call`, but never sets the page banner (for callers that show the error themselves, e.g. the file editor). */
+  callQuiet: <T>(op: string, params?: Record<string, unknown>) => Promise<T>
   /** A long backend call (installer, tests) shown in the console with live output. */
   runJob: (title: string, op: string, params?: Record<string, unknown>) => Promise<RunResult | null>
   /** Stops waiting for a running job; a request the host has not picked up yet is withdrawn. */
@@ -59,10 +69,21 @@ export const useAgentSetupStore = create<AgentSetupState>((set, get) => ({
   status: null,
   overview: null,
   rules: null,
+  coverage: null,
+  scanPaths: [],
+  focusRepo: null,
   loading: false,
   error: null,
   jobs: [],
   consoleOpen: false,
+
+  setScanPaths: (paths) => {
+    const current = get().scanPaths
+    if (current.length === paths.length && current.every((p, i) => p === paths[i])) return
+    set({ scanPaths: paths })
+  },
+
+  setFocusRepo: (focusRepo) => set({ focusRepo }),
 
   setTarget: (target) => {
     const current = get().target
@@ -74,6 +95,7 @@ export const useAgentSetupStore = create<AgentSetupState>((set, get) => ({
       status: null,
       overview: null,
       rules: null,
+      coverage: null,
       error: null
     })
   },
@@ -88,13 +110,14 @@ export const useAgentSetupStore = create<AgentSetupState>((set, get) => ({
       // The page may have moved to another backend home meanwhile: never mix its state in.
       if (get().client !== client) return
       set({ deploy })
-      const { status, overview, rules } = await client.call<{
+      const { status, overview, rules, coverage } = await client.call<{
         status: HelperStatus
         overview: Overview
         rules: RulesResult
-      }>('snapshot')
+        coverage?: Coverage | null
+      }>('snapshot', { paths: get().scanPaths })
       if (get().client !== client) return
-      set({ status, overview, rules, loading: false })
+      set({ status, overview, rules, coverage: coverage ?? null, loading: false })
     } catch (err) {
       if (get().client !== client) return
       set({ loading: false, error: message(err) })
@@ -110,6 +133,12 @@ export const useAgentSetupStore = create<AgentSetupState>((set, get) => ({
       if (get().client === client) set({ error: message(err) })
       throw err
     }
+  },
+
+  callQuiet: async <T,>(op: string, params: Record<string, unknown> = {}) => {
+    const client = get().client
+    if (!client) throw new Error('Set up the ai-setup backend first.')
+    return client.call<T>(op, params)
   },
 
   runJob: async (title, op, params = {}) => {

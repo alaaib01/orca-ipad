@@ -11,7 +11,9 @@ import {
 import { useConnectionStore, useWorkspaceStore } from '@/state'
 import { Badge, Button, EmptyState, LoadingState, SegmentedControl } from '@/components/ui'
 import { PageFrame } from '../PageShell'
-import { AGENT_SETUP_TABS, type AgentSetupTab } from './agent-setup/AgentSetupTabs'
+import { AGENT_SETUP_TABS, loadAgentSetupTab, saveAgentSetupTab, type AgentSetupTab } from './agent-setup/AgentSetupTabs'
+import { collectScanPaths } from './agent-setup/types'
+import { CoverageTab } from './agent-setup/CoverageTab'
 import { useAgentSetupStore } from './agent-setup/useAgentSetupStore'
 import { JobConsole, inputClass } from './agent-setup/parts'
 import { FileEditorModal } from './agent-setup/FileEditorModal'
@@ -42,7 +44,15 @@ export function AgentSetupPage() {
   const setTarget = useAgentSetupStore((s) => s.setTarget)
   const refresh = useAgentSetupStore((s) => s.refresh)
   const setError = useAgentSetupStore((s) => s.setError)
-  const [tab, setTab] = React.useState<AgentSetupTab>('overview')
+  const worktrees = useWorkspaceStore((s) => s.worktrees)
+  const coverage = useAgentSetupStore((s) => s.coverage)
+  const scanPaths = useAgentSetupStore((s) => s.scanPaths)
+  const setScanPaths = useAgentSetupStore((s) => s.setScanPaths)
+  const [tab, setTabState] = React.useState<AgentSetupTab>(loadAgentSetupTab)
+  const setTab = React.useCallback((next: AgentSetupTab) => {
+    setTabState(next)
+    saveAgentSetupTab(next)
+  }, [])
   const [openPath, setOpenPath] = React.useState<string | null>(null)
   const backend = React.useMemo(() => findAiSetupBackend(repos), [repos])
   const backendSelector = backend?.selector ?? null
@@ -52,14 +62,27 @@ export function AgentSetupPage() {
     setTarget(backendSelector && backendPath ? { selector: backendSelector, root: backendPath } : null)
   }, [backendSelector, backendPath, setTarget])
 
+  // The folders the coverage scan covers: every Orca repo (not the backend home) and every live worktree.
   React.useEffect(() => {
-    if (connected && target) void refresh()
-  }, [connected, target, refresh])
+    setScanPaths(collectScanPaths(repos, worktrees, backendPath))
+  }, [repos, worktrees, backendPath, setScanPaths])
+
+  // Declared after the scan-path effect, so the first refresh already carries the paths; a change of paths rescans.
+  React.useEffect(() => {
+    if (connected && target) void refresh({ quiet: Boolean(useAgentSetupStore.getState().status) })
+  }, [connected, target, refresh, scanPaths])
 
   const store = status?.store
   const ready = Boolean(store?.migrated && store.imported && !store.error)
   const changes = store?.files.length ?? 0
-  const tabs = AGENT_SETUP_TABS.map((t) => (t.value === 'publish' && changes ? { ...t, badge: changes } : t))
+  const attention = coverage?.summary.attention ?? 0
+  const tabs = AGENT_SETUP_TABS.map((t) =>
+    t.value === 'publish' && changes
+      ? { ...t, badge: changes }
+      : t.value === 'coverage' && attention > 0
+        ? { ...t, badge: attention }
+        : t
+  )
 
   return (
     <div className="flex flex-col h-full min-h-0">
@@ -117,9 +140,10 @@ export function AgentSetupPage() {
           ) : (
             <>
               {tab === 'overview' && <OverviewTab onOpen={setOpenPath} onNavigate={setTab} />}
+              {tab === 'coverage' && <CoverageTab onNavigate={setTab} />}
               {tab === 'sets' && <RuleSetsTab onOpen={setOpenPath} />}
               {tab === 'skills' && <SkillsTab onOpen={setOpenPath} />}
-              {tab === 'repos' && <ReposTab />}
+              {tab === 'repos' && <ReposTab onNavigate={setTab} />}
               {tab === 'rules' && <RulesTab />}
               {tab === 'hooks' && <HooksTab onOpen={setOpenPath} />}
               {tab === 'publish' && <PublishTab />}

@@ -7,6 +7,7 @@ host's own database is never touched. Run:
 """
 from __future__ import annotations
 
+import hashlib
 import importlib.util
 import json
 import os
@@ -14,9 +15,10 @@ import shutil
 import subprocess
 import tarfile
 import tempfile
+import types
 import unittest
 from pathlib import Path
-from typing import Any
+from typing import Any, Dict, List, Optional
 
 HERE = Path(__file__).resolve().parent
 
@@ -196,7 +198,7 @@ class BackendTest(unittest.TestCase):
     def test_switch_support_patch_turns_rules_off(self) -> None:
         self.assertTrue(self.ok("rules.enableSupport")["changed"])
         self.assertFalse(self.ok("rules.enableSupport")["changed"])
-        self.ok("rules.setSwitch", rule="R-GIT", enabled=False, project="/tmp/repo-p")
+        self.ok("rules.setSwitch", rule="R-GIT", enabled=False, project="/tmp/repo-p", confirmHard=True)
         self.ok("rules.setSwitch", rule="R-LOCK", enabled=False)
         namespace: dict = {}
         source = (self.draft / "rule-sets/agent-core/.claude/hooks/user_override.py").read_text()
@@ -453,6 +455,414 @@ class BackendTest(unittest.TestCase):
         self.assertEqual((status["store"]["release"]["id"], status["store"]["installedRelease"]), (2, 2))
         overview = helper.execute({"id": "t", "op": "overview", "params": {}, "root": str(backend)})["result"]
         self.assertEqual([a["path"] for a in overview["config"]["assignments"]], ["/tmp/repo-p"])
+
+    # ---- Agent Setup overhaul (helper 2.2.0): ledger, journal, coverage, compare ------------------------------
+
+    def folder(self, name: str) -> Path:
+        path = Path(self.tmp.name) / name
+        path.mkdir(parents=True, exist_ok=True)
+        return path
+
+    def fake_manifest(self, target: Path, entries: Optional[Dict[str, Any]] = None) -> Path:
+        manifest = helper.manifest_for(str(target))
+        manifest.parent.mkdir(parents=True, exist_ok=True)
+        manifest.write_text(json.dumps({"target": str(target), "entries": entries or {}}))
+        return manifest
+
+    def assign(self, path: Path, sets: List[str], publish: bool = True) -> None:
+        config = self.ok("overview")["config"]
+        config["assignments"] = [a for a in config["assignments"] if a["path"] != str(path)]
+        config["assignments"].append({"workspace": "w", "project": path.name, "path": str(path), "sets": sets})
+        self.ok("config.save", config=config)
+        if publish:
+            self.ok("release.publish", message=f"assign {path.name}")
+
+    def clear_assignments(self) -> None:
+        config = self.ok("overview")["config"]
+        config["assignments"] = []
+        self.ok("config.save", config=config)
+
+    def write_ledger(self, global_release: Optional[int], repos: Dict[str, int]) -> None:
+        stamp = {"at": "2026-01-01T00:00:00+0000", "sets": []}
+        data = {"version": 1, "global": {"release": global_release, "at": stamp["at"]} if global_release else None,
+                "repos": {p: {"release": r, **stamp} for p, r in repos.items()}}
+        (self.backend / "installs.json").write_text(json.dumps(data))
+
+    def journal(self, **params: object) -> List[dict]:
+        return self.ok("journal.list", **params)["entries"]
+
+    def test_ledger_follows_installs_repairs_and_uninstalls(self) -> None:
+        self.assertIsNone(self.ok("status")["installed"]["globalRelease"])
+        self.assertFalse((self.backend / "installs.json").exists())
+        self.assertEqual(self.ok("setup.run", action="check", scope="global")["code"], 0)
+        self.assertFalse((self.backend / "installs.json").exists())          # a check changes nothing
+        self.assertEqual(self.ok("setup.run", action="install", scope="global")["code"], 0)
+        ledger = json.loads((self.backend / "installs.json").read_text())
+        self.assertEqual((ledger["version"], ledger["global"]["release"], ledger["repos"]), (1, 1, {}))
+        self.assertEqual(self.ok("status")["installed"]["globalRelease"], 1)
+        repo = self.folder("repo-a")
+        self.ok("setup.run", action="install", scope="repo", repo=str(repo), sets=["frontend"])
+        entry = json.loads((self.backend / "installs.json").read_text())["repos"][str(repo)]
+        self.assertEqual((entry["release"], entry["sets"]), (1, ["frontend"]))
+        # release 2 assigns the repo; installed-repos and repair stamp every existing manifest target
+        self.assign(repo, ["agent-core"])
+        other = self.folder("repo-b")
+        gone = Path(self.tmp.name) / "repo-gone"
+        for target in (repo, other, gone):
+            self.fake_manifest(target)
+        self.ok("setup.run", action="install", scope="installed-repos")
+        repos = json.loads((self.backend / "installs.json").read_text())["repos"]
+        self.assertEqual({k: (v["release"], v["sets"]) for k, v in repos.items()},
+                         {str(repo): (2, ["agent-core"]), str(other): (2, [])})      # gone target skipped
+        self.assertEqual(json.loads((self.backend / "installs.json").read_text())["global"]["release"], 1)
+        self.ok("setup.run", action="repair")
+        self.assertEqual(json.loads((self.backend / "installs.json").read_text())["global"]["release"], 2)
+        self.ok("setup.run", action="uninstall", scope="repo", repo=str(other))
+        self.assertEqual(list(json.loads((self.backend / "installs.json").read_text())["repos"]), [str(repo)])
+
+    def test_a_failed_install_leaves_the_ledger_and_is_journaled(self) -> None:
+        self.ok("setup.run", action="install", scope="global")
+        self.ok("file.write", path="setup.sh", content="#!/bin/bash\nexit 3\n")
+        self.ok("release.publish", message="chore: broken installer")
+        result = self.ok("setup.run", action="install", scope="global")
+        self.assertEqual(result["code"], 3)
+        self.assertEqual(json.loads((self.backend / "installs.json").read_text())["global"]["release"], 1)
+        newest = self.journal()[0]
+        self.assertEqual((newest["op"], newest["ok"], newest["error"]), ("setup.run", False, "exit_3"))
+        self.assertIn("install global", newest["summary"])
+        self.assertIn("(exit 3)", newest["summary"])
+
+    def test_overview_reports_release_orphans_and_published(self) -> None:
+        repo = self.folder("repo-a")
+        lonely = self.folder("lonely")
+        self.fake_manifest(lonely, {"x": {"kind": "file"}})
+        self.assign(repo, ["frontend"])
+        self.fake_manifest(repo)
+        self.ok("setup.run", action="install", scope="repo", repo=str(repo))
+        overview = self.ok("overview")
+        by_path = {a["path"]: a for a in overview["assignments"]}
+        self.assertEqual((by_path["/tmp/repo-p"]["installedRelease"], by_path["/tmp/repo-p"]["published"]), (None, True))
+        self.assertEqual((by_path[str(repo)]["installedRelease"], by_path[str(repo)]["published"]), (2, True))
+        orphans = overview["orphanInstalls"]
+        self.assertEqual([(o["target"], o["entries"], o["installedRelease"]) for o in orphans], [(str(lonely), 1, None)])
+        self.assertIsInstance(orphans[0]["installedAt"], int)
+        # draft edits make an assignment unpublished until the next release carries them
+        config = overview["config"]
+        config["assignments"][0]["sets"] = ["agent-core"]
+        config["assignments"][1]["card"] = "new card"
+        self.ok("config.save", config=config)
+        flags = {a["path"]: a["published"] for a in self.ok("overview")["assignments"]}
+        self.assertEqual(flags, {"/tmp/repo-p": False, str(repo): False})
+        config["assignments"][0]["sets"] = ["agent-core", "frontend"]
+        self.ok("config.save", config=config)
+        flags = {a["path"]: a["published"] for a in self.ok("overview")["assignments"]}
+        self.assertEqual(flags, {"/tmp/repo-p": True, str(repo): False})     # only the card differs now
+        self.ok("release.publish", message="card")
+        self.assertTrue(all(a["published"] for a in self.ok("overview")["assignments"]))
+
+    def test_journal_records_writes_and_failures_without_contents(self) -> None:
+        self.ok("file.write", path="rule-sets/frontend/NOTES.md", content="SECRET-BODY\n")
+        self.assertEqual(self.call("release.restore", id=99)["error"]["code"], "not_found")
+        self.assertEqual(self.call("file.write", path="../x", content="SECRET-BODY")["error"]["code"], "invalid_path")
+        self.ok("rules.setSwitch", rule="R-LOCK", enabled=False, project="/tmp/repo-p")
+        self.ok("file.read", path="rule-sets/frontend/NOTES.md")             # reads are not journaled
+        self.ok("setup.run", action="verify")
+        entries = self.journal()
+        self.assertEqual([(e["op"], e["ok"]) for e in entries],
+                         [("rules.setSwitch", True), ("file.write", False), ("release.restore", False),
+                          ("file.write", True), ("store.import", True)])
+        self.assertEqual(entries[0]["summary"], "R-LOCK off for /tmp/repo-p")
+        self.assertEqual(entries[1]["error"], "invalid_path")
+        self.assertEqual(entries[2]["error"], "not_found")
+        self.assertEqual(entries[3]["summary"], "rule-sets/frontend/NOTES.md")
+        self.assertNotIn("error", entries[3])
+        self.assertTrue(all(e["user"] and e["at"] for e in entries))
+        self.assertNotIn("SECRET-BODY", (self.backend / "journal.jsonl").read_text())
+        self.assertEqual([e["op"] for e in self.journal(limit=2)], ["rules.setSwitch", "file.write"])
+        self.ok("release.publish", message="docs: notes")
+        self.assertEqual(self.journal(limit=1)[0]["summary"], "release 2: docs: notes")
+
+    def test_journal_needs_no_database_and_stays_bounded(self) -> None:
+        project = self.folder("proj")
+        self.ok("scopes.sync", paths=["/nonexistent-dir"])                    # adds nothing: not journaled
+        self.assertEqual([e["op"] for e in self.journal()], ["store.import"])
+        self.ok("scopes.sync", paths=[str(project)])
+        self.assertEqual(self.journal(limit=1)[0]["summary"], f"added {project}")
+        self.cluster.reset()                                                  # no tables at all
+        self.assertEqual(len(self.journal()), 2)
+        self.assertEqual(len(self.journal(limit=100000)), 2)
+        saved = (helper.JOURNAL_MAX, helper.JOURNAL_KEEP, helper.JOURNAL_CHECK_BYTES)
+        helper.JOURNAL_MAX, helper.JOURNAL_KEEP, helper.JOURNAL_CHECK_BYTES = 10, 4, 0
+        try:
+            for i in range(12):
+                helper.journal_append(self.backend, {"at": "t", "op": "file.write", "ok": True, "user": "u",
+                                                     "summary": f"n{i}"})
+        finally:
+            helper.JOURNAL_MAX, helper.JOURNAL_KEEP, helper.JOURNAL_CHECK_BYTES = saved
+        lines = (self.backend / "journal.jsonl").read_text().splitlines()
+        self.assertLessEqual(len(lines), 10)
+        self.assertEqual(json.loads(lines[-1])["summary"], "n11")
+        self.assertEqual(self.journal(limit=1)[0]["summary"], "n11")
+
+    def test_hard_rules_need_confirmation_to_switch_off(self) -> None:
+        failed = self.call("rules.setSwitch", rule="R-GIT", enabled=False)
+        self.assertEqual(failed["error"]["code"], "confirm_required")
+        self.assertEqual(self.call("rules.setSwitch", rule="R-WEB", enabled=False, confirmHard="yes")["error"]["code"],
+                         "confirm_required")
+        self.assertEqual(self.ok("rules.list")["switches"]["off"], [])
+        self.ok("rules.setSwitch", rule="R-LOCK", enabled=False)                # not hard: no confirmation
+        self.ok("rules.setSwitch", rule="R-GIT", enabled=False, confirmHard=True)
+        self.assertEqual(self.ok("rules.list")["switches"]["off"], ["R-GIT", "R-LOCK"])
+        self.ok("rules.setSwitch", rule="R-GIT", enabled=True)                  # turning back on needs nothing
+        entry = [e for e in self.journal() if e["op"] == "rules.setSwitch" and not e["ok"]][0]
+        self.assertEqual(entry["error"], "confirm_required")
+
+    def test_unpublished_rule_sets_cannot_be_installed(self) -> None:
+        self.ok("ruleSet.create", name="team", description="Team rules")
+        repo = self.folder("repo-a")
+        failed = self.call("setup.run", action="install", scope="repo", repo=str(repo), sets=["frontend", "team"])
+        self.assertEqual(failed["error"]["code"], "unpublished_set")
+        self.assertEqual(failed["error"]["message"], "rule set team is not in the latest release yet: publish it first")
+        self.assertEqual(self.call("setup.run", action="install", scope="repo", repo=str(repo),
+                                   sets="frontend")["error"]["code"], "invalid_request")
+        self.assertEqual(self.ok("setup.run", action="install", scope="repo", repo=str(repo),
+                                 sets=["frontend"])["code"], 0)
+        self.ok("release.publish", message="feat: team set")
+        self.assertEqual(self.ok("setup.run", action="install", scope="repo", repo=str(repo), sets=["team"])["code"], 0)
+
+    def test_validate_reports_wired_hooks_with_a_missing_script(self) -> None:
+        self.assertTrue(self.ok("validate")["ok"])
+        settings = {"hooks": {"PreToolUse": [{"matcher": "Bash", "hooks": [
+            {"type": "command", "command": 'python3 -B "$CLAUDE_PROJECT_DIR/.claude/hooks/nope.py" || exit 2'},
+            {"type": "command", "command": 'python3 -B "$CLAUDE_PROJECT_DIR/.claude/hooks/user_override.py"'}]}]}}
+        self.ok("file.write", path="rule-sets/agent-core/.claude/settings.json", content=json.dumps(settings))
+        manifest = {"codex": {"SessionStart": [{"script": "ghost.py", "args": "--x"}, {"script": "user_override.py"}]}}
+        self.ok("file.write", path="rule-sets/global/hooks.manifest.json", content=json.dumps(manifest))
+        problems = self.ok("validate")["problems"]
+        self.assertEqual(problems, ["hook claude PreToolUse: nope.py is missing",
+                                    "hook codex SessionStart: ghost.py is missing"])
+        self.assertEqual(self.call("release.publish", message="x")["error"]["code"], "invalid_draft")
+
+    def test_release_compare(self) -> None:
+        self.ok("file.write", path="rule-sets/agent-core/AGENTS.md", content="# Contract\n\n- new rule\n")
+        self.ok("file.write", path="rule-sets/frontend/NOTES.md", content="notes\n")
+        self.ok("file.delete", path="rule-sets/global/CLAUDE.md")
+        self.ok("release.publish", message="docs: three changes")
+        result = self.ok("release.compare", **{"from": 1, "to": 2})
+        self.assertEqual((result["from"], result["to"]), (1, 2))
+        self.assertEqual({f["path"]: f["status"] for f in result["files"]},
+                         {"rule-sets/agent-core/AGENTS.md": "M", "rule-sets/frontend/NOTES.md": "A",
+                          "rule-sets/global/CLAUDE.md": "D"})
+        for text in ("+- new rule", "+notes", "deleted file", "-# Global"):
+            self.assertIn(text, result["diff"])
+        one = self.ok("release.compare", path="rule-sets/frontend/NOTES.md", **{"from": 1, "to": 2})
+        self.assertIn("+notes", one["diff"])
+        self.assertNotIn("new rule", one["diff"])
+        self.assertEqual(len(one["files"]), 3)
+        backwards = self.ok("release.compare", **{"from": 2, "to": 1})
+        self.assertIn("-notes", backwards["diff"])
+        for i in range(51):
+            self.ok("file.write", path=f"rule-sets/frontend/bulk-{i}.md", content=f"{i}\n")
+        self.ok("release.publish", message="docs: bulk")
+        many = self.ok("release.compare", **{"from": 2, "to": 3})
+        self.assertEqual((len(many["files"]), many["diff"]), (51, ""))
+        self.assertIn("+7", self.ok("release.compare", path="rule-sets/frontend/bulk-7.md", **{"from": 2, "to": 3})["diff"])
+        for bad in ({"from": 0, "to": 1}, {"from": "1", "to": 2}, {"from": True, "to": 2}, {"from": 1}):
+            self.assertEqual(self.call("release.compare", **bad)["error"]["code"], "invalid_request", bad)
+        self.assertEqual(self.call("release.compare", path="../x", **{"from": 1, "to": 2})["error"]["code"],
+                         "invalid_path")
+        self.assertEqual(self.call("release.compare", **{"from": 1, "to": 99})["error"]["code"], "not_found")
+
+    # ---- coverage ------------------------------------------------------------------------------------------------
+
+    def git(self, cwd: Path, *args: str) -> None:
+        env = {**os.environ, "HOME": str(self.home), "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1"}
+        subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@example.test", *args], cwd=str(cwd), env=env,
+                       check=True, capture_output=True)
+
+    def make_checkouts(self) -> tuple:
+        """A real main checkout with two linked worktrees, an installed global hooks dir and a manifest for main."""
+        if shutil.which("git") is None:
+            self.skipTest("git is not installed")
+        base = self.folder("repos")
+        main = base / "main"
+        main.mkdir()
+        self.git(main, "init", "-q")
+        self.git(main, "commit", "-q", "--allow-empty", "-m", "init")
+        wt1, wt2 = base / "wt1", base / "wt2"
+        self.git(main, "worktree", "add", "-q", "-b", "b1", str(wt1))
+        self.git(main, "worktree", "add", "-q", "-b", "b2", str(wt2))
+        hooks = self.home / ".local/share/ai-setup/hooks"
+        hooks.mkdir(parents=True)
+        (hooks / "session_start.py").write_text('MIRRORED = ("AGENTS.md", ".claude/hooks",\n            "CLAUDE.md")\n')
+        (main / "AGENTS.md").write_text("# agents\n")
+        (main / "CLAUDE.md").write_text("# claude\n")
+        (main / ".claude/hooks").mkdir(parents=True)
+        (main / ".claude/hooks/guard_edit.py").write_text("# guard\n")
+        entries = {}
+        for rel, text in (("AGENTS.md", "# agents\n"), (".claude/hooks/guard_edit.py", "# guard\n"),
+                          ("gone.md", "x"), ("changed.md", "original")):
+            entries[str(main / rel)] = {"existed": False, "kind": "file", "created": [],
+                                        "sha": hashlib.sha256(text.encode()).hexdigest()}
+        entries[str(main / "CLAUDE.md")] = {"existed": False, "kind": "file", "created": [],
+                                            "sha": hashlib.sha256(b"# claude\n").hexdigest()}
+        entries[str(main / ".git/info/exclude")] = {"existed": True, "kind": "exclude", "created": []}
+        entries[str(main / "nosha.md")] = {"existed": False, "kind": "file", "created": []}
+        (main / "changed.md").write_text("edited")
+        self.fake_manifest(main, entries)
+        return main, wt1, wt2
+
+    def link_agent_files(self, main: Path, tree: Path) -> None:
+        (tree / ".claude").mkdir(exist_ok=True)
+        for rel in ("AGENTS.md", ".claude/hooks", "CLAUDE.md"):
+            link = tree / rel
+            if not os.path.lexists(link):
+                os.symlink(main / rel, link)
+
+    def repo_rows(self, coverage: dict) -> Dict[str, dict]:
+        return {os.path.realpath(r["path"]): r for r in coverage["repos"]}
+
+    def test_coverage_scan_finds_worktrees_drift_and_missing_mirrors(self) -> None:
+        main, wt1, wt2 = self.make_checkouts()
+        self.clear_assignments()
+        self.assign(main, ["agent-core", "frontend"])
+        self.write_ledger(1, {str(main): 1})
+        (self.home / ".claude").mkdir()
+        (self.home / ".claude/settings.json").write_text('{"hooks": {"PreToolUse": ["guard_edit.py"]}}')
+        self.link_agent_files(main, wt1)
+        os.remove(wt1 / ".claude/hooks")
+        os.symlink(self.tmp.name + "/nowhere", wt1 / ".claude/hooks")         # dangling link
+        plain = self.folder("plain")
+        ghost = Path(self.tmp.name) / "ghost"
+        coverage = self.ok("coverage.scan", paths=[str(wt1), str(plain), str(ghost), "relative", 7])
+        rows = self.repo_rows(coverage)
+        real = os.path.realpath
+        self.assertEqual(set(rows), {real(p) for p in (main, wt1, wt2, plain, ghost)})
+        self.assertEqual([r["kind"] for r in coverage["repos"] if r["mainPath"] == str(main)],
+                         ["main", "worktree", "worktree"])           # main first, then its worktrees
+        top = rows[real(main)]
+        self.assertEqual((top["kind"], top["status"], top["fixes"]), ("main", "drift", ["reinstall"]))
+        self.assertEqual(top["drift"], {"missing": ["gone.md"], "modified": ["changed.md"]})
+        self.assertEqual((top["installed"], top["installedRelease"], top["assignedVia"]), (True, 1, "exact"))
+        self.assertEqual(top["assignment"], {"path": str(main), "sets": ["agent-core", "frontend"]})
+        self.assertEqual(top["files"], {"agents": True, "claude": True, "hooks": True})
+        self.assertEqual((top["entries"], top["mirror"]), (7, None))
+        self.assertIsInstance(top["installedAt"], int)
+        w1, w2 = rows[real(wt1)], rows[real(wt2)]
+        self.assertEqual((w1["kind"], w1["mirror"]["missing"]), ("worktree", [".claude/hooks"]))
+        self.assertEqual(w2["mirror"]["missing"], ["AGENTS.md", ".claude/hooks", "CLAUDE.md"])
+        self.assertEqual((w2["status"], w2["fixes"], real(w2["mainPath"])), ("drift", ["repair-worktrees"], real(main)))
+        self.assertEqual((w2["assignedVia"], w2["installed"], w2["drift"]),
+                         ("exact", True, {"missing": [], "modified": []}))
+        self.assertTrue(w1["files"]["agents"])
+        self.assertFalse(w2["files"]["agents"])
+        self.assertEqual((rows[real(plain)]["kind"], rows[real(plain)]["status"], rows[real(plain)]["fixes"]),
+                         ("folder", "unassigned", ["assign"]))
+        self.assertEqual((rows[real(ghost)]["kind"], rows[real(ghost)]["status"]), ("missing", "missing"))
+        self.assertEqual(coverage["global"], {"installed": False, "release": 1, "stale": True, "claudeHooks": True,
+                                              "codexHooks": False, "hooksDir": True})
+        self.assertEqual((coverage["latestRelease"], coverage["summary"]["total"]), (2, 5))
+        self.assertEqual(coverage["summary"]["byStatus"], {"enforced": 0, "stale": 0, "drift": 3, "not-installed": 0,
+                                                          "unassigned": 1, "orphan": 0, "missing": 1})
+        self.assertEqual(coverage["summary"]["attention"], 5)
+        # fix everything: re-link, and make the manifest match the disk
+        self.link_agent_files(main, wt2)
+        os.remove(wt1 / ".claude/hooks")
+        os.symlink(main / ".claude/hooks", wt1 / ".claude/hooks")
+        manifest = helper.manifest_for(str(main))
+        data = json.loads(manifest.read_text())
+        data["entries"] = {k: v for k, v in data["entries"].items() if not k.endswith(("gone.md", "changed.md"))}
+        manifest.write_text(json.dumps(data))
+        self.write_ledger(1, {str(main): 2})
+        rows = self.repo_rows(self.ok("coverage.scan", paths=[str(main)]))
+        self.assertEqual([rows[real(p)]["status"] for p in (main, wt1, wt2)], ["enforced"] * 3)
+        self.assertEqual(rows[real(wt1)]["issues"], [])
+        # the latest release moves on: a known older install is stale, an unstamped one says so
+        self.ok("file.write", path="rule-sets/frontend/NOTES.md", content="n\n")
+        self.ok("release.publish", message="docs: notes")
+        self.write_ledger(1, {str(main): 1})
+        stale = self.repo_rows(self.ok("coverage.scan", paths=[str(main)]))[real(main)]
+        self.assertEqual((stale["status"], stale["fixes"]), ("stale", ["reinstall"]))
+        self.assertEqual(stale["issues"], ["installed from release 1, the latest is 3"])
+        (self.backend / "installs.json").unlink()
+        unknown = self.repo_rows(self.ok("coverage.scan", paths=[str(main)]))[real(main)]
+        self.assertEqual((unknown["status"], unknown["installedRelease"]), ("enforced", None))
+        self.assertEqual(unknown["issues"], ["installed release unknown: reinstall to stamp it"])
+
+    def test_coverage_statuses_orphan_not_installed_parent_and_orca_util(self) -> None:
+        parent = self.folder("work")
+        child = self.folder("work/child")
+        orphan = self.folder("orphan")
+        fresh = self.folder("fresh")
+        self.fake_manifest(orphan)
+        self.assign(parent, ["frontend"], publish=False)
+        self.assign(fresh, ["frontend"], publish=False)
+        share = self.home / ".local/share/ai-setup"
+        share.mkdir(parents=True)
+        (share / "scopes.json").write_text(json.dumps({"projects": [{"path": str(parent), "scope": {}}]}))
+        rows = self.repo_rows(self.ok("coverage.scan", paths=[str(child)]))
+        real = os.path.realpath
+        self.assertEqual((rows[real(orphan)]["status"], rows[real(orphan)]["fixes"]), ("orphan", ["assign", "uninstall"]))
+        self.assertEqual((rows[real(fresh)]["status"], rows[real(fresh)]["fixes"]), ("not-installed", ["install"]))
+        self.assertEqual((rows[real(child)]["assignedVia"], rows[real(child)]["assignment"]["path"]),
+                         ("parent", str(parent)))
+        self.assertEqual(rows[real(child)]["status"], "not-installed")
+        self.assertTrue(rows[real(child)]["orcaUtil"])
+        self.assertFalse(rows[real(fresh)]["orcaUtil"])
+
+    def test_coverage_worktree_installed_on_its_own_is_its_own_target(self) -> None:
+        main, wt1, _wt2 = self.make_checkouts()
+        self.clear_assignments()
+        (Path(helper.manifest_for(str(main)))).unlink()          # the main checkout is not installed
+        self.fake_manifest(wt1)                                  # but one worktree was installed as a repo
+        rows = self.repo_rows(self.ok("coverage.scan", paths=[str(wt1)]))
+        real = os.path.realpath
+        row = rows[real(wt1)]
+        self.assertEqual((row["kind"], row["status"], row["fixes"]), ("worktree", "orphan", ["assign", "uninstall"]))
+        self.assertEqual((real(row["mainPath"]), row["installed"], row["mirror"]), (real(wt1), True, None))
+        self.assertEqual(rows[real(main)]["status"], "unassigned")
+
+    def test_coverage_caps_worktrees_and_snapshot_carries_it(self) -> None:
+        main, wt1, wt2 = self.make_checkouts()
+        self.clear_assignments()
+        saved = helper.MAX_WORKTREES
+        helper.MAX_WORKTREES = 1
+        try:
+            capped = self.ok("coverage.scan", paths=[str(main)])
+        finally:
+            helper.MAX_WORKTREES = saved
+        self.assertEqual(len(capped["repos"]), 2)
+        snapshot = self.ok("snapshot", paths=[str(main)])
+        self.assertEqual(len(snapshot["coverage"]["repos"]), 3)
+        self.assertEqual(self.ok("snapshot")["coverage"]["summary"]["total"], 3)     # main (from its manifest) and its worktrees
+        self.assertEqual(self.call("coverage.scan", paths="x")["error"]["code"], "invalid_request")
+        self.cluster.reset()
+        self.assertIsNone(self.ok("snapshot")["coverage"])
+
+    def test_mirrored_paths_fall_back_to_the_latest_release(self) -> None:
+        ctx = types.SimpleNamespace(home=self.backend)
+        self.assertEqual(helper.mirrored_paths(ctx), [])
+        hooks = self.backend / "releases/3/rule-sets/agent-core/.claude/hooks"
+        hooks.mkdir(parents=True)
+        (hooks / "session_start.py").write_text('MIRRORED: tuple = ("A.md", "/abs", "../up", ".ai")\n')
+        self.assertEqual(helper.mirrored_paths(ctx), ["A.md", ".ai"])
+
+    def test_repair_worktrees_runs_the_installed_hook_in_the_main_checkout(self) -> None:
+        main, wt1, _wt2 = self.make_checkouts()
+        self.assertEqual(self.call("coverage.repairWorktrees", repo=str(wt1))["error"]["code"], "invalid_request")
+        self.assertEqual(self.call("coverage.repairWorktrees", repo="relative")["error"]["code"], "invalid_request")
+        self.assertEqual(self.call("coverage.repairWorktrees", repo=str(main))["error"]["code"], "not_found")
+        script = self.home / ".local/share/ai-setup/hooks/worktree_files.py"
+        script.write_text("import os, sys\nopen('ran.txt', 'w').write(os.getcwd() + ' ' + ' '.join(sys.argv[1:]))\n")
+        result = self.ok("coverage.repairWorktrees", repo=str(main))
+        self.assertEqual((result["code"], result["timedOut"]), (0, False))
+        self.assertEqual(result["argv"][-2:], [str(script), "--sync-all"])
+        self.assertEqual((main / "ran.txt").read_text(), f"{os.path.realpath(main)} --sync-all")
+        entry = self.journal(limit=1)[0]
+        self.assertEqual((entry["op"], entry["ok"], entry["summary"]),
+                         ("coverage.repairWorktrees", True, f"repair worktrees of {main} (exit 0)"))
+        self.cluster.reset()                                                     # needs no database
+        self.assertEqual(self.ok("coverage.repairWorktrees", repo=str(main))["code"], 0)
 
 
 if __name__ == "__main__":

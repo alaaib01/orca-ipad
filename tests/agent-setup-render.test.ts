@@ -15,6 +15,7 @@ import { useConnectionStore, useWorkspaceStore } from '../src/state'
 import { AgentSetupPage } from '../src/pages/core/AgentSetupPage'
 import { useAgentSetupStore } from '../src/pages/core/agent-setup/useAgentSetupStore'
 import { OverviewTab } from '../src/pages/core/agent-setup/OverviewTab'
+import { CoverageTab } from '../src/pages/core/agent-setup/CoverageTab'
 import { RuleSetsTab } from '../src/pages/core/agent-setup/RuleSetsTab'
 import { SkillsTab } from '../src/pages/core/agent-setup/SkillsTab'
 import { ReposTab } from '../src/pages/core/agent-setup/ReposTab'
@@ -24,7 +25,7 @@ import { PublishTab } from '../src/pages/core/agent-setup/PublishTab'
 import { ActivityTab } from '../src/pages/core/agent-setup/ActivityTab'
 import { HelperTab } from '../src/pages/core/agent-setup/HelperTab'
 import { AiSetupHelperClient } from '../src/rpc/aiSetupHelper'
-import { writeAiSetupFixture } from './support/aiSetupFixture'
+import { sampleCoverage, sampleOverview, sampleRules, sampleStatus, writeAiSetupFixture } from './support/aiSetupFixture'
 
 const SNAPSHOT = resolve(__dirname, '../host-helper/snapshot_fixture.py')
 const BACKEND_HOME_REL = 'home/.local/state/ai-setup/app'
@@ -65,6 +66,7 @@ describe.skipIf(snapshot === null)('Agent Setup page renders backend data', () =
       status: result.status,
       overview: result.overview,
       rules: result.rules,
+      coverage: result.coverage ?? null,
       deploy: { deployed: true, remoteVersion: '2.0.0', upToDate: true }
     })
     seed(useConnectionStore, { status: 'connected' })
@@ -74,6 +76,11 @@ describe.skipIf(snapshot === null)('Agent Setup page renders backend data', () =
   afterAll(() => rmSync(base, { recursive: true, force: true }))
 
   const noop = () => undefined
+
+  it('returns the coverage scan with the snapshot', () => {
+    // Fails while the backend predates `coverage` in `snapshot` (HELPER_VERSION < 2.2.0).
+    expect(snapshot!.result.coverage).toBeTruthy()
+  })
 
   it('imports the fixture as release 1 with nothing unpublished', () => {
     const status = snapshot!.result.status as unknown as { store: { release: { id: number }; files: unknown[] } }
@@ -93,7 +100,8 @@ describe.skipIf(snapshot === null)('Agent Setup page renders backend data', () =
     ['overview', () => React.createElement(OverviewTab, { onOpen: noop, onNavigate: noop }), ['Database store', 'Import from', 'README.md']],
     ['sets', () => React.createElement(RuleSetsTab, { onOpen: noop }), ['frontend', 'AGENTS.md', 'Instruction docs', 'New rule set']],
     ['skills', () => React.createElement(SkillsTab, { onOpen: noop }), ['demo', 'Use when demoing: show', 'Skill groups']],
-    ['repos', () => React.createElement(ReposTab), ['/tmp/e2e-repo', 'Run checks', 'agent-core']],
+    ['coverage', () => React.createElement(CoverageTab, { onNavigate: noop }), ['Global install', 'How enforcement works', 'Install all not installed']],
+    ['repos', () => React.createElement(ReposTab, { onNavigate: noop }), ['/tmp/e2e-repo', 'Run checks', 'agent-core']],
     ['rules', () => React.createElement(RulesTab), ['R-LOCK', 'R-GIT', 'R-CLEAN', 'fully switchable', 'native settings deny']],
     ['hooks', () => React.createElement(HooksTab, { onOpen: noop }), ['guard_edit.py', 'Edit guard']],
     ['publish', () => React.createElement(PublishTab), ['Publish &amp; install', 'Releases', 'Work on ai-setup in a folder']],
@@ -102,5 +110,83 @@ describe.skipIf(snapshot === null)('Agent Setup page renders backend data', () =
   ])('renders the %s tab', (_name, element, expected) => {
     const html = renderToString(element())
     for (const text of expected) expect(html).toContain(text)
+  })
+})
+
+/** Runs without Postgres: the store is seeded with hand-made backend data, including a Coverage scan. */
+describe('Agent Setup tabs render hand-made coverage data', () => {
+  const noop = () => undefined
+  const target = { selector: 'path:/h/app', root: '/h/app' }
+
+  beforeAll(() => {
+    seed(useAgentSetupStore, {
+      target,
+      client: new AiSetupHelperClient(target),
+      status: sampleStatus({ files: 2 }),
+      overview: sampleOverview({
+        assignments: [
+          { path: '/r/new', sets: ['agent-core'], project: 'new', exists: true, installed: false, entries: 0, published: false },
+          { path: '/r/old', sets: ['agent-core'], project: 'old', exists: true, installed: true, entries: 5, installedRelease: 1, published: true }
+        ],
+        orphanInstalls: [{ target: '/r/orphan', entries: 3, installedAt: 1_700_000_000_000, installedRelease: null }]
+      }),
+      rules: sampleRules({ off: ['R-GIT'] }),
+      coverage: sampleCoverage(),
+      deploy: { deployed: true, remoteVersion: '2.2.0', upToDate: true }
+    })
+    seed(useConnectionStore, { status: 'connected' })
+    seed(useWorkspaceStore, {
+      repos: [
+        { id: 'b', name: 'ai-setup', path: '/h/.local/state/ai-setup/app', kind: 'folder' },
+        { id: 'r1', name: 'free', path: '/r/free', kind: 'git' }
+      ]
+    })
+  })
+
+  it('renders the coverage tab: global card, chips, grouped rows, issues and fixes', () => {
+    const html = renderToString(React.createElement(CoverageTab, { onNavigate: noop }))
+    for (const text of [
+      'Global install',
+      'stale',
+      'Codex hooks not wired',
+      'Install global',
+      'Search path, set or issue',
+      'app-wt',
+      'worktree is missing mirrored CLAUDE.md',
+      'Repair worktree links',
+      'Reinstall',
+      'Assign',
+      'Uninstall',
+      'orca-util',
+      'Install all not installed',
+      'Reinstall installed repos'
+    ]) {
+      expect(html).toContain(text)
+    }
+  })
+
+  it('renders the coverage tab without a scan (older backend)', () => {
+    seed(useAgentSetupStore, { coverage: null })
+    const html = renderToString(React.createElement(CoverageTab, { onNavigate: noop }))
+    expect(html).toContain('No coverage data yet')
+    seed(useAgentSetupStore, { coverage: sampleCoverage() })
+  })
+
+  it('renders the overview with the needs-attention list and the enforced stat', () => {
+    const html = renderToString(React.createElement(OverviewTab, { onOpen: noop, onNavigate: noop }))
+    for (const text of ['Needs attention', '2 unpublished draft changes', 'Enforced repos', '1/7', 'Review &amp; publish', '1 hard rule switched off']) {
+      expect(html).toContain(text)
+    }
+  })
+
+  it('renders the repos tab with orphan, unpublished and stale badges', () => {
+    const html = renderToString(React.createElement(ReposTab, { onNavigate: noop }))
+    for (const text of ['installed, unassigned', 'unpublished', 'stale', 'Search repos']) expect(html).toContain(text)
+  })
+
+  it('renders the page with the Coverage tab in the tab bar', () => {
+    const html = renderToString(React.createElement(AgentSetupPage))
+    expect(html).toContain('Coverage')
+    expect(html).toContain('Needs attention')
   })
 })

@@ -16,6 +16,8 @@ host's `files.*` RPC (the home is an Orca folder project), and talks to it throu
     draft/              the draft, materialized from the database (rebuilt whenever it drifts; never edit it)
     releases/<id>/      published releases, materialized for the installer; ~/.local/share/ai-setup/source links one
     backups/            one .tar.gz per release, a second copy outside the database
+    installs.json       install ledger: the release each install (global, repos) was made from
+    journal.jsonl       what the app changed (one JSON line per mutating op; never file contents)
 
 A request is executed either by the background service (`serve`, installed as a launchd agent or systemd user unit
 with `service-install`) or, when no service is running, by a short-lived host terminal the app opens with
@@ -34,6 +36,7 @@ CLI:
 """
 from __future__ import annotations
 
+import ast
 import fcntl
 import getpass
 import hashlib
@@ -68,7 +71,13 @@ def _load_store() -> Any:
 
 store_mod = _load_store()
 
-HELPER_VERSION = "2.1.0"
+HELPER_VERSION = "2.2.0"
+JOURNAL_MAX = 6000                 # the journal is trimmed to the newest JOURNAL_KEEP lines once it passes this
+JOURNAL_KEEP = 5000
+JOURNAL_CHECK_BYTES = 256 * 1024   # smaller files are never counted
+MAX_WORKTREES = 300
+MAX_DRIFT = 20
+COVERAGE_STATUSES = ("enforced", "stale", "drift", "not-installed", "unassigned", "orphan", "missing")
 SERVICE_LABEL = "com.orca.aisetup-helper"
 KEEP_BACKUPS = 30
 MAX_READ_BYTES = 2 * 1024 * 1024
@@ -544,6 +553,515 @@ def list_manifests() -> List[Dict[str, Any]]:
     return out
 
 
+def realpath(path: str) -> str:
+    return os.path.realpath(path)
+
+
+# ---------------------------------------------------------------------------
+# install ledger (installs.json): which release each install was made from
+# ---------------------------------------------------------------------------
+
+def load_ledger(ctx: "Context") -> Dict[str, Any]:
+    data = read_json(ctx.home / "installs.json", {})
+    data = data if isinstance(data, dict) else {}
+    node = data.get("global")
+    repos = data.get("repos") if isinstance(data.get("repos"), dict) else {}
+    return {"version": 1, "global": node if isinstance(node, dict) and isinstance(node.get("release"), int) else None,
+            "repos": {k: v for k, v in repos.items() if isinstance(v, dict) and isinstance(v.get("release"), int)}}
+
+
+def ledger_index(ledger: Dict[str, Any]) -> Dict[str, Dict[str, Any]]:
+    """The ledger's repo entries keyed by real path (so /var and /private/var spellings meet)."""
+    return {realpath(k): v for k, v in ledger["repos"].items()}
+
+
+def release_assignments(folder: Path) -> Dict[str, List[str]]:
+    config = read_json(folder / "rule-sets" / "rule-sets.json", {})
+    out: Dict[str, List[str]] = {}
+    for a in (config.get("assignments") or []) if isinstance(config, dict) else []:
+        if isinstance(a, dict) and isinstance(a.get("path"), str):
+            out[realpath(a["path"])] = [s for s in a.get("sets") or [] if isinstance(s, str)]
+    return out
+
+
+def stamp_ledger(ctx: "Context", params: Dict[str, Any], release_id: int, folder: Path) -> None:
+    """Record a successful install, repair or uninstall in `<home>/installs.json` (atomic)."""
+    action, scope = params.get("action"), params.get("scope")
+    if action not in ("install", "uninstall", "repair"):
+        return
+    ledger = load_ledger(ctx)
+    repos = ledger["repos"]
+    previous = ledger_index(ledger)
+    stamp = {"release": release_id, "at": now_iso()}
+    if action == "uninstall":
+        if scope == "global":
+            ledger["global"] = None
+        else:
+            gone = realpath(str(params.get("repo")))
+            for key in [k for k in repos if realpath(k) == gone]:
+                del repos[key]
+    else:
+        if scope == "global" or action == "repair":
+            ledger["global"] = stamp
+        if action == "repair" or scope == "installed-repos":
+            targets = [m["target"] for m in list_manifests() if isinstance(m["target"], str)
+                       and m["target"] != "global" and m["exists"]]
+        elif scope == "repo":
+            targets = [os.path.normpath(str(params.get("repo")))]
+        else:
+            targets = []
+        assigned = release_assignments(folder)
+        for target in targets:
+            key = realpath(target)
+            chosen = params.get("sets") if scope == "repo" and params.get("sets") else None
+            sets = chosen or assigned.get(key) or (previous.get(key) or {}).get("sets") or []
+            for old in [k for k in repos if realpath(k) == key]:
+                del repos[old]
+            repos[target] = {**stamp, "sets": list(sets)}
+    atomic_write(ctx.home / "installs.json", json.dumps(ledger, indent=2) + "\n")
+
+
+def orphan_installs(ctx: "Context", assignments: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """Repo install manifests whose target no assignment names."""
+    assigned = {realpath(str(a.get("path"))) for a in assignments if a.get("path")}
+    index = ledger_index(load_ledger(ctx))
+    out = []
+    for m in list_manifests():
+        target = m["target"]
+        if not isinstance(target, str) or target == "global" or realpath(target) in assigned:
+            continue
+        out.append({"target": target, "entries": m["entries"], "installedAt": m["installedAt"],
+                    "installedRelease": (index.get(realpath(target)) or {}).get("release")})
+    return out
+
+
+def published_flags(root: Path, ctx: "Context", assignments: List[Dict[str, Any]]) -> List[bool]:
+    """Per draft assignment: it is in the latest release's rule-sets.json with the same sets and card."""
+    latest = ctx.latest_release()
+    entry = latest["files"].get("rule-sets/rule-sets.json") if latest else None
+    if entry is None:
+        return [False] * len(assignments)
+    try:
+        draft_sha = store_mod.sha256((root / "rule-sets" / "rule-sets.json").read_bytes())
+    except OSError:
+        return [False] * len(assignments)
+    if draft_sha == entry[0]:       # the file is unchanged: every assignment is published
+        return [True] * len(assignments)
+    try:
+        released = json.loads(ctx.store.blobs({entry[0]})[entry[0]].decode("utf-8"))
+    except (KeyError, ValueError):
+        return [False] * len(assignments)
+    by_path = {a.get("path"): a for a in (released.get("assignments") or []) if isinstance(a, dict)} \
+        if isinstance(released, dict) else {}
+    out = []
+    for a in assignments:
+        other = by_path.get(a.get("path"))
+        out.append(other is not None and sorted(map(str, other.get("sets") or [])) == sorted(map(str, a.get("sets") or []))
+                   and other.get("card") == a.get("card"))
+    return out
+
+
+# ---------------------------------------------------------------------------
+# journal (journal.jsonl): what the app changed, never file contents
+# ---------------------------------------------------------------------------
+
+def clip(value: Any, limit: int = 160) -> str:
+    text = " ".join(str(value if value is not None else "").split())
+    return text if len(text) <= limit else text[:limit - 1] + "…"
+
+
+def journal_summary(op: str, params: Dict[str, Any], result: Optional[Dict[str, Any]]) -> str:
+    """One line naming what the op touched: paths, names, ids, exit codes; no file contents or config bodies."""
+    r = result or {}
+
+    def p(key: str) -> str:
+        return clip(params.get(key))
+
+    if op in ("file.write", "file.delete"):
+        return p("path")
+    if op == "file.rename":
+        return f"{p('from')} -> {p('to')}"
+    if op == "config.save":
+        return "rule-sets/rule-sets.json"
+    if op == "catalog.save":
+        return "rule-sets/skill-catalog.json"
+    if op == "rules.enableSupport":
+        return "rule-sets/agent-core/.claude/hooks/user_override.py"
+    if op in ("ruleSet.create", "ruleSet.delete"):
+        return p("name")
+    if op == "doc.create":
+        return f"{p('set')}/{p('name')}"
+    if op in ("skill.create", "skill.delete"):
+        return f"{p('name')} in {p('set')}"
+    if op == "skill.move":
+        return f"{p('name')}: {p('from')} -> {p('to')}"
+    if op == "rules.setSwitch":
+        scope = f"for {p('project')}" if params.get("project") else "everywhere"
+        return f"{p('rule')} {'on' if params.get('enabled') is True else 'off'} {scope}"
+    if op == "release.publish":
+        release = r.get("release") if isinstance(r.get("release"), dict) else {}
+        return f"release {release.get('id', '?')}: {p('message')}"
+    if op == "release.discard":
+        paths = params.get("paths")
+        return clip(", ".join(str(x) for x in paths[:10]), 300) if isinstance(paths, list) else ""
+    if op == "release.restore":
+        return f"draft = release {p('id')}"
+    if op in ("store.import", "store.export"):
+        extra = f" (release {params['release']})" if isinstance(params.get("release"), int) else ""
+        return p("path") + extra
+    if op == "service":
+        return p("action")
+    if op == "scopes.sync":
+        added = r.get("added")
+        return clip("added " + ", ".join(map(str, added[:10])), 300) if isinstance(added, list) and added else ""
+    scope = {"setup.run": " ".join(x for x in (p("action"), p("scope"), p("repo")) if x),
+             "coverage.repairWorktrees": f"repair worktrees of {p('repo')}"}.get(op, "")
+    code = r.get("code")
+    return clip(scope + (f" (exit {code})" if isinstance(code, int) else ""), 300)
+
+
+def journal_wanted(op: str, params: Dict[str, Any], result: Optional[Dict[str, Any]]) -> bool:
+    if op == "setup.run":
+        return params.get("action") not in ("check", "verify")
+    if op == "service":
+        return params.get("action") in ("install", "uninstall")
+    if op == "scopes.sync":
+        return result is None or bool(result.get("added"))
+    return op in JOURNAL_OPS
+
+
+def journal_append(home_dir: Path, entry: Dict[str, Any]) -> None:
+    path = home_dir / "journal.jsonl"
+    with open(home_dir / ".journal.lock", "a+") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        try:
+            with open(path, "a", encoding="utf-8") as handle:
+                handle.write(json.dumps(entry, ensure_ascii=False) + "\n")
+            if path.stat().st_size > JOURNAL_CHECK_BYTES:
+                lines = path.read_text(encoding="utf-8", errors="replace").splitlines(keepends=True)
+                if len(lines) > JOURNAL_MAX:
+                    atomic_write(path, "".join(lines[-JOURNAL_KEEP:]))
+        finally:
+            fcntl.flock(lock, fcntl.LOCK_UN)
+
+
+def journal_record(home_dir: Optional[Path], op: Any, params: Dict[str, Any], response: Dict[str, Any]) -> None:
+    """Journal a finished mutating op (success or failure). A journal that cannot be written never fails the op."""
+    if home_dir is None or not isinstance(op, str):
+        return
+    result = response.get("result") if response.get("ok") else None
+    if not journal_wanted(op, params, result):
+        return
+    ok = bool(response.get("ok"))
+    error = None if ok else str((response.get("error") or {}).get("code") or "error")
+    code = result.get("code") if isinstance(result, dict) else None
+    if ok and isinstance(code, int) and code != 0:       # the op ran but the installer or script failed
+        ok, error = False, f"exit_{code}"
+    entry: Dict[str, Any] = {"at": now_iso(), "op": op, "ok": ok, "user": author(),
+                             "summary": journal_summary(op, params, result)}
+    if error:
+        entry["error"] = error
+    try:
+        journal_append(home_dir, entry)
+    except OSError:
+        pass
+
+
+def op_journal_list(root: Path, params: Dict[str, Any], ctx: "Context") -> Dict[str, Any]:
+    limit = params.get("limit")
+    limit = 200 if not isinstance(limit, int) or isinstance(limit, bool) else max(1, min(limit, 2000))
+    try:
+        lines = (ctx.home / "journal.jsonl").read_text(encoding="utf-8", errors="replace").splitlines()
+    except OSError:
+        return {"entries": []}
+    entries: List[Dict[str, Any]] = []
+    for line in reversed(lines):
+        try:
+            item = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(item, dict) and isinstance(item.get("op"), str):
+            entries.append(item)
+            if len(entries) >= limit:
+                break
+    return {"entries": entries}
+
+
+# ---------------------------------------------------------------------------
+# coverage: where the rules actually apply (pure filesystem reads, no Git subprocess)
+# ---------------------------------------------------------------------------
+
+def mirrored_paths(ctx: "Context") -> List[str]:
+    """`MIRRORED` of session_start.py: what the installer links from a main checkout into its worktrees."""
+    sources = [installed_hooks_dir() / "session_start.py"]
+    releases = sorted((p for p in (ctx.home / "releases").glob("*") if p.name.isdigit()),
+                      key=lambda p: int(p.name), reverse=True)
+    sources += [p / "rule-sets" / "agent-core" / ".claude" / "hooks" / "session_start.py" for p in releases[:1]]
+    for source in sources:
+        try:
+            tree = ast.parse(source.read_text(encoding="utf-8"))
+        except (OSError, SyntaxError, ValueError):
+            continue
+        for node in tree.body:
+            if isinstance(node, ast.Assign):
+                targets, value = node.targets, node.value
+            elif isinstance(node, ast.AnnAssign):
+                targets, value = [node.target], node.value
+            else:
+                continue
+            if value is not None and any(isinstance(t, ast.Name) and t.id == "MIRRORED" for t in targets):
+                try:
+                    found = ast.literal_eval(value)
+                except ValueError:
+                    continue
+                if isinstance(found, (tuple, list)):
+                    return [v for v in found if isinstance(v, str) and v and not v.startswith("/")
+                            and ".." not in v.split("/")]
+    return []
+
+
+def classify_checkout(path: str) -> tuple:
+    """(kind, main checkout path): a linked worktree has a `.git` file `gitdir: <main>/.git/worktrees/<name>`."""
+    if not os.path.isdir(path):
+        return "missing", path
+    dot = os.path.join(path, ".git")
+    if os.path.isdir(dot):
+        return "main", path
+    if os.path.isfile(dot):
+        try:
+            with open(dot, encoding="utf-8", errors="replace") as handle:
+                found = re.match(r"^gitdir:\s*(.+?)\s*$", handle.readline())
+        except OSError:
+            return "folder", path
+        if found:
+            gitdir = os.path.normpath(os.path.join(path, found.group(1)))
+            if "/.git/worktrees/" in gitdir:
+                return "worktree", gitdir.split("/.git/worktrees/")[0]
+    return "folder", path
+
+
+def linked_worktrees(main: str) -> List[str]:
+    """Existing linked worktrees of a main checkout, from `<main>/.git/worktrees/*/gitdir`."""
+    base = os.path.join(main, ".git", "worktrees")
+    try:
+        names = sorted(os.listdir(base))
+    except OSError:
+        return []
+    out = []
+    for name in names:
+        try:
+            with open(os.path.join(base, name, "gitdir"), encoding="utf-8", errors="replace") as handle:
+                text = handle.readline().strip()
+        except OSError:
+            continue
+        text = os.path.normpath(os.path.join(base, name, text))
+        if text.endswith("/.git") and os.path.isdir(text[:-5]):
+            out.append(text[:-5])
+    return out
+
+
+def manifest_drift(main: str, state: Dict[str, Any]) -> Dict[str, List[str]]:
+    """Manifest entries (kind file, with a sha) against the disk: gone, or hashing differently."""
+    data = read_json(Path(state["manifest"]), {})
+    entries = data.get("entries") if isinstance(data, dict) else None
+    missing: List[str] = []
+    modified: List[str] = []
+    prefix = main.rstrip("/") + "/"
+    for target, entry in (entries if isinstance(entries, dict) else {}).items():
+        if len(missing) >= MAX_DRIFT and len(modified) >= MAX_DRIFT:
+            break
+        if not isinstance(entry, dict) or entry.get("kind") != "file" or not entry.get("sha"):
+            continue
+        rel = target[len(prefix):] if target.startswith(prefix) else target
+        if not os.path.isfile(target):
+            if len(missing) < MAX_DRIFT:
+                missing.append(rel)
+            continue
+        if len(modified) < MAX_DRIFT:
+            try:
+                same = hashlib.sha256(Path(target).read_bytes()).hexdigest() == entry["sha"]
+            except OSError:
+                continue
+            if not same:
+                modified.append(rel)
+    return {"missing": missing, "modified": modified}
+
+
+def mentions_guard(path: Path) -> bool:
+    try:
+        return "guard_edit" in path.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return False
+
+
+def coverage_scan(root: Path, paths: List[str], ctx: "Context") -> Dict[str, Any]:
+    config = read_json(root / "rule-sets" / "rule-sets.json", {})
+    assignments = [a for a in (config.get("assignments") or [] if isinstance(config, dict) else [])
+                   if isinstance(a, dict) and isinstance(a.get("path"), str) and a["path"].startswith("/")]
+    assigned = {realpath(a["path"]): a for a in assignments}
+    latest = ctx.latest_release()
+    latest_id = latest["id"] if latest else None
+    ledger = load_ledger(ctx)
+    index = ledger_index(ledger)
+    scopes = [e["path"] for e in read_scope_entries()]
+    mirrored = mirrored_paths(ctx)
+
+    shown: Dict[str, str] = {}          # real path -> the path as the app spelled it
+    order: List[str] = []
+
+    def add(path: str) -> str:
+        path = os.path.normpath(path)
+        key = realpath(path)
+        if key not in shown:
+            shown[key] = path
+            order.append(key)
+        return shown[key]
+
+    for path in [*paths, *(a["path"] for a in assignments),
+                 *(m["target"] for m in list_manifests() if isinstance(m["target"], str) and m["target"] != "global")]:
+        add(path)
+    kinds: Dict[str, tuple] = {}
+    expanded = set()
+    found = 0
+    position = 0
+    while position < len(order):          # `order` grows while it is walked: mains and worktrees are discovered
+        key = order[position]
+        position += 1
+        kind, main = classify_checkout(shown[key])
+        if kind == "worktree":
+            main = add(main) if os.path.isdir(main) else main
+        kinds[key] = (kind, main)
+        if kind in ("main", "worktree") and os.path.isdir(main) and realpath(main) not in expanded:
+            expanded.add(realpath(main))
+            for tree in linked_worktrees(main):
+                if realpath(tree) not in shown and found < MAX_WORKTREES:
+                    found += 1
+                    add(tree)
+    states: Dict[str, Dict[str, Any]] = {}
+    drifts: Dict[str, Dict[str, List[str]]] = {}
+    rows = []
+    for key in order:
+        path = shown[key]
+        kind, main = kinds[key]
+        direct = kind == "worktree" and install_state(path)["installed"]
+        if direct:          # a worktree installed as a repo of its own: it is its own install target
+            main = path
+        main_key = realpath(main)
+        if main_key not in states:
+            states[main_key] = install_state(main)
+        state = states[main_key]
+        installed = bool(state["installed"])
+        assignment, via = None, None
+        for candidate in (path, main):
+            if realpath(candidate) in assigned:
+                assignment, via = assigned[realpath(candidate)], "exact"
+                break
+        if assignment is None:
+            parents = [k for k in assigned if main_key.startswith(k.rstrip("/") + "/")]
+            if parents:
+                assignment, via = assigned[max(parents, key=len)], "parent"
+        drift: Dict[str, List[str]] = {"missing": [], "modified": []}
+        if installed and (kind in ("main", "folder") or direct):
+            if main_key not in drifts:
+                drifts[main_key] = manifest_drift(main, state)
+            drift = drifts[main_key]
+        mirror = None
+        if kind == "worktree" and not direct:
+            mirror = {"missing": [r for r in mirrored if os.path.exists(os.path.join(main, r))
+                                  and not os.path.exists(os.path.join(path, r))]}
+        ledger_entry = index.get(main_key) if installed else None
+        release = ledger_entry["release"] if ledger_entry else None
+        issues: List[str] = []
+        fixes: List[str] = []
+        if kind == "missing":
+            status = "missing"
+            issues.append("the folder does not exist")
+        elif installed and assignment is None:
+            status = "orphan"
+            issues.append("installed, but no rule set is assigned to it")
+            fixes = ["assign", "uninstall"]
+        elif assignment is None:
+            status = "unassigned"
+            issues.append("no rule set is assigned to it")
+            fixes = ["assign"]
+        elif not installed:
+            status = "not-installed"
+            issues.append("rule sets are assigned but the repo is not installed")
+            fixes = ["install"]
+        elif drift["missing"] or drift["modified"] or (mirror and mirror["missing"]):
+            status = "drift"
+            if drift["missing"]:
+                issues.append(f"{len(drift['missing'])} installed file(s) are missing")
+            if drift["modified"]:
+                issues.append(f"{len(drift['modified'])} installed file(s) were modified")
+            if mirror and mirror["missing"]:
+                issues.append(f"{len(mirror['missing'])} agent file(s) are not linked from the main checkout")
+            fixes = ["repair-worktrees"] if kind == "worktree" and not direct else ["reinstall"]
+        elif release is not None and latest_id is not None and release < latest_id:
+            status = "stale"
+            issues.append(f"installed from release {release}, the latest is {latest_id}")
+            fixes = ["reinstall"]
+        else:
+            status = "enforced"
+            if release is None:
+                issues.append("installed release unknown: reinstall to stamp it")
+        rows.append({
+            "path": path, "mainPath": main, "kind": kind,
+            "assignment": {"path": assignment["path"], "sets": list(assignment.get("sets") or [])} if assignment else None,
+            "assignedVia": via, "installed": installed, "installedAt": state.get("installedAt"),
+            "installedRelease": release, "entries": state["entries"],
+            "files": {"agents": has_file(path, "AGENTS.md", ".ai-setup/AGENTS.md"),
+                      "claude": has_file(path, "CLAUDE.md", "CLAUDE.local.md"),
+                      "hooks": has_file(path, ".claude/hooks/guard_edit.py")},
+            "drift": drift, "mirror": mirror,
+            "orcaUtil": any(q == s or q.startswith(s.rstrip("/") + "/") for s in scopes for q in (path, main)),
+            "status": status, "issues": issues, "fixes": fixes,
+        })
+    rows.sort(key=lambda r: (r["mainPath"], r["kind"] == "worktree", r["path"]))
+    by_status = {s: sum(1 for r in rows if r["status"] == s) for s in COVERAGE_STATUSES}
+    node = ledger["global"]
+    release = node["release"] if node else None
+    return {
+        "scannedAt": now_iso(), "latestRelease": latest_id,
+        "global": {"installed": (state_base() / "install" / "global.json").is_file(), "release": release,
+                   "stale": release is not None and latest_id is not None and release < latest_id,
+                   "claudeHooks": mentions_guard(home() / ".claude" / "settings.json"),
+                   "codexHooks": mentions_guard(home() / ".codex" / "hooks.json"),
+                   "hooksDir": installed_hooks_dir().is_dir()},
+        "repos": rows,
+        "summary": {"total": len(rows), "enforced": by_status["enforced"], "attention": len(rows) - by_status["enforced"],
+                    "byStatus": by_status},
+    }
+
+
+def has_file(folder: str, *names: str) -> bool:
+    return any(os.path.exists(os.path.join(folder, name)) for name in names)
+
+
+def scan_paths(raw: Any) -> List[str]:
+    if raw is None:
+        return []
+    if not isinstance(raw, list) or len(raw) > 1000:
+        raise HelperError("invalid_request", "paths must be a list of at most 1000 absolute folders")
+    return [os.path.normpath(p) for p in raw if isinstance(p, str) and p.startswith("/") and "\0" not in p]
+
+
+def op_coverage_scan(root: Path, params: Dict[str, Any], ctx: "Context") -> Dict[str, Any]:
+    return coverage_scan(root, scan_paths(params.get("paths")), ctx)
+
+
+def op_coverage_repair_worktrees(root: Path, params: Dict[str, Any], ctx: "Context") -> Dict[str, Any]:
+    """Re-link the agent files into every linked worktree of a main checkout with the installed worktree hook."""
+    repo = params.get("repo")
+    if not isinstance(repo, str) or not repo.startswith("/") or "\0" in repo or not os.path.isdir(
+            os.path.join(repo, ".git")):
+        raise HelperError("invalid_request", "repo must be the absolute path of an existing main checkout")
+    script = installed_hooks_dir() / "worktree_files.py"
+    if not script.is_file():
+        raise HelperError("not_found", f"{script} is missing: install global first")
+    return run([sys.executable, "-B", str(script), "--sync-all"], Path(repo), timeout=120, log=ctx.log)
+
+
 def switch_support(root: Path) -> Dict[str, Any]:
     source = root / "rule-sets" / "agent-core" / ".claude" / "hooks" / "user_override.py"
     installed = installed_hooks_dir() / "user_override.py"
@@ -653,6 +1171,7 @@ def op_status(root: Path, params: Dict[str, Any], ctx: "Context") -> Dict[str, A
         "platform": platform.system(), "user": os.environ.get("USER", ""), "home": str(home()),
         "store": store_status(ctx), "sourceLink": link,
         "installed": {"global": (state_base() / "install" / "global.json").is_file(),
+                      "globalRelease": (load_ledger(ctx)["global"] or {}).get("release"),
                       "hooksDir": installed_hooks_dir().is_dir(),
                       "repoManifests": sum(1 for m in list_manifests() if m["target"] != "global")},
         "switchSupport": switch_support(root), "switchFile": str(switch_file()),
@@ -686,9 +1205,15 @@ def op_overview(root: Path, params: Dict[str, Any], ctx: "Context") -> Dict[str,
     orphans = sorted(p.name for p in sets_dir.iterdir() if p.is_dir() and p.name not in names
                      and p.name not in SKIP_NAMES and not p.name.startswith(".")) if sets_dir.is_dir() else []
     assignment_out = []
-    for a in assignments:
+    index = ledger_index(load_ledger(ctx))
+    published = published_flags(root, ctx, assignments)
+    for a, is_published in zip(assignments, published):
         path = str(a.get("path") or "")
-        assignment_out.append({**a, "exists": bool(path) and Path(path).exists(), **install_state(path)})
+        state = install_state(path)
+        stamped = index.get(realpath(path)) if path and state["installed"] else None
+        assignment_out.append({**a, "exists": bool(path) and Path(path).exists(), **state,
+                               "installedRelease": stamped["release"] if stamped else None,
+                               "published": is_published})
     counts: Dict[str, int] = {}
     for skill in all_skills:
         counts[skill["name"]] = counts.get(skill["name"], 0) + 1
@@ -703,7 +1228,8 @@ def op_overview(root: Path, params: Dict[str, Any], ctx: "Context") -> Dict[str,
     return {
         "config": config, "configSha": sha256_text(config_text), "catalog": catalog,
         "catalogSha": sha256_text(catalog_text), "sets": sets_out, "orphanFolders": orphans,
-        "assignments": assignment_out, "manifests": list_manifests(), "topDocs": top_docs,
+        "assignments": assignment_out, "orphanInstalls": orphan_installs(ctx, assignments),
+        "manifests": list_manifests(), "topDocs": top_docs,
         "skillProblems": problems + [f"{s['name']}: {p}" for s in all_skills for p in s["problems"]],
         "hooks": hooks_overview(root),
     }
@@ -749,8 +1275,9 @@ def op_snapshot(root: Path, params: Dict[str, Any], ctx: "Context") -> Dict[str,
     Before the store is migrated and imported there is nothing to show but the status."""
     status = op_status(root, params, ctx)
     if not ctx.ready or not (root / "rule-sets" / "rule-sets.json").is_file():
-        return {"status": status, "overview": None, "rules": None}
-    return {"status": status, "overview": op_overview(root, params, ctx), "rules": op_rules(root, params, ctx)}
+        return {"status": status, "overview": None, "rules": None, "coverage": None}
+    return {"status": status, "overview": op_overview(root, params, ctx), "rules": op_rules(root, params, ctx),
+            "coverage": coverage_scan(root, scan_paths(params.get("paths")), ctx)}
 
 
 def op_set_switch(root: Path, params: Dict[str, Any], ctx: "Context") -> Dict[str, Any]:
@@ -761,6 +1288,9 @@ def op_set_switch(root: Path, params: Dict[str, Any], ctx: "Context") -> Dict[st
     enabled = params.get("enabled")
     if not isinstance(enabled, bool):
         raise HelperError("invalid_request", "enabled must be true or false")
+    if not enabled and params.get("confirmHard") is not True and any(
+            r["id"] == rule and r["hard"] for r in parse_rules(root)):
+        raise HelperError("confirm_required", f"{rule} is a hard rule: turning it off needs confirmHard: true")
     project = params.get("project")
     data = load_switches()
     if project is None:
@@ -1070,6 +1600,11 @@ def op_validate(root: Path, params: Dict[str, Any], ctx: "Context") -> Dict[str,
     problems = ([f"rule-sets.json: {e}" for e in config_errors] + [f"{m}: folder missing" for m in missing]
                 + [f"{o}: folder not declared in rule-sets.json" for o in overview["orphanFolders"]]
                 + overview["skillProblems"])
+    present = {s["name"] for s in overview["hooks"]["scripts"]}
+    for wire in overview["hooks"]["wiring"]:
+        script = str(wire.get("script") or "")
+        if script.endswith(".py") and "/" not in script and script not in present:
+            problems.append(f"hook {wire['harness']} {wire['event']}: {script} is missing")
     for name in ("rule-sets.json", "skill-catalog.json", "skill-upstream-lock.json"):
         path = root / "rule-sets" / name
         if path.is_file() and read_json(path) is None:
@@ -1110,8 +1645,12 @@ def setup_argv(root: Path, params: Dict[str, Any]) -> List[str]:
         sets = params.get("sets")
         if sets:
             known = {s.get("name") for s in load_rule_sets(root).get("sets") or []}
-            if not isinstance(sets, list) or any(s not in known for s in sets):
-                raise HelperError("invalid_request", "unknown rule set")
+            if not isinstance(sets, list) or not all(isinstance(s, str) for s in sets):
+                raise HelperError("invalid_request", "sets must be a list of rule set names")
+            for name in sets:
+                if name not in known:
+                    raise HelperError("unpublished_set",
+                                      f"rule set {name} is not in the latest release yet: publish it first")
             argv += ["--sets", ",".join(sets)]
     elif scope == "installed-repos" and action != "uninstall":
         argv.append("--installed-repos")
@@ -1185,6 +1724,8 @@ def op_setup(root: Path, params: Dict[str, Any], ctx: "Context") -> Dict[str, An
         merge_scope_entries(kept, [])
     if result["code"] == 0 and params.get("action") in ("install", "repair") and params.get("scope") != "repo":
         link_source(folder)
+    if result["code"] == 0:
+        stamp_ledger(ctx, params, release["id"], folder)
     store_mod.prune_releases(ctx.home, [release["id"], installed_release(ctx) or 0])
     return {**result, "release": release["id"]}
 
@@ -1224,6 +1765,35 @@ def op_release_diff(root: Path, params: Dict[str, Any], ctx: "Context") -> Dict[
     if len(changed) > len(shown):
         diff += f"\n… {len(changed) - len(shown)} more changed files not shown\n"
     return {"diff": diff[:1_500_000], "files": changed, "against": base["id"] if base else None}
+
+
+def op_release_compare(root: Path, params: Dict[str, Any], ctx: "Context") -> Dict[str, Any]:
+    """Two releases against each other: the changed files, and the Git-style diff of one path (or of all, if few)."""
+    ids = []
+    for key in ("from", "to"):
+        value = params.get(key)
+        if not isinstance(value, int) or isinstance(value, bool) or value < 1:
+            raise HelperError("invalid_request", f"{key} must be a release number")
+        ids.append(value)
+    path = params.get("path")
+    if path is not None:
+        safe_rel(root, path)
+    old, new = (ctx.store.release(i) for i in ids)
+    for release, number in ((old, ids[0]), (new, ids[1])):
+        if release is None:
+            raise HelperError("not_found", f"no release {number}")
+    changed = store_mod.changes(old["files"], new["files"])
+    shown = [c for c in changed if c["path"] == path] if path is not None else (changed if len(changed) <= 50 else [])
+    shas = {old["files"][c["path"]][0] for c in shown if c["status"] != "A"}
+    shas |= {new["files"][c["path"]][0] for c in shown if c["status"] != "D"}
+    bodies = ctx.store.blobs(shas)
+    diff = ""
+    for change in shown:
+        rel = change["path"]
+        before = bodies[old["files"][rel][0]] if change["status"] != "A" else None
+        after = bodies[new["files"][rel][0]] if change["status"] != "D" else None
+        diff += store_mod.unified_diff(rel, before, after)
+    return {"from": ids[0], "to": ids[1], "files": changed[:MAX_LIST_ENTRIES], "diff": diff[:1_500_000]}
 
 
 def op_release_publish(root: Path, params: Dict[str, Any], ctx: "Context") -> Dict[str, Any]:
@@ -1394,13 +1964,20 @@ OPS: Dict[str, Callable[[Path, Dict[str, Any], "Context"], Dict[str, Any]]] = {
     "setup.run": op_setup, "tests.run": op_tests,
     "release.diff": op_release_diff, "release.publish": op_release_publish, "release.list": op_release_list,
     "release.discard": op_release_discard, "release.restore": op_release_restore,
+    "release.compare": op_release_compare,
     "store.import": op_store_import, "store.export": op_store_export,
     "blocks.recent": op_blocks, "service": op_service, "scopes.sync": op_scopes_sync,
+    "coverage.scan": op_coverage_scan, "coverage.repairWorktrees": op_coverage_repair_worktrees,
+    "journal.list": op_journal_list,
 }
 # Ops that change files in the draft folder: their changes are sent to the database right after (one transaction).
 DRAFT_WRITES = {"rules.enableSupport", "config.save", "catalog.save", "ruleSet.create", "ruleSet.delete",
                 "doc.create", "skill.create", "skill.move", "skill.delete", "file.write", "file.delete", "file.rename"}
-NO_STORE = {"blocks.recent", "service", "scopes.sync"}           # host-only ops: no database needed
+# Ops the journal records (setup.run, service and scopes.sync only for some params: see journal_wanted).
+JOURNAL_OPS = DRAFT_WRITES | {"rules.setSwitch", "release.publish", "release.discard", "release.restore",
+                              "store.import", "store.export", "setup.run", "service", "scopes.sync",
+                              "coverage.repairWorktrees"}
+NO_STORE = {"blocks.recent", "service", "scopes.sync", "journal.list", "coverage.repairWorktrees"}   # no database
 STATUS_OPS = {"status", "snapshot"}                # still answer before the store is migrated or imported
 LONG_OPS = {"setup.run", "tests.run"}              # minutes long: hold the draft lock only while preparing
 
@@ -1414,6 +1991,14 @@ class Context:
         self.draft = store_mod.Draft(home_dir, self.store)
         self.ready = False                  # the draft folder matches the database
         self.store_error: Optional[store_mod.StoreError] = None
+        self._latest: Optional[Dict[str, Any]] = None
+        self._latest_read = False
+
+    def latest_release(self) -> Optional[Dict[str, Any]]:
+        """The latest release, read once per request (reads only: a publish uses the store directly)."""
+        if not self._latest_read:
+            self._latest, self._latest_read = self.store.release(), True
+        return self._latest
 
     @contextmanager
     def lock(self) -> Iterator[None]:
@@ -1455,28 +2040,34 @@ def dispatch(op: str, params: Dict[str, Any], ctx: Context) -> Dict[str, Any]:
 def execute(request: Dict[str, Any], mailbox: Optional[Path] = None, log: Optional[Path] = None) -> Dict[str, Any]:
     started = now_iso()
     rid = request.get("id")
+    op = request.get("op")
+    params: Dict[str, Any] = {}
+    home_dir: Optional[Path] = None
+
+    def failure(code: str, message: str) -> Dict[str, Any]:
+        return {"id": rid, "ok": False, "error": {"code": code, "message": message}, "startedAt": started,
+                "finishedAt": now_iso(), "helperVersion": HELPER_VERSION}
+
     try:
-        op = request.get("op")
         if op == "version":
             return {"id": rid, "ok": True, "result": {"helperVersion": HELPER_VERSION}, "helperVersion": HELPER_VERSION}
         if op not in OPS:
             raise HelperError("unknown_op", f"unknown operation {op!r}")
         params = request.get("params") or {}
         if not isinstance(params, dict):
+            params = {}
             raise HelperError("invalid_request", "params must be an object")
         ctx = Context(backend_home(request.get("root")), mailbox, log)
+        home_dir = ctx.home
         result = dispatch(op, params, ctx)
-        return {"id": rid, "ok": True, "result": result, "startedAt": started, "finishedAt": now_iso(),
-                "helperVersion": HELPER_VERSION}
-    except store_mod.StoreError as exc:
-        return {"id": rid, "ok": False, "error": {"code": exc.code, "message": exc.message}, "startedAt": started,
-                "finishedAt": now_iso(), "helperVersion": HELPER_VERSION}
-    except HelperError as exc:
-        return {"id": rid, "ok": False, "error": {"code": exc.code, "message": exc.message}, "startedAt": started,
-                "finishedAt": now_iso(), "helperVersion": HELPER_VERSION}
+        response = {"id": rid, "ok": True, "result": result, "startedAt": started, "finishedAt": now_iso(),
+                    "helperVersion": HELPER_VERSION}
+    except (store_mod.StoreError, HelperError) as exc:
+        response = failure(exc.code, exc.message)
     except Exception as exc:  # the app shows the message; the helper keeps serving
-        return {"id": rid, "ok": False, "error": {"code": "internal", "message": f"{type(exc).__name__}: {exc}"},
-                "startedAt": started, "finishedAt": now_iso(), "helperVersion": HELPER_VERSION}
+        response = failure("internal", f"{type(exc).__name__}: {exc}")
+    journal_record(home_dir, op, params, response)
+    return response
 
 
 # ---------------------------------------------------------------------------

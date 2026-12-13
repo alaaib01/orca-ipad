@@ -1,9 +1,9 @@
 import React from 'react'
-import { ShieldAlert } from 'lucide-react'
+import { ScrollText, ShieldAlert } from 'lucide-react'
 import { Badge, Button, LoadingState } from '@/components/ui'
 import { useAgentSetupStore } from './useAgentSetupStore'
 import { Card } from './parts'
-import type { BlockRow } from './types'
+import type { BlockRow, JournalEntry } from './types'
 
 /** Recent guard blocks recorded by the hooks (rule, agent, workspace; never commands or paths). */
 export function ActivityTab() {
@@ -23,6 +23,7 @@ export function ActivityTab() {
   const rows = rule ? data.blocks.filter((b) => b.rule === rule) : data.blocks
 
   return (
+    <div className="space-y-4">
     <div className="grid gap-4 lg:grid-cols-[320px_1fr]">
       <Card title="Blocks by rule" icon={<ShieldAlert className="w-3.5 h-3.5" />} actions={<Button size="xs" variant="ghost" onClick={load}>Reload</Button>}>
         {ranked.length === 0 ? (
@@ -75,5 +76,60 @@ export function ActivityTab() {
         </div>
       </Card>
     </div>
+    <JournalCard />
+    </div>
+  )
+}
+
+/** The backend's change journal: every mutating op (never file contents), newest first. */
+function JournalCard() {
+  const callQuiet = useAgentSetupStore((s) => s.callQuiet)
+  const [entries, setEntries] = React.useState<JournalEntry[] | null>(null)
+  const load = React.useCallback(() => {
+    setEntries(null)
+    // An older backend does not know `journal.list`: show the empty state instead of an error banner.
+    void callQuiet<{ entries: JournalEntry[] }>('journal.list', { limit: 300 })
+      .then((r) => setEntries(r.entries ?? []))
+      .catch(() => setEntries([]))
+  }, [callQuiet])
+  React.useEffect(load, [load])
+  return (
+    <Card title="Change journal" icon={<ScrollText className="w-3.5 h-3.5" />} actions={<Button size="xs" variant="ghost" onClick={load}>Reload</Button>}>
+      {entries === null ? (
+        <LoadingState compact label="Reading the journal…" />
+      ) : entries.length === 0 ? (
+        <p className="text-xs text-muted-foreground">No journal entries (or the backend predates the journal: redeploy it on the Backend tab).</p>
+      ) : (
+        <div className="rounded-xl border border-border overflow-hidden max-h-[420px] overflow-y-auto orca-scroll">
+          <table className="w-full text-xs">
+            <thead className="bg-surface/70 text-muted-foreground text-left sticky top-0">
+              <tr>
+                <th className="px-3 py-1.5 font-medium">When</th>
+                <th className="px-3 py-1.5 font-medium">Op</th>
+                <th className="px-3 py-1.5 font-medium">Summary</th>
+                <th className="px-3 py-1.5 font-medium">User</th>
+                <th className="px-3 py-1.5 font-medium">Result</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-border/60">
+              {entries.map((e, i) => (
+                <tr key={`${e.at}-${i}`} className="align-top">
+                  <td className="px-3 py-1.5 text-muted-foreground whitespace-nowrap">{e.at.slice(0, 19).replace('T', ' ')}</td>
+                  <td className="px-3 py-1.5 font-mono">{e.op}</td>
+                  <td className="px-3 py-1.5 break-words max-w-[420px]">
+                    {e.summary}
+                    {e.error ? <div className="text-destructive">{e.error}</div> : null}
+                  </td>
+                  <td className="px-3 py-1.5">{e.user}</td>
+                  <td className="px-3 py-1.5">
+                    <Badge variant={e.ok ? 'success' : 'danger'}>{e.ok ? 'ok' : 'failed'}</Badge>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+    </Card>
   )
 }

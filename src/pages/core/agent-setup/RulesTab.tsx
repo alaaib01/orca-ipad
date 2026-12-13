@@ -1,6 +1,7 @@
 import React from 'react'
 import { AlertTriangle, ShieldCheck, ShieldOff } from 'lucide-react'
 import { Badge, Button, cn } from '@/components/ui'
+import { useWorkspaceStore } from '@/state'
 import { useAgentSetupStore } from './useAgentSetupStore'
 import { Card, Toggle, selectClass } from './parts'
 import { ruleOffFor, type RuleInfo } from './types'
@@ -15,17 +16,31 @@ export function RulesTab() {
   const [scope, setScope] = React.useState<string>('')
   const [busy, setBusy] = React.useState<string | null>(null)
   const [query, setQuery] = React.useState('')
+  /** A hard rule the user asked to turn off and has not confirmed yet. */
+  const [confirming, setConfirming] = React.useState<string | null>(null)
+  const orcaRepos = useWorkspaceStore((s) => s.repos)
   if (!rules || !overview) return null
   const { support, switches } = rules
   const ready = Boolean(support.sourcePatched && support.installedPatched)
-  const repoPaths = overview.assignments.map((a) => a.path)
+  const repoPaths = [
+    ...new Set([
+      ...overview.assignments.map((a) => a.path),
+      ...orcaRepos.filter((r) => r.kind !== 'folder' && r.path).map((r) => r.path)
+    ])
+  ].sort()
   const q = query.trim().toLowerCase()
   const visible = rules.rules.filter((r) => !q || r.id.toLowerCase().includes(q) || r.summary.toLowerCase().includes(q))
 
   const setRule = async (rule: RuleInfo, enabled: boolean) => {
     setBusy(rule.id)
+    setConfirming(null)
     try {
-      await call('rules.setSwitch', { rule: rule.id, enabled, ...(scope ? { project: scope } : {}) })
+      await call('rules.setSwitch', {
+        rule: rule.id,
+        enabled,
+        ...(scope ? { project: scope } : {}),
+        ...(!enabled && rule.hard ? { confirmHard: true } : {})
+      })
       await refresh({ quiet: true })
     } catch {
       // Banner shows the error.
@@ -119,7 +134,10 @@ export function RulesTab() {
                     <Toggle
                       checked={!offHere && !inheritedOff}
                       disabled={busy !== null || rule.switchable === 'none' || inheritedOff}
-                      onChange={(next) => void setRule(rule, next)}
+                      onChange={(next) => {
+                        if (!next && rule.hard) setConfirming(rule.id)
+                        else void setRule(rule, next)
+                      }}
                       label={`${rule.id} ${offHere ? 'off' : 'on'}`}
                     />
                   </td>
@@ -135,6 +153,17 @@ export function RulesTab() {
                       ) : null}
                     </div>
                     <div className="text-[11px] text-muted-foreground mt-0.5">{rule.summary}</div>
+                    {confirming === rule.id ? (
+                      <div role="alert" className="mt-1.5 flex flex-wrap items-center gap-2 text-[11.5px] text-destructive">
+                        <span>Turn off hard rule?</span>
+                        <Button size="xs" variant="danger" disabled={busy !== null} onClick={() => void setRule(rule, false)}>
+                          Confirm
+                        </Button>
+                        <Button size="xs" variant="ghost" onClick={() => setConfirming(null)}>
+                          Cancel
+                        </Button>
+                      </div>
+                    ) : null}
                   </td>
                   <td className="px-3 py-2 hidden lg:table-cell text-[11px] text-muted-foreground">{rule.enforcedBy.join(', ') || '—'}</td>
                   <td className="px-3 py-2 text-[11px]">

@@ -64,6 +64,8 @@ The backend home is `~/.local/state/ai-setup/app/`. It sits in the hook state fo
 | `backups/release-<n>.tar.gz` | a second copy of every release, outside the database (newest 30 kept) |
 | `backups/ai-setup-repo-<time>.bundle` | the old Git checkout, all branches, written by `move-ai-setup-to-db.sh --delete-repo` |
 | `rule-switches.json` | the hard-rule switches (below) |
+| `installs.json` | the install ledger `{version, global: {release, at} \| null, repos: {path: {release, at, sets}}}`: the release each install was made from. A successful `setup.run` install or repair stamps global; repair also stamps every repo that has a manifest; a repo install stamps that repo (`sets` from the request, else the release's assignment); `--installed-repos` stamps every repo with a manifest; a repo uninstall drops the repo. Installs made before the ledger show `installedRelease: null` until reinstalled. Feeds `status.installed.globalRelease`, `overview.assignments[].installedRelease` and `coverage` |
+| `journal.jsonl` | one JSON line per mutating op (`at`, `op`, `ok`, `user`, `summary`, `error`), success or failure; summaries name paths, rules, projects, release ids and exit codes, never file contents or config bodies. Trimmed to the newest 5000 lines once it passes 6000. Read with `journal.list` |
 
 The home is added to Orca as a folder project named `ai-setup`, because the host's `files.*` and `terminal.create` RPCs
 only reach project folders.
@@ -85,14 +87,16 @@ database in one transaction, fenced by `draft_rev`. Reads first bring `draft/` u
 
 | Area | Ops |
 | --- | --- |
-| Read | `status` (with `store`: migrated, imported, latest release, unpublished changes, installed release, database location), `overview`, `rules.list`, `snapshot` (all three in one call), `validate`, `file.read`, `blocks.recent` |
+| Read | `status` (with `store`: migrated, imported, latest release, unpublished changes, installed release, database location; `installed.globalRelease` from the ledger), `overview` (assignments carry `installedRelease` and `published`; `orphanInstalls` lists repo manifests no assignment names), `rules.list`, `snapshot` (`{paths?}`; all three plus `coverage`, `null` before the store is ready), `validate` (also reports hooks wired in `agent-core/.claude/settings.json` or `global/hooks.manifest.json` whose `.py` is missing from `agent-core/.claude/hooks/`), `file.read`, `blocks.recent` |
+| Coverage | `coverage.scan` (`{paths?}`: per repo and worktree, whether the rules apply; see Coverage below; filesystem reads only), `coverage.repairWorktrees` (`{repo}`: an existing main checkout; runs the installed `~/.local/share/ai-setup/hooks/worktree_files.py --sync-all` there with a fixed argv and a 120 s timeout, so every linked worktree gets its agent files linked again; no database needed; journaled) |
+| Journal | `journal.list` (`{limit?}`, default 200, max 2000, newest first; no database needed) |
 | Rule sets | `ruleSet.create`, `ruleSet.delete`, `doc.create`, `config.save` (whole `rule-sets.json`, validated, sha-fenced) |
 | Skills | `skill.create` (frontmatter checked like `scripts/test_skills.py`), `skill.move`, `skill.delete`, `catalog.save` |
 | Files | `file.write` (sha-fenced), `file.delete`, `file.rename` (paths stay inside the draft) |
-| Releases | `release.diff` (draft against the latest release, Git-style), `release.publish` (refused while `validate` finds problems; writes the backup), `release.list`, `release.discard` (paths back to the latest release), `release.restore` (draft = an earlier release; publish it to roll back) |
+| Releases | `release.diff` (draft against the latest release, Git-style), `release.publish` (refused while `validate` finds problems; writes the backup), `release.list`, `release.discard` (paths back to the latest release), `release.restore` (draft = an earlier release; publish it to roll back), `release.compare` (`{from, to, path?}`: changed files between two releases and the Git-style diff of `path`, or of every file when there are at most 50 and no `path`; else `diff` is empty) |
 | Import and export | `store.import` (a folder replaces the draft: a Git checkout's tracked and staged files, else every file except caches and junk; a top-level `plans/` folder and root `*AUDIT*REPORT*.md` / `*-REPORT.md` files are skipped, since agent state belongs in orca-util records; into an empty store it is published as release 1), `store.export` (the draft or a release into a new folder) |
-| Install | `setup.run` (`check`, `install`, `uninstall` with `--global`, `--repo`, `--installed-repos`; `repair`; `verify [--strict] [--tests]`), always from the latest release; `tests.run` (`scripts/test_*.py` on a throwaway copy of the draft) |
-| Rule switches | `rules.enableSupport`, `rules.setSwitch` |
+| Install | `setup.run` (`check`, `install`, `uninstall` with `--global`, `--repo`, `--installed-repos`; `repair`; `verify [--strict] [--tests]`), always from the latest release, and a successful install, repair or uninstall updates the install ledger; a repo install naming a rule set the latest release lacks fails with `unpublished_set` (publish it first); `tests.run` (`scripts/test_*.py` on a throwaway copy of the draft) |
+| Rule switches | `rules.enableSupport`, `rules.setSwitch` (turning a hard rule off needs `confirmHard: true`, else error `confirm_required`) |
 | Host | `service` (`install`, `uninstall`, `state`) |
 | Scope map | `scopes.sync` (`paths`: project folders added in the app; adds the missing ones to `~/.local/share/ai-setup/scopes.json`, which `orca-util` resolves projects from, with ids derived from the path; no database needed). A global `setup.run` `install`/`repair` keeps these entries when the release's own map replaces the file. The app calls it after adding or cloning a project. |
 
@@ -100,6 +104,33 @@ Saving JSON keeps the original text of every value that did not change, so the d
 `rule-sets.json` or `skill-catalog.json` stays small. Every installer and test command is built from a fixed list of
 arguments; the backend never runs a shell. The store keeps files, not empty folders, so a new rule set always gets a
 starter `.ai/rules/<NAME>-RULES.md`.
+
+## Coverage
+
+`coverage.scan` answers "do the rules apply where my agents work?". Its candidates are the `paths` the app sends (its
+repos and worktrees), the draft's assignment paths, the repo install manifests' targets (`~/.local/state/ai-setup/install/repo-*.json`)
+and every linked worktree of each main checkout found (read from `<main>/.git/worktrees/*/gitdir`, at most 300). A
+checkout is a worktree when its `.git` is a file `gitdir: <main>/.git/worktrees/<name>`. A worktree with an install
+manifest of its own (installed with `--repo` on the worktree itself) is its own install target: its `mainPath` is its own
+path, and it is checked like a main checkout. Each gets one status, the first that applies:
+
+| Status | Meaning | Fix |
+| --- | --- | --- |
+| `missing` | the folder no longer exists | none |
+| `orphan` | installed (manifest) but no assignment names it | assign, or uninstall |
+| `unassigned` | no rule set assigned (neither the folder nor a parent folder) | assign |
+| `not-installed` | assigned, but no install manifest | install |
+| `drift` | main: a manifest file is gone or edited (`drift.missing`, `drift.modified`, at most 20 each, only entries with a sha); worktree: agent files the main checkout has (`MIRRORED` in the installed `session_start.py`) are not linked, or the link dangles (`mirror.missing`) | reinstall; worktree: `coverage.repairWorktrees` |
+| `stale` | the ledger knows the release it was installed from and a newer one exists | reinstall |
+| `enforced` | none of the above (with `installedRelease: null` it also says to reinstall once, to stamp the ledger) | none |
+
+A worktree takes its assignment and install state from its main checkout.
+
+Where the guards fire: the global install puts the Claude hooks in `~/.claude/settings.json`, so Claude guards run for
+every session in every folder. Codex, Antigravity and Gemini guards go through `agent_adapter`, which acts only when
+`agent_adapter.inside()` finds the session's folder inside an installed repo, so those agents are enforced only in repos
+with a manifest. `coverage.global` shows the global install (`claudeHooks` and `codexHooks` say whether the harness
+configs mention `guard_edit`, `hooksDir` whether the hooks folder exists).
 
 ## Rule switches
 

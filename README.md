@@ -153,6 +153,11 @@ page guides each one:
 3. **Import**: point it at the old ai-setup folder (default `/Volumes/dev/ai-setup`). It becomes release 1.
 4. **Install global** from the Overview tab. After that the old ai-setup folder can be deleted (see below).
 
+The Overview leads with a **Needs attention** list, and the **Coverage** tab shows, for every Orca repo and worktree,
+whether agents run under the rules (enforced = assigned, installed from the current release, agent files present) with
+one-tap fixes (assign, install, reinstall, uninstall an orphan, repair worktree links). The selected tab is remembered.
+Edits in the file editor save through the backend into the database; the **Blocks** tab also shows the change journal.
+
 Or do the whole move in one command on the host, from this checkout:
 `bash host-helper/move-ai-setup-to-db.sh --owner <owner> [--delete-repo]`. It deploys the backend, creates the tables,
 imports, retires the repo's own assignment, installs global, adds the backend home to Orca and, with `--delete-repo`,

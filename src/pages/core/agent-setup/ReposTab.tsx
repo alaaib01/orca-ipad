@@ -4,37 +4,71 @@ import { Badge, Button, cn } from '@/components/ui'
 import { useWorkspaceStore } from '@/state'
 import { useAgentSetupStore } from './useAgentSetupStore'
 import { Card, ConfirmButton, Field, inputClass, textareaClass } from './parts'
-import { expandSets, relativeTime, removeAssignment, upsertAssignment, type AssignmentInfo } from './types'
+import type { AgentSetupTab } from './AgentSetupTabs'
+import {
+  expandSets,
+  isStaleRelease,
+  relativeTime,
+  removeAssignment,
+  upsertAssignment,
+  type AssignmentInfo,
+  type OrphanInstall
+} from './types'
 
 interface RepoRow {
   path: string
   name: string
   assignment: AssignmentInfo | null
   inOrca: boolean
+  /** An install manifest targets this folder but no rule sets are assigned. */
+  orphan: OrphanInstall | null
 }
 
-export function ReposTab() {
+export function ReposTab({ onNavigate }: { onNavigate: (tab: AgentSetupTab) => void }) {
   const overview = useAgentSetupStore((s) => s.overview)
+  const status = useAgentSetupStore((s) => s.status)
+  const focusRepo = useAgentSetupStore((s) => s.focusRepo)
+  const setFocusRepo = useAgentSetupStore((s) => s.setFocusRepo)
   const repos = useWorkspaceStore((s) => s.repos)
   const [selected, setSelected] = React.useState<string | null>(null)
   const [filter, setFilter] = React.useState<'all' | 'assigned' | 'unassigned'>('all')
+  const [query, setQuery] = React.useState('')
   const [customPath, setCustomPath] = React.useState('')
+  const latest = status?.store.release?.id ?? null
+
+  // Another tab asked to open a repo here: select it, show it whatever the filters, then clear the request.
+  React.useEffect(() => {
+    if (!focusRepo) return
+    setSelected(focusRepo)
+    setFilter('all')
+    setQuery('')
+    setFocusRepo(null)
+  }, [focusRepo, setFocusRepo])
+
   if (!overview) return null
+  const orphans = new Map((overview.orphanInstalls ?? []).map((o) => [o.target, o]))
   const rows = new Map<string, RepoRow>()
   for (const a of overview.assignments) {
-    rows.set(a.path, { path: a.path, name: a.project ?? a.path.split('/').pop() ?? a.path, assignment: a, inOrca: false })
+    rows.set(a.path, { path: a.path, name: a.project ?? a.path.split('/').pop() ?? a.path, assignment: a, inOrca: false, orphan: null })
   }
   for (const r of repos) {
     if (r.kind === 'folder' || !r.path) continue
     const row = rows.get(r.path)
     if (row) row.inOrca = true
-    else rows.set(r.path, { path: r.path, name: r.displayName || r.name, assignment: null, inOrca: true })
+    else rows.set(r.path, { path: r.path, name: r.displayName || r.name, assignment: null, inOrca: true, orphan: null })
   }
+  for (const o of orphans.values()) {
+    const row = rows.get(o.target)
+    if (row) row.orphan = o
+    else rows.set(o.target, { path: o.target, name: o.target.split('/').pop() ?? o.target, assignment: null, inOrca: false, orphan: o })
+  }
+  const q = query.trim().toLowerCase()
   const list = [...rows.values()]
     .filter((r) => filter === 'all' || (filter === 'assigned') === Boolean(r.assignment))
+    .filter((r) => !q || r.path.toLowerCase().includes(q) || r.name.toLowerCase().includes(q) || (r.assignment?.sets ?? []).some((s) => s.toLowerCase().includes(q)))
     .sort((a, b) => Number(Boolean(b.assignment)) - Number(Boolean(a.assignment)) || a.name.localeCompare(b.name))
   const current: RepoRow | null = selected
-    ? rows.get(selected) ?? { path: selected, name: selected.split('/').pop() ?? selected, assignment: null, inOrca: false }
+    ? rows.get(selected) ?? { path: selected, name: selected.split('/').pop() ?? selected, assignment: null, inOrca: false, orphan: null }
     : list[0] ?? null
 
   return (
@@ -47,6 +81,12 @@ export function ReposTab() {
             </Button>
           ))}
         </div>
+        <input
+          className={`${inputClass} h-8`}
+          value={query}
+          onChange={(e) => setQuery(e.target.value)}
+          placeholder="Search repos, paths or sets"
+        />
         <ul className="space-y-1">
           {list.map((r) => (
             <li key={r.path}>
@@ -58,14 +98,20 @@ export function ReposTab() {
                   current?.path === r.path ? 'border-primary/50 bg-primary/8' : 'border-border hover:bg-surface'
                 )}
               >
-                <div className="flex items-center gap-1.5">
+                <div className="flex flex-wrap items-center gap-1.5">
                   <FolderGit2 className="w-3.5 h-3.5 text-muted-foreground" />
                   <span className="text-xs font-medium truncate">{r.name}</span>
                   {r.assignment ? (
                     r.assignment.installed ? <Badge variant="success">installed</Badge> : <Badge variant="warning">not installed</Badge>
+                  ) : r.orphan ? (
+                    <Badge variant="danger">installed, unassigned</Badge>
                   ) : (
                     <Badge variant="outline">unassigned</Badge>
                   )}
+                  {r.assignment?.published === false ? <Badge variant="warning">unpublished</Badge> : null}
+                  {r.assignment?.installed && isStaleRelease(r.assignment.installedRelease, latest) ? (
+                    <Badge variant="warning">stale</Badge>
+                  ) : null}
                 </div>
                 <div className="text-[10.5px] text-muted-foreground truncate">{r.path}</div>
                 {r.assignment ? <div className="text-[10.5px] text-muted-foreground truncate">{r.assignment.sets.join(', ')}</div> : null}
@@ -91,7 +137,7 @@ export function ReposTab() {
       </div>
       <div className="min-w-0">
         {current ? (
-          <RepoDetail key={current.path} row={current} />
+          <RepoDetail key={current.path} row={current} onNavigate={onNavigate} />
         ) : (
           <p className="text-xs text-muted-foreground">Add a Nexora project or type a repo path.</p>
         )}
@@ -100,8 +146,10 @@ export function ReposTab() {
   )
 }
 
-function RepoDetail({ row }: { row: RepoRow }) {
+function RepoDetail({ row, onNavigate }: { row: RepoRow; onNavigate: (tab: AgentSetupTab) => void }) {
   const overview = useAgentSetupStore((s) => s.overview)!
+  const coverage = useAgentSetupStore((s) => s.coverage)
+  const coverageRows = (coverage?.repos ?? []).filter((c) => c.path === row.path || c.mainPath === row.path)
   const call = useAgentSetupStore((s) => s.call)
   const refresh = useAgentSetupStore((s) => s.refresh)
   const runJob = useAgentSetupStore((s) => s.runJob)
@@ -132,7 +180,7 @@ function RepoDetail({ row }: { row: RepoRow }) {
 
   const install = async () => {
     if (dirty && !(await save())) return
-    await runJob(`Install ${row.name}`, 'setup.run', { action: 'install', scope: 'repo', repo: row.path })
+    await runJob(`Install ${row.name}`, 'setup.run', { action: 'install', scope: 'repo', repo: row.path, sets })
     await refresh({ quiet: true })
   }
 
@@ -160,9 +208,40 @@ function RepoDetail({ row }: { row: RepoRow }) {
           <div>
             {row.inOrca ? 'Nexora project' : 'Not a Nexora project on this host'} ·{' '}
             {a ? (a.exists ? 'folder exists' : 'folder missing on host') : 'not assigned yet'} ·{' '}
-            {a?.installed ? `installed ${relativeTime(a.installedAt)} (${a.entries} files)` : 'not installed'}
+            {a?.installed
+              ? `installed ${relativeTime(a.installedAt)} (${a.entries} files${typeof a.installedRelease === 'number' ? `, release #${a.installedRelease}` : ''})`
+              : row.orphan
+                ? `installed ${relativeTime(row.orphan.installedAt)} (${row.orphan.entries} files) but not assigned`
+                : 'not installed'}
           </div>
         </div>
+        {row.orphan && !a ? (
+          <p className="text-[11.5px] text-destructive">
+            This folder has an install manifest but no assignment. Assign rule sets below, or uninstall it on the Coverage tab.
+          </p>
+        ) : null}
+        {coverageRows.length ? (
+          <ul className="space-y-0.5 text-[11.5px]">
+            {coverageRows.map((c) => (
+              <li key={c.path} className="flex flex-wrap items-start gap-1.5">
+                <Badge variant={c.status === 'enforced' ? 'success' : c.status === 'missing' ? 'neutral' : 'warning'}>{c.status}</Badge>
+                {c.kind === 'worktree' ? <span className="text-muted-foreground font-mono truncate">{c.path}</span> : null}
+                <span className={c.issues.length ? 'text-warning-text' : 'text-muted-foreground'}>{c.issues.join(' · ') || 'no issues'}</span>
+              </li>
+            ))}
+          </ul>
+        ) : null}
+        {a && (a.published === false || dirty) ? (
+          <div className="flex flex-wrap items-center gap-2 rounded-xl border border-warning/40 bg-warning/10 px-3 py-2 text-[11.5px] text-warning-text">
+            <span className="flex-1 min-w-0">
+              This assignment is not in the latest release. Installs run from the latest release with these sets; publishing makes the
+              assignment and session card permanent.
+            </span>
+            <Button size="xs" variant="outline" onClick={() => onNavigate('publish')}>
+              Open Releases
+            </Button>
+          </div>
+        ) : null}
         <div className="grid gap-3 md:grid-cols-2">
           <Field label="Workspace" hint="Groups repos that share one workspace (e.g. a multi-repo root)">
             <input className={inputClass} value={workspace} onChange={(e) => setWorkspace(e.target.value)} />

@@ -1,18 +1,20 @@
 import React from 'react'
 import { AlertTriangle, Eye, Pencil } from 'lucide-react'
-import { filesApi } from '@/rpc'
+import { AiSetupHelperError } from '@/rpc/aiSetupHelper'
 import { CodeViewer } from '@/components/CodeViewer'
 import { MarkdownView } from '@/components/MarkdownView'
 import { Badge, Button, ErrorBanner, LoadingState, Modal, SegmentedControl } from '@/components/ui'
 import { useAgentSetupStore } from './useAgentSetupStore'
 import { skillDescriptionProblems } from './types'
 
-function contentOf(raw: unknown): string {
-  if (typeof raw === 'string') return raw
-  if (raw && typeof raw === 'object' && typeof (raw as { content?: unknown }).content === 'string') {
-    return (raw as { content: string }).content
-  }
-  return ''
+interface FileRead {
+  path: string
+  content: string
+  sha: string
+}
+
+function errorText(err: unknown): string {
+  return err instanceof Error ? err.message : String(err)
 }
 
 function frontmatterValue(text: string, key: string): string | null {
@@ -28,8 +30,10 @@ function frontmatterValue(text: string, key: string): string | null {
 /** Opens one ai-setup draft file for reading and editing (saves through the backend's `file.write` into the database). */
 export function FileEditorModal({ path, onClose }: { path: string | null; onClose: () => void }) {
   const target = useAgentSetupStore((s) => s.target)
+  const callQuiet = useAgentSetupStore((s) => s.callQuiet)
   const refresh = useAgentSetupStore((s) => s.refresh)
   const [original, setOriginal] = React.useState<string | null>(null)
+  const [sha, setSha] = React.useState<string | null>(null)
   const [current, setCurrent] = React.useState('')
   const [error, setError] = React.useState<string | null>(null)
   const [conflict, setConflict] = React.useState<string | null>(null)
@@ -38,29 +42,41 @@ export function FileEditorModal({ path, onClose }: { path: string | null; onClos
   const isMarkdown = Boolean(path?.toLowerCase().endsWith('.md'))
   const [mode, setMode] = React.useState<'edit' | 'preview'>('edit')
 
+  /** Read the draft file through the backend (the database), not the host folder. */
+  const load = React.useCallback(
+    async (file: string): Promise<FileRead> => {
+      const read = await callQuiet<FileRead>('file.read', { path: file })
+      setOriginal(read.content)
+      setCurrent(read.content)
+      setSha(read.sha)
+      return read
+    },
+    [callQuiet]
+  )
+
   React.useEffect(() => {
     if (!path || !target) return
     let cancelled = false
     setOriginal(null)
+    setSha(null)
     setError(null)
     setConflict(null)
     setSavedAt(null)
     setMode('edit')
-    filesApi
-      .read(target.selector, path)
-      .then((raw) => {
+    callQuiet<FileRead>('file.read', { path })
+      .then((read) => {
         if (cancelled) return
-        const text = contentOf(raw)
-        setOriginal(text)
-        setCurrent(text)
+        setOriginal(read.content)
+        setCurrent(read.content)
+        setSha(read.sha)
       })
       .catch((err: unknown) => {
-        if (!cancelled) setError(err instanceof Error ? err.message : String(err))
+        if (!cancelled) setError(errorText(err))
       })
     return () => {
       cancelled = true
     }
-  }, [path, target])
+  }, [path, target, callQuiet])
 
   const save = React.useCallback(
     async (next: string, force = false) => {
@@ -68,26 +84,26 @@ export function FileEditorModal({ path, onClose }: { path: string | null; onClos
       setSaving(true)
       setError(null)
       try {
-        if (!force) {
-          const onHost = contentOf(await filesApi.read(target.selector, path))
-          if (onHost !== original) {
-            setConflict(next)
-            return
-          }
-        }
-        await filesApi.write(target.selector, path, next)
+        // A stale expectedSha fails with `conflict`; Overwrite writes without one.
+        const written = await callQuiet<{ path: string; sha: string }>('file.write', {
+          path,
+          content: next,
+          ...(force || !sha ? {} : { expectedSha: sha })
+        })
         setOriginal(next)
         setCurrent(next)
+        setSha(written.sha)
         setConflict(null)
         setSavedAt(Date.now())
         void refresh({ quiet: true })
       } catch (err) {
-        setError(err instanceof Error ? err.message : String(err))
+        if (err instanceof AiSetupHelperError && err.code === 'conflict') setConflict(next)
+        else setError(errorText(err))
       } finally {
         setSaving(false)
       }
     },
-    [original, path, refresh, target]
+    [callQuiet, original, path, refresh, sha, target]
   )
 
   // Closing with unsaved edits asks first, inline, with Save as one of the answers.
@@ -160,7 +176,7 @@ export function FileEditorModal({ path, onClose }: { path: string | null; onClos
         {error ? <ErrorBanner message={error} onDismiss={() => setError(null)} /> : null}
         {conflict !== null ? (
           <div className="flex items-center gap-2 rounded-xl border border-destructive/40 bg-destructive/10 px-3 py-2 text-xs">
-            <span className="flex-1">This file changed on the host after you opened it.</span>
+            <span className="flex-1">This file changed in the draft after you opened it.</span>
             <Button size="xs" variant="danger" onClick={() => void save(conflict, true)}>
               Overwrite
             </Button>
@@ -170,13 +186,7 @@ export function FileEditorModal({ path, onClose }: { path: string | null; onClos
               onClick={() => {
                 setConflict(null)
                 setOriginal(null)
-                if (target && path) {
-                  void filesApi.read(target.selector, path).then((raw) => {
-                    const text = contentOf(raw)
-                    setOriginal(text)
-                    setCurrent(text)
-                  })
-                }
+                if (path) void load(path).catch((err: unknown) => setError(errorText(err)))
               }}
             >
               Reload theirs
