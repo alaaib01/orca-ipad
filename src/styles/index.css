@@ -907,8 +907,8 @@
   font-size: var(--chat-font-size, 13.5px);
   line-height: var(--chat-line-height, 1.55);
 }
-/* The reading column aligns prose, user bubbles, turn metadata and composer.
-   The surrounding stream can still expand for wide tool results and diffs. */
+/* The reading column aligns messages, turn bars, reasoning, tool runs, diffs,
+   prompt cards, status dividers, docks and composer on one shared vertical axis. */
 .orca-chat-reading-column {
   width: 100%;
   max-width: min(100%, var(--chat-max-width, 48rem), 54rem);

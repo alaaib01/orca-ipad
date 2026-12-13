@@ -224,7 +224,7 @@ export function ToolCallItemCard({
     <div
       className={cn(
         'overflow-hidden text-xs',
-        !bare && 'w-full max-w-[min(100%,40rem)] rounded-[10px] border border-border bg-surface/75'
+        !bare && 'w-full rounded-xl border border-border/80 bg-surface/65'
       )}
     >
       {!bare && (
@@ -379,7 +379,7 @@ export function DiffItemCard({
   const [fullPatch, setFullPatch] = useState<string | null>(null)
 
   return (
-    <div className="w-full max-w-[min(100%,40rem)] rounded-[10px] border border-border bg-surface/75 overflow-hidden text-xs">
+    <div className="orca-chat-reading-column rounded-xl border border-border/80 bg-surface/65 overflow-hidden text-xs">
       <button
         type="button"
         aria-expanded={open}
@@ -576,13 +576,15 @@ function ReasoningItemRow({ msg }: { msg: ProjectedMessage }) {
   const open = reasoningOpen(userOpen)
   const preview = reasoningPreview(msg.text, isRunning)
 
+  const bodyText = msg.text.trim()
+
   return (
-    <div className="w-full max-w-[min(100%,40rem)] rounded-[10px] border border-border/80 bg-surface/50 overflow-hidden text-xs">
+    <div className="orca-chat-reading-column rounded-xl border border-border/70 bg-surface/40 overflow-hidden text-xs">
       <button
         type="button"
         aria-expanded={open}
         onClick={() => setUserOpen(!open)}
-        className="w-full flex items-center gap-2 px-3 py-1.5 pointer-coarse:min-h-11 hover-surface cursor-pointer text-left text-muted-foreground"
+        className="w-full min-h-8 pointer-coarse:min-h-11 flex items-center gap-2 px-3 py-1.5 hover-surface cursor-pointer text-left text-muted-foreground transition-colors motion-reduce:transition-none"
       >
         {open ? (
           <ChevronDown className="w-3.5 h-3.5 shrink-0" />
@@ -601,8 +603,8 @@ function ReasoningItemRow({ msg }: { msg: ProjectedMessage }) {
         )}
       </button>
       {open && (
-        <div className="px-3.5 py-2.5 border-t border-border/70 text-xs text-muted-foreground whitespace-pre-wrap break-words leading-relaxed max-h-64 overflow-y-auto orca-scroll">
-          {msg.text || (isRunning ? 'Reasoning…' : '')}
+        <div className="px-3.5 py-2.5 border-t border-border/60 bg-card/50 text-xs text-muted-foreground whitespace-pre-wrap break-words leading-relaxed max-h-64 overflow-y-auto orca-scroll">
+          {bodyText || (isRunning ? 'Reasoning…' : '')}
         </div>
       )}
     </div>
@@ -618,7 +620,7 @@ function FailureNotice({ text, live = false }: { text: string; live?: boolean })
   return (
     <div
       role={live ? 'alert' : undefined}
-      className="rounded-[10px] border border-destructive/35 bg-destructive/10 px-3 py-2 text-xs text-destructive"
+      className="orca-chat-reading-column rounded-xl border border-destructive/35 bg-destructive/10 px-3.5 py-2.5 text-xs text-destructive"
     >
       <div className="flex items-start gap-2">
         <AlertTriangle className="w-3.5 h-3.5 shrink-0 mt-0.5" />
@@ -659,18 +661,18 @@ export function StatusDividerItem({ status, live = false }: { status: ProjectedS
       ? DIVIDER_ICONS[status.dividerKind as keyof typeof DIVIDER_ICONS]
       : null
   return (
-    <div role="separator" aria-label={status.text} className="flex items-center gap-3 py-1.5 select-none">
-      <div className="h-px flex-1 bg-border" />
+    <div role="separator" aria-label={status.text} className="orca-chat-reading-column flex items-center gap-3 py-1.5 select-none">
+      <div className="h-px flex-1 bg-border/60" />
       <span
         className={cn(
-          'inline-flex items-center gap-1.5 text-[10.5px] font-medium px-2.5 py-0.5 rounded-full bg-surface border border-border',
+          'inline-flex items-center gap-1.5 text-[11px] font-medium px-3 py-0.5 rounded-full bg-surface/80 border border-border/70',
           status.dividerKind === 'stop' ? 'text-warning-text' : 'text-muted-foreground'
         )}
       >
         {Icon && <Icon className="w-3 h-3 shrink-0" aria-hidden />}
         <span className="text-center">{status.text}</span>
       </span>
-      <div className="h-px flex-1 bg-border" />
+      <div className="h-px flex-1 bg-border/60" />
     </div>
   )
 }
@@ -801,13 +803,13 @@ export function MessageBubbleItem({
         className={cn(
           'min-w-0 text-inherit leading-[inherit]',
           isUser
-            ? 'w-fit max-w-[94%] sm:max-w-[84%] rounded-2xl rounded-tr-md px-3.5 py-2 bg-surface text-foreground'
+            ? 'w-fit max-w-[94%] sm:max-w-[82%] rounded-2xl rounded-tr-md px-4 py-2.5 bg-surface border border-border/60 text-foreground'
             : msg.role === 'system'
-              ? 'max-w-[92%] rounded-[12px] px-3 py-2 bg-surface/60 border border-border/60 text-muted-foreground text-xs'
+              ? 'max-w-[92%] rounded-xl px-3.5 py-2 bg-surface/60 border border-border/60 text-muted-foreground text-xs'
               : cn(
                   // Sizes to its text up to the pane; embedded visual cards need the whole column.
                   hasVisualCard ? 'w-full' : 'w-fit',
-                  'max-w-full rounded-2xl rounded-tl-md px-3.5 py-2 bg-card/70 border border-border/50 text-foreground'
+                  'max-w-full rounded-2xl rounded-tl-md px-4 py-3 bg-card/75 border border-border/60 text-foreground'
                 )
         )}
       >
@@ -957,7 +959,11 @@ export function MessageBubbleItem({
       )}
 
       {actionsVisible && (
-        <div className={cn('flex flex-col max-w-full gap-0.5', isUser ? 'items-end' : 'items-start')}>
+        <div className={cn(
+          'mt-0.5 flex flex-col max-w-full gap-0.5 transition-opacity motion-reduce:transition-none',
+          isUser ? 'items-end' : 'items-start',
+          moreActions || bookmarked ? 'opacity-100' : 'opacity-75 group-hover:opacity-100 focus-within:opacity-100 pointer-coarse:opacity-100'
+        )}>
           <div className="flex items-center flex-wrap gap-0.5 text-muted-foreground">
             {msg.text && <button type="button" aria-label={copied ? 'Copied' : 'Copy message'} title={copied ? 'Copied' : 'Copy'} onClick={() => void handleCopy()} className={actionBtn}>
               {copied ? <Check aria-hidden className="w-3.5 h-3.5 text-success-text" /> : <Copy aria-hidden className="w-3.5 h-3.5" />}
@@ -1003,8 +1009,8 @@ export function TodoPlanChecklistDock({ todos }: { todos: ProjectedTodoItem[] })
   const active = todos.find((t) => t.status === 'in_progress')
 
   return (
-    <div className="px-3 sm:px-4 py-1.5 border-t border-border bg-surface/65 shrink-0">
-      <div className="orca-chat-stream mx-auto">
+    <div className="px-3 sm:px-5 py-1.5 border-t border-border/70 bg-surface/60 shrink-0">
+      <div className="orca-chat-reading-column">
         <button
           type="button"
           aria-expanded={expanded}
@@ -1079,8 +1085,8 @@ export function ChangedFilesDock({
   const totalRemoved = files.reduce((sum, f) => sum + f.removed, 0)
 
   return (
-    <div className="px-3 sm:px-4 py-1.5 border-t border-border bg-surface/45 shrink-0">
-      <div className="orca-chat-stream mx-auto">
+    <div className="px-3 sm:px-5 py-1.5 border-t border-border/70 bg-surface/45 shrink-0">
+      <div className="orca-chat-reading-column">
         <button
           type="button"
           aria-expanded={expanded}
@@ -1150,10 +1156,11 @@ export function BackgroundTasksDock({
   const stoppable = active.filter(backgroundTaskStoppable)
 
   return (
-    <div
-      data-background-tasks-dock
-      className="mx-3 sm:mx-4 mb-1.5 shrink-0 rounded-[10px] border border-border bg-surface/65 text-[11px] overflow-hidden"
-    >
+    <div className="px-3 sm:px-5 mb-1.5 shrink-0">
+      <div
+        data-background-tasks-dock
+        className="orca-chat-reading-column rounded-xl border border-border/80 bg-surface/65 text-[11px] overflow-hidden"
+      >
       <div className="flex items-center gap-1 pr-1.5">
         <button
           type="button"
@@ -1239,6 +1246,7 @@ export function BackgroundTasksDock({
           })}
         </ul>
       )}
+      </div>
     </div>
   )
 }

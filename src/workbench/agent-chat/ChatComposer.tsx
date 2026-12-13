@@ -732,7 +732,7 @@ export function ChatComposer({ session, tab, paneId, reserveRight = 0 }: ChatCom
             }
           }}
           className={cn(
-            'rounded-xl border bg-card focus-within:ring-1 focus-within:ring-ai-action/25 focus-within:border-border-strong transition-[border-color,box-shadow] motion-reduce:transition-none flex flex-col',
+            'rounded-2xl border bg-card shadow-[0_2px_12px_rgba(0,0,0,0.16)] focus-within:ring-2 focus-within:ring-ai-action/20 focus-within:border-border-strong transition-[border-color,box-shadow] motion-reduce:transition-none flex flex-col',
             dragOverComposer ? 'border-ai-action ring-2 ring-ai-action/40' : 'border-border/80'
           )}
         >
@@ -784,9 +784,9 @@ export function ChatComposer({ session, tab, paneId, reserveRight = 0 }: ChatCom
             enterKeyHint={enterKeyHintFor(softwareKeyboard)}
             rows={1}
             placeholder={placeholder}
-            className="w-full bg-transparent px-3.5 pt-3 pb-1 pointer-coarse:min-h-11 text-sm leading-5 text-foreground placeholder:text-muted-foreground focus:outline-none resize-none orca-scroll"
+            className="w-full bg-transparent px-4 pt-3 pb-1.5 pointer-coarse:min-h-11 text-sm leading-5 text-foreground placeholder:text-muted-foreground focus:outline-none resize-none orca-scroll"
           />
-          <div className="flex flex-wrap items-center justify-between gap-1.5 px-2 pb-2 pt-0.5">
+          <div className="flex flex-wrap items-center justify-between gap-1.5 px-2.5 pb-2 pt-1">
             <div className="flex flex-wrap items-center gap-1 min-w-0">
               <Button variant="ghost" size={btnSize} aria-label="Slash commands (/)" aria-expanded={slashOpen} title="Commands (/)"
                 icon={<Slash className="w-3.5 h-3.5" />} onClick={() => toggleFromButton('/')} className={cn(slashOpen && 'bg-surface')}>

@@ -162,8 +162,9 @@ export function QueuedMessagesRail({
       role="region"
       aria-label="Queued messages"
       // Bounded so a long queue (or the keyboard) never pushes the transcript out of the pane.
-      className="px-3 sm:px-4 pt-2 pb-1 bg-sidebar/60 border-t border-border space-y-1.5 shrink-0 max-h-[34dvh] overflow-y-auto orca-scroll"
+      className="px-3 sm:px-5 pt-2 pb-1 bg-sidebar/60 border-t border-border/70 shrink-0 max-h-[34dvh] overflow-y-auto orca-scroll"
     >
+      <div className="orca-chat-reading-column space-y-1.5">
       {queuePause && (
         <div className="animate-orca-in flex items-center justify-between gap-2 px-3 py-1.5 rounded-[9px] border border-warning/35 bg-warning/10 text-xs">
           <div className="flex items-center gap-1.5 text-warning-text min-w-0" role="status">
@@ -361,6 +362,7 @@ export function QueuedMessagesRail({
           })}
         </div>
       )}
+      </div>
     </div>
   )
 }

@@ -455,6 +455,7 @@ export function ChatTranscript({ session, tab, wideTier = false, bookmarkIds, on
       {showJumpToLatest && (
         <button
           type="button"
+          style={outlineSpace.reservePx > 0 ? { right: outlineSpace.reservePx + 12 } : undefined}
           onClick={() => {
             stickToBottomRef.current = true
             readingPositions.remember(readingKey, null)

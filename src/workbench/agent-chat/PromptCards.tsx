@@ -138,7 +138,7 @@ function ApprovalCardInner({ approval, busy, onRespond, onCancel }: ApprovalCard
   if (resolved) {
     const chosen = approval.options.find((o) => o.id === approval.resolution.selectedOptionId)
     return (
-      <div className="rounded-[12px] border border-border bg-surface/65 px-3.5 py-2.5 text-xs flex items-center justify-between gap-2">
+      <div className="orca-chat-reading-column rounded-xl border border-border/80 bg-surface/65 px-3.5 py-2.5 text-xs flex items-center justify-between gap-2">
         <div className="flex items-center gap-2 min-w-0">
           <CheckCircle2 className="w-3.5 h-3.5 text-success shrink-0" />
           <span className="font-medium text-foreground truncate">{approval.title}</span>
@@ -171,7 +171,7 @@ function ApprovalCardInner({ approval, busy, onRespond, onCancel }: ApprovalCard
     <div
       role="group"
       aria-label={`Approval needed: ${approval.title}`}
-      className="rounded-[14px] border border-warning/45 bg-warning/8 p-3.5 sm:p-4 space-y-3 animate-orca-in"
+      className="orca-chat-reading-column rounded-2xl border border-warning/45 bg-warning/8 p-3.5 sm:p-4 space-y-3 animate-orca-in"
     >
       <div className="flex items-start gap-2.5">
         <AlertTriangle aria-hidden className="w-4 h-4 text-warning shrink-0 mt-0.5" />
@@ -347,7 +347,7 @@ function QuestionCardInner({
   const resolved = question.resolution.state !== 'pending'
   if (resolved) {
     return (
-      <div className="rounded-[12px] border border-border bg-surface/65 px-3.5 py-2.5 text-xs flex items-center justify-between gap-2">
+      <div className="orca-chat-reading-column rounded-xl border border-border/80 bg-surface/65 px-3.5 py-2.5 text-xs flex items-center justify-between gap-2">
         <div className="flex items-center gap-2 min-w-0">
           <CheckCircle2 className="w-3.5 h-3.5 text-success shrink-0" />
           <span className="text-foreground truncate">{question.question}</span>
@@ -377,7 +377,7 @@ function QuestionCardInner({
   // Empty `questions`: fall back to the top-level options (legacy optionId path).
   if (questions.length === 0) {
     return (
-      <div className="rounded-[14px] border border-ai-action/40 bg-ai-action/8 p-4 space-y-3 animate-orca-in">
+      <div className="orca-chat-reading-column rounded-2xl border border-ai-action/40 bg-ai-action/8 p-4 space-y-3 animate-orca-in">
         <div className="flex items-start justify-between gap-2">
           <div className="flex items-start gap-2.5 min-w-0">
             <HelpCircle className="w-4 h-4 text-ai-action shrink-0 mt-0.5" />
@@ -477,7 +477,7 @@ function QuestionCardInner({
   })
 
   return (
-    <div className="rounded-[14px] border border-ai-action/40 bg-ai-action/8 p-4 space-y-3 animate-orca-in">
+    <div className="orca-chat-reading-column rounded-2xl border border-ai-action/40 bg-ai-action/8 p-4 space-y-3 animate-orca-in">
       <div className="flex items-start justify-between gap-2">
         <div className="flex items-start gap-2.5 min-w-0">
           <HelpCircle className="w-4 h-4 text-ai-action shrink-0 mt-0.5" />

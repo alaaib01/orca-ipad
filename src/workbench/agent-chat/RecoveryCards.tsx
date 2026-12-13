@@ -10,7 +10,7 @@ import {
 import type { SessionRecovery } from './session/useSessionRecovery'
 
 const CARD =
-  'animate-orca-in mx-3 sm:mx-4 mb-2 shrink-0 flex flex-wrap items-center gap-2 rounded-[10px] border border-warning/35 bg-warning/8 px-3 py-2 text-xs text-foreground'
+  'orca-chat-reading-column animate-orca-in mb-2 flex flex-wrap items-center gap-2 rounded-xl border border-warning/35 bg-warning/8 px-3.5 py-2 text-xs text-foreground'
 const TOUCH = 'pointer-coarse:min-h-11 pointer-coarse:px-4'
 const TOUCH_ICON = 'pointer-coarse:h-11 pointer-coarse:w-11'
 
@@ -215,13 +215,13 @@ export const RecoveryCards = memo(function RecoveryCards({
   recovery: SessionRecovery
 }) {
   return (
-    <>
+    <div className="px-3 sm:px-5 shrink-0 empty:hidden">
       <ResumeCard resume={recovery.resume} />
       {recovery.usage.cut ? (
         <UsageLimitCard usage={recovery.usage} />
       ) : (
         <InterruptedCard stop={recovery.stop} />
       )}
-    </>
+    </div>
   )
 })

@@ -19,6 +19,7 @@ const PREVIEW_CHARS = 90
 /** One-line preview of a thought: the start once settled, the latest words while it streams. */
 export function reasoningPreview(text: string, running: boolean): string {
   const flat = text.replace(/\s+/g, ' ').trim()
-  if (!running || flat.length <= PREVIEW_CHARS) return flat.slice(0, PREVIEW_CHARS)
+  if (flat.length <= PREVIEW_CHARS) return flat
+  if (!running) return `${flat.slice(0, PREVIEW_CHARS).trimEnd()}…`
   return `…${flat.slice(-PREVIEW_CHARS)}`
 }

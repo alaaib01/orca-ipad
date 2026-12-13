@@ -39,18 +39,18 @@ function TurnBar({
       aria-label={`${status.text}${activity ? ` · ${activity}` : ''}. ${expanded ? 'Hide' : 'Show'} execution details`}
       onClick={onToggle}
       className={cn(
-        'orca-chat-reading-column flex min-h-7 pointer-coarse:min-h-11 items-center gap-2 px-1 rounded-md text-[11px] font-medium text-left cursor-pointer hover-surface active:opacity-70 transition-opacity motion-reduce:transition-none',
+        'orca-chat-reading-column flex min-h-7 pointer-coarse:min-h-11 items-center gap-2 px-1.5 py-0.5 rounded-lg text-[11.5px] font-medium text-left cursor-pointer hover-surface active:opacity-70 transition-colors motion-reduce:transition-none',
         tone
       )}
     >
       <span className="inline-flex flex-wrap items-center gap-x-1.5 gap-y-0.5 min-w-0">
-        {expanded ? <ChevronDown className="w-3 h-3" /> : <ChevronRight className="w-3 h-3" />}
+        {expanded ? <ChevronDown className="w-3.5 h-3.5 shrink-0" /> : <ChevronRight className="w-3.5 h-3.5 shrink-0" />}
         <span className="orca-tabular">{status.text}</span>
         {activity && <span className="text-muted-foreground">· {activity}</span>}
       </span>
     </button>
   ) : (
-    <div className={cn('orca-chat-reading-column flex items-center gap-1.5 px-1 text-[11px] font-medium select-none', tone)}>
+    <div className={cn('orca-chat-reading-column flex items-center gap-1.5 px-1.5 py-0.5 text-[11.5px] font-medium select-none', tone)}>
       <Clock className="w-3.5 h-3.5 shrink-0" aria-hidden />
       <span className="orca-tabular min-w-0">{status.text}{activity ? ` · ${activity}` : ''}</span>
     </div>
@@ -89,7 +89,7 @@ export const TurnBlock = memo(function TurnBlock({
   const hasBarContent = !running && !inlineDuration && (foldable || row.children.length > 0 || turnVerdict(row.turn) !== 'worked')
 
   return (
-    <div className="space-y-3">
+    <div className="space-y-2">
       {hasBarContent && (
         <TurnBar
           turn={row.turn}

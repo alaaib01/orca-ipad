@@ -36,13 +36,13 @@ function ToolLine({
   const duration = formatToolDuration(call.durationMs)
   const failed = call.state === 'failed'
   return (
-    <div id={`chat-item-${call.itemId}`} className="border-t border-border/60 first:border-t-0">
+    <div id={`chat-item-${call.itemId}`} className="border-t border-border/50 first:border-t-0">
       <div className="flex items-stretch">
       <button
         type="button"
         aria-expanded={open}
         onClick={() => setUserOpen(!open)}
-        className="flex-1 min-w-0 min-h-8 pointer-coarse:min-h-11 flex items-center gap-2 px-3 py-1 hover-surface cursor-pointer text-left"
+        className="flex-1 min-w-0 min-h-8 pointer-coarse:min-h-11 flex items-center gap-2 px-3 py-1.5 hover-surface cursor-pointer text-left transition-colors motion-reduce:transition-none"
       >
         {open ? (
           <ChevronDown className="w-3 h-3 text-muted-foreground shrink-0" />
@@ -130,12 +130,12 @@ export function ToolRunRow({
   const latestRunning = summary.live ? [...calls].reverse().find((c) => c.state === 'running') : null
   const preview = latestRunning ? toolLineLabel(latestRunning).target : ''
   return (
-    <div className="w-full max-w-[min(100%,40rem)] rounded-[10px] border border-border bg-surface/60 overflow-hidden text-xs">
+    <div className="orca-chat-reading-column rounded-xl border border-border/80 bg-surface/55 overflow-hidden text-xs">
       <button
         type="button"
         aria-expanded={open}
         onClick={() => setUserOpen(!open)}
-        className="w-full min-h-9 pointer-coarse:min-h-11 flex items-center gap-2 px-3 py-1.5 hover-surface cursor-pointer text-left"
+        className="w-full min-h-9 pointer-coarse:min-h-11 flex items-center gap-2 px-3 py-1.5 hover-surface cursor-pointer text-left transition-colors motion-reduce:transition-none"
       >
         {open ? (
           <ChevronDown className="w-3.5 h-3.5 text-muted-foreground shrink-0" />
@@ -170,18 +170,18 @@ export function ToolRunRow({
           </span>
         )}
         {duration && (
-          <span className="font-mono text-[10px] text-muted-foreground shrink-0">{duration}</span>
+          <span className="font-mono text-[10px] text-muted-foreground tabular-nums shrink-0">{duration}</span>
         )}
       </button>
       {calls
         .filter((call) => call.mcpApp)
         .map((call) => (
-          <div key={`mcp-app-${call.itemId}`} className="border-t border-border/70">
+          <div key={`mcp-app-${call.itemId}`} className="border-t border-border/60">
             <McpAppPlaceholder app={call.mcpApp!} />
           </div>
         ))}
       {open && (
-        <div className="border-t border-border/70 bg-card">
+        <div className="border-t border-border/60 bg-card/85">
           {calls.map((call) => (
             <ToolLine
               key={call.itemId}

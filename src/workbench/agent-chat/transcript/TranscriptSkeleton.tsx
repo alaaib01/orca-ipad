@@ -14,7 +14,7 @@ const ROWS: ReadonlyArray<{ user: boolean; lines: readonly string[] }> = [
  */
 export function TranscriptSkeleton({ label = 'Loading conversation…' }: { label?: string }) {
   return (
-    <div role="status" aria-live="polite" className="space-y-3.5 py-1">
+    <div role="status" aria-live="polite" className="orca-chat-reading-column space-y-3.5 py-1">
       <span className="sr-only">{label}</span>
       <div aria-hidden className="space-y-3.5">
         {ROWS.map((row, i) => (

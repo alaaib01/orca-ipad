@@ -23,6 +23,8 @@ describe('chat disclosure defaults', () => {
     expect(reasoningPreview(text, true).startsWith('…')).toBe(true)
     expect(reasoningPreview(text, true).endsWith('tail end')).toBe(true)
     expect(reasoningPreview(text, false).startsWith('a a')).toBe(true)
+    expect(reasoningPreview(text, false).endsWith('…')).toBe(true)
     expect(reasoningPreview('short  thought', true)).toBe('short thought')
+    expect(reasoningPreview('short  thought', false)).toBe('short thought')
   })
 })
