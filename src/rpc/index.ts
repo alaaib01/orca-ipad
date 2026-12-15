@@ -745,7 +745,9 @@ export const workspacesApi = {
       'worktree.create',
       {
         repo: params.repoId,
-        ...(params.name ? { name: params.name } : {}),
+        // The host sanitizes `name` unconditionally and rejects an empty one, so a branch-only
+        // request falls back to the branch (its `/` becomes `-` in the folder name).
+        ...(params.name || params.branch ? { name: params.name || params.branch } : {}),
         ...(params.baseBranch ? { baseBranch: params.baseBranch } : {}),
         ...(params.branch ? { branchNameOverride: params.branch } : {}),
         ...(params.parentWorktree ? { parentWorktree: params.parentWorktree } : {}),
