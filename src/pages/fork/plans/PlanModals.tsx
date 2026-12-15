@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Archive,
   GitBranch,
@@ -27,9 +27,11 @@ import {
   type ForkPlanSidecar,
   type ForkPlanStatus,
   type ForkPlanTask,
+  type ForkSubAgentSpec,
   type ForkTaskStatus,
 } from './types';
 import {
+  type ForkTaskWorkspaces,
   AGENT_OPTIONS,
   CLAUDE_SAFE_MODELS,
   PLAN_STATUS_LABELS,
@@ -750,6 +752,7 @@ export function PresetsModal({
   const [agent, setAgent] = useState('claude');
   const [model, setModel] = useState('claude-sonnet-5-5');
   const [maxParallel, setMaxParallel] = useState('2');
+  const [presetSubs, setPresetSubs] = useState<SubAgentDraft[]>([]);
   const [promptTemplate, setPromptTemplate] = useState('');
   const [ceilingWarning, setCeilingWarning] = useState<string | null>(null);
 
@@ -760,6 +763,7 @@ export function PresetsModal({
     setAgent('claude');
     setModel('claude-sonnet-5-5');
     setMaxParallel('2');
+    setPresetSubs([]);
     setPromptTemplate('');
     setCeilingWarning(null);
   };
@@ -775,6 +779,7 @@ export function PresetsModal({
     setAgent(preset.agent || 'claude');
     setModel(sanitizeModelForCeiling(preset.model ?? ''));
     setMaxParallel(preset.maxParallel ? String(preset.maxParallel) : '2');
+    setPresetSubs(draftsFromSubAgents(preset.subAgents));
     setPromptTemplate(preset.promptTemplate ?? '');
     setCeilingWarning(null);
   };
@@ -796,7 +801,8 @@ export function PresetsModal({
       setModel(safeModel);
       setCeilingWarning('Clamped model to claude-sonnet-5-5 (binding ceiling).');
     }
-    const parsedMax = Number(maxParallel);
+    const parsedMax = parseMaxParallel(maxParallel);
+    if (kind === 'plan' && parsedMax === null) return;
     const preset: ForkAgentPreset = {
       id: editingId ?? makePresetId(trimmedName),
       name: trimmedName,
@@ -804,8 +810,8 @@ export function PresetsModal({
       agent: agent.trim() || 'claude',
       ...(safeModel ? { model: safeModel } : {}),
       ...(promptTemplate.trim() ? { promptTemplate } : {}),
-      ...(kind === 'plan' && Number.isFinite(parsedMax) && parsedMax >= 1
-        ? { maxParallel: Math.min(20, Math.max(1, Math.trunc(parsedMax))) }
+      ...(kind === 'plan' && parsedMax !== null
+        ? { maxParallel: parsedMax, subAgents: subAgentsFromDrafts(presetSubs) }
         : {}),
       updatedAt: Date.now(),
     };
@@ -937,20 +943,13 @@ export function PresetsModal({
           )}
 
           {kind === 'plan' && (
-            <div>
-              <label className={LABEL_CLASS} htmlFor="preset-parallel">
-                Max Parallel Workers (1–20)
-              </label>
-              <input
-                id="preset-parallel"
-                type="number"
-                min={1}
-                max={20}
-                value={maxParallel}
-                onChange={(e) => setMaxParallel(e.target.value)}
-                className={cn(INPUT_CLASS, 'max-w-[140px]')}
-              />
-            </div>
+            <SubAgentsEditor
+              subs={presetSubs}
+              onSubsChange={setPresetSubs}
+              maxParallel={maxParallel}
+              onMaxParallelChange={setMaxParallel}
+              defaultAgent={agent}
+            />
           )}
 
           <div>
@@ -1000,6 +999,132 @@ export function PresetsModal({
 
 export type RunSurface = 'agent-session' | 'terminal';
 
+export interface SubAgentDraft {
+  key: string;
+  role: string;
+  agent: string;
+  model: string;
+}
+
+const MAX_PARALLEL_LIMIT = 20;
+
+export const newSubAgentDraft = (agent = 'claude'): SubAgentDraft => ({
+  key: `sub-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`,
+  role: '',
+  agent,
+  model: sanitizeModelForCeiling(getAgentLaunchDefault(agent).model || '') || '',
+});
+
+export const draftsFromSubAgents = (subs: ForkSubAgentSpec[] | undefined): SubAgentDraft[] =>
+  (subs ?? []).map((s) => ({
+    ...newSubAgentDraft(s.agent),
+    role: s.role,
+    model: sanitizeModelForCeiling(s.model ?? '') || '',
+  }));
+
+export const subAgentsFromDrafts = (drafts: SubAgentDraft[]): ForkSubAgentSpec[] =>
+  drafts
+    .filter((d) => d.agent.trim())
+    .map((d) => ({
+      role: d.role.trim() || 'general',
+      agent: d.agent.trim(),
+      ...(d.model.trim() ? { model: sanitizeModelForCeiling(d.model) } : {}),
+    }));
+
+export const parseMaxParallel = (value: string): number | null => {
+  const n = Number.parseInt(value, 10);
+  return Number.isFinite(n) && n >= 1 && n <= MAX_PARALLEL_LIMIT ? n : null;
+};
+
+/** The sub-agents a plan run may start (role, provider, model) and how many run at once. */
+function SubAgentsEditor({
+  subs,
+  onSubsChange,
+  maxParallel,
+  onMaxParallelChange,
+  defaultAgent,
+}: {
+  subs: SubAgentDraft[];
+  onSubsChange: (next: SubAgentDraft[]) => void;
+  maxParallel: string;
+  onMaxParallelChange: (next: string) => void;
+  defaultAgent: string;
+}) {
+  const update = (key: string, change: Partial<SubAgentDraft>) =>
+    onSubsChange(subs.map((s) => (s.key === key ? { ...s, ...change } : s)));
+  return (
+    <div className="space-y-2">
+      <div className="flex items-center justify-between">
+        <span className={LABEL_CLASS}>Sub-agents allowed</span>
+        <Button
+          size="xs"
+          variant="ghost"
+          icon={<Plus className="w-3 h-3" />}
+          onClick={() => onSubsChange([...subs, newSubAgentDraft(defaultAgent)])}
+        >
+          Add sub-agent
+        </Button>
+      </div>
+      {subs.length === 0 && (
+        <p className="text-[10.5px] text-muted-foreground">
+          No sub-agents: the main agent implements the tasks itself.
+        </p>
+      )}
+      {subs.map((s) => (
+        <div
+          key={s.key}
+          className="grid grid-cols-1 sm:grid-cols-[120px_1fr_auto] items-start gap-2 rounded-lg border border-border bg-surface/50 p-2"
+        >
+          <input
+            value={s.role}
+            onChange={(e) => update(s.key, { role: e.target.value })}
+            placeholder="Role, e.g. backend"
+            aria-label="Sub-agent role"
+            className={INPUT_CLASS}
+          />
+          <AiProviderModelPicker
+            variant="field"
+            providerId={s.agent}
+            onProviderChange={(next) =>
+              update(s.key, {
+                agent: next,
+                model: sanitizeModelForCeiling(getAgentLaunchDefault(next).model || '') || '',
+              })
+            }
+            model={s.model}
+            onModelChange={(m) => update(s.key, { model: m })}
+            allowHostDefaultModel={true}
+            modelFilter={(m) => isModelWithinCeiling(m.id)}
+          />
+          <button
+            type="button"
+            onClick={() => onSubsChange(subs.filter((x) => x.key !== s.key))}
+            aria-label="Remove sub-agent"
+            className="p-1.5 rounded text-muted-foreground hover:text-destructive cursor-pointer"
+          >
+            <Trash2 className="w-3.5 h-3.5" />
+          </button>
+        </div>
+      ))}
+      <div className="flex items-center gap-2">
+        <label className={cn(LABEL_CLASS, 'mb-0')} htmlFor="sub-max-parallel">
+          Workers at once (1–{MAX_PARALLEL_LIMIT})
+        </label>
+        <input
+          id="sub-max-parallel"
+          type="number"
+          min={1}
+          max={MAX_PARALLEL_LIMIT}
+          value={maxParallel}
+          aria-invalid={parseMaxParallel(maxParallel) === null}
+          onChange={(e) => onMaxParallelChange(e.target.value)}
+          className={cn(INPUT_CLASS, 'max-w-[90px]')}
+        />
+      </div>
+    </div>
+  );
+}
+
 export interface RunLaunchPayload {
   agent: string;
   model: string;
@@ -1019,6 +1144,7 @@ export function RunPlanModal({
   presets,
   initialPresetId,
   initialAgent,
+  taskWorkspaces,
   worktreeWarning,
   busy,
   error,
@@ -1032,6 +1158,8 @@ export function RunPlanModal({
   presets: ForkAgentPreset[];
   initialPresetId?: string | null;
   initialAgent?: string | null;
+  /** Each task's repo workspace for a multi-repo plan, named in the plan prompt. */
+  taskWorkspaces?: ForkTaskWorkspaces;
   /** Shown when the plan has no worktree and the run falls back to another one. */
   worktreeWarning?: string | null;
   busy: boolean;
@@ -1052,6 +1180,10 @@ export function RunPlanModal({
   const [mode, setMode] = useState<string>('');
   const [surface, setSurface] = useState<RunSurface>('agent-session');
   const [prompt, setPrompt] = useState<string>('');
+  const [promptEdited, setPromptEdited] = useState(false);
+  const [subs, setSubs] = useState<SubAgentDraft[]>([]);
+  const [maxParallel, setMaxParallel] = useState('2');
+  const parallelValue = parseMaxParallel(maxParallel);
 
   const runCatalog = useAiCatalog({ activeProvider: agent, selectedModel: model || undefined });
   const runModels = runCatalog.modelsByProvider[agent];
@@ -1060,19 +1192,35 @@ export function RunPlanModal({
     return deriveEffortState(m, surface === 'terminal' ? 'terminal' : 'chat');
   }, [runModels, model, surface]);
 
-  const interpolateFor = (selectedPreset: ForkAgentPreset | undefined): string => {
-    if (!plan) return '';
-    if (selectedPreset?.promptTemplate?.trim()) {
-      return fillPromptTemplate(selectedPreset.promptTemplate, {
-        'plan.title': plan.title,
-        'plan.summary': plan.summary,
-        'task.title': task?.title ?? '',
-        'task.description': task?.description ?? '',
-        'task.id': task?.id ?? '',
+  const interpolateFor = useCallback(
+    (selectedPreset: ForkAgentPreset | undefined): string => {
+      if (!plan) return '';
+      const filled = selectedPreset?.promptTemplate?.trim()
+        ? fillPromptTemplate(selectedPreset.promptTemplate, {
+            'plan.title': plan.title,
+            'plan.summary': plan.summary,
+            'task.title': task?.title ?? '',
+            'task.description': task?.description ?? '',
+            'task.id': task?.id ?? '',
+          })
+        : '';
+      if (task) return filled || buildDefaultTaskPrompt(plan, task);
+      // A whole-plan run is an orchestrator: the template only adds instructions to it.
+      return buildDefaultPlanPrompt(plan, {
+        subAgents: subAgentsFromDrafts(subs),
+        maxParallel: parallelValue ?? 2,
+        instructions: filled,
+        taskWorkspaces,
       });
-    }
-    return task ? buildDefaultTaskPrompt(plan, task) : buildDefaultPlanPrompt(plan);
-  };
+    },
+    [plan, task, subs, parallelValue, taskWorkspaces],
+  );
+
+  // The prompt follows the preset and sub-agent list until the user edits the text by hand.
+  useEffect(() => {
+    if (!open || !plan || promptEdited) return;
+    setPrompt(interpolateFor(presets.find((p) => p.id === presetId)));
+  }, [open, plan, promptEdited, interpolateFor, presets, presetId]);
 
   useEffect(() => {
     if (!open || !plan) return;
@@ -1092,21 +1240,35 @@ export function RunPlanModal({
       ) || 'claude-sonnet-5-5'
     );
     setSurface('agent-session');
-    setPrompt(interpolateFor(found));
+    setPromptEdited(false);
+    // Sub-agents default to a single worker on the main agent's provider.
+    setSubs(
+      found?.subAgents?.length ? draftsFromSubAgents(found.subAgents) : [newSubAgentDraft(nextAgent)],
+    );
+    setMaxParallel(String(found?.maxParallel ?? 2));
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, plan?.id, task?.id]);
 
   const handlePresetChange = (nextId: string) => {
     setPresetId(nextId);
+    setPromptEdited(false);
     const found = presets.find((p) => p.id === nextId);
     if (found) {
       setAgent(found.agent || 'claude');
       setModel(sanitizeModelForCeiling(found.model || 'claude-sonnet-5-5') || 'claude-sonnet-5-5');
+      if (found.kind === 'plan') {
+        setSubs(
+          found.subAgents?.length
+            ? draftsFromSubAgents(found.subAgents)
+            : [newSubAgentDraft(found.agent || 'claude')],
+        );
+        setMaxParallel(String(found.maxParallel ?? 2));
+      }
     }
-    setPrompt(interpolateFor(found));
   };
 
   const ceilingInvalid = !isModelWithinCeiling(model);
+  const subsInvalid = !task && (parallelValue === null || subs.some((s) => !s.agent.trim()));
 
   return (
     <Modal
@@ -1123,7 +1285,7 @@ export function RunPlanModal({
           <Button
             variant="primary"
             loading={busy}
-            disabled={!prompt.trim() || ceilingInvalid}
+            disabled={!prompt.trim() || ceilingInvalid || subsInvalid}
             icon={<Play className="w-3.5 h-3.5" />}
             onClick={() =>
               void onLaunch({
@@ -1262,6 +1424,16 @@ export function RunPlanModal({
           />
         )}
 
+        {!task && (
+          <SubAgentsEditor
+            subs={subs}
+            onSubsChange={setSubs}
+            maxParallel={maxParallel}
+            onMaxParallelChange={setMaxParallel}
+            defaultAgent={agent}
+          />
+        )}
+
         <div>
           <div className="flex items-center justify-between mb-1">
             <label className="text-[11px] font-medium text-muted-foreground" htmlFor="run-prompt">
@@ -1271,7 +1443,10 @@ export function RunPlanModal({
               size="xs"
               variant="ghost"
               icon={<RotateCcw className="w-3 h-3" />}
-              onClick={() => setPrompt(interpolateFor(presets.find((p) => p.id === presetId)))}
+              onClick={() => {
+                setPromptEdited(false);
+                setPrompt(interpolateFor(presets.find((p) => p.id === presetId)));
+              }}
             >
               Reset
             </Button>
@@ -1280,7 +1455,10 @@ export function RunPlanModal({
             id="run-prompt"
             rows={10}
             value={prompt}
-            onChange={(e) => setPrompt(e.target.value)}
+            onChange={(e) => {
+              setPromptEdited(true);
+              setPrompt(e.target.value);
+            }}
             className={cn(INPUT_CLASS, 'font-mono text-[11.5px] leading-relaxed')}
           />
         </div>

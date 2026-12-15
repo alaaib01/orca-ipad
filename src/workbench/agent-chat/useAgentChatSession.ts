@@ -791,10 +791,12 @@ export function useAgentChatSession({ paneId, tab }: UseAgentChatSessionArgs) {
     const prompt =
       typeof tab.metadata?.initialPrompt === 'string' ? tab.metadata.initialPrompt.trim() : ''
     if (!prompt) return
+    const key = `${tab.id}:${prompt}`
+    // Handled once per tab+prompt: clearing autoSubmitPrompt below re-runs this effect, and
+    // without this guard the already-sent prompt would be put back into the composer.
+    if (autoSubmittedPromptRef.current === key) return
     if (tab.metadata?.autoSubmitPrompt === true) {
       if (connStatus !== 'connected') return
-      const key = `${tab.id}:${prompt}`
-      if (autoSubmittedPromptRef.current === key) return
       autoSubmittedPromptRef.current = key
       updateTab(paneId, tab.id, {
         metadata: {
@@ -805,6 +807,7 @@ export function useAgentChatSession({ paneId, tab }: UseAgentChatSessionArgs) {
       void handleSend(prompt)
       return
     }
+    autoSubmittedPromptRef.current = key
     setInput(prompt)
     requestAnimationFrame(() => composerRef.current?.focus())
     // eslint-disable-next-line react-hooks/exhaustive-deps

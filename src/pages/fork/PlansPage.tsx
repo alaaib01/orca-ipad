@@ -57,6 +57,7 @@ import {
   type ForkVersionConflict,
 } from './plans/types';
 import {
+  type ForkTaskWorkspaces,
   PLAN_STATUS_BADGE,
   PLAN_STATUS_DOT,
   PLAN_STATUS_LABELS,
@@ -1155,6 +1156,18 @@ export function PlansPage() {
     worktreeModalOpen && detail
       ? missingPlanWorktreeRepoIds(pendingRunAfterWorktree?.task ?? null)
       : [];
+  // Tasks bound to their own repo run in that repo's plan worktree; the plan prompt names it.
+  const runTaskWorkspaces: ForkTaskWorkspaces = (() => {
+    const out: ForkTaskWorkspaces = {};
+    if (!runModalOpen || !detail) return out;
+    for (const item of detail.workItems) {
+      const repoId = sidecar.taskRepoIds[item.id];
+      if (!repoId) continue;
+      const wt = findPlanWorktree(detail, repoId, worktrees);
+      if (wt) out[item.id] = { repo: repoLabel(repoId), worktreeId: wt.id, path: wt.path };
+    }
+    return out;
+  })();
   const runWorktreeWarning = (() => {
     if (!runModalOpen || !detail) return null;
     const primaryRepoId = runRepoIdFor(runTargetTask);
@@ -1779,6 +1792,7 @@ export function PlansPage() {
         presets={presets}
         initialPresetId={runInitPresetId}
         initialAgent={runInitAgent}
+        taskWorkspaces={runTaskWorkspaces}
         worktreeWarning={runWorktreeWarning}
         busy={busy}
         error={modalAlert}

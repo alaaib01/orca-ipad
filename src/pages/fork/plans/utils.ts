@@ -9,6 +9,7 @@ import {
   type ForkPlanSummary,
   type ForkPlanTask,
   type ForkPlanTaskFilters,
+  type ForkSubAgentSpec,
   type ForkTaskStatus,
 } from './types';
 
@@ -409,23 +410,87 @@ export function fillPromptTemplate(
   );
 }
 
-export function buildDefaultPlanPrompt(plan: ForkPlanDetail, extra?: string): string {
+/** Task id to the repo workspace its work belongs in (named in the plan prompt). */
+export type ForkTaskWorkspaces = Record<string, { repo: string; worktreeId: string; path: string }>;
+
+export interface ForkPlanRunSpec {
+  subAgents: ForkSubAgentSpec[];
+  maxParallel: number;
+  instructions?: string;
+  taskWorkspaces?: ForkTaskWorkspaces;
+}
+
+const shellQuote = (value: string): string => `'${value.replace(/'/g, `'\\''`)}'`;
+
+const AGENT_STORE_RULES = (planId: string): string =>
+  [
+    'Task state lives in the orca-util agent store and must always match reality:',
+    `- Read the plan with: orca-util plan show ${planId}`,
+    `- Change a task with: orca-util plan item update ${planId} <taskId> --expect-version <version> --status <open|in-progress|blocked|done> [--result <text>] [--evidence <proof>]`,
+    '- On a version conflict, show the plan again and retry with the new version.',
+  ].join('\n');
+
+function planTaskBlock(task: ForkPlanTask, workspaces: ForkTaskWorkspaces = {}): string {
+  const ws = workspaces[task.id];
+  return [
+    `- ${task.id} [${task.status}] ${task.title}`,
+    ws ? `  repo: ${ws.repo}, workspace: ${ws.path} (--worktree id:${ws.worktreeId})` : null,
+    task.dependsOn.length ? `  depends on: ${task.dependsOn.join(', ')}` : null,
+    task.description ? `  ${task.description.replace(/\n/g, '\n  ')}` : null,
+  ]
+    .filter(Boolean)
+    .join('\n');
+}
+
+/**
+ * Prompt for running a whole plan: the agent becomes an orchestrator that delegates every
+ * ready task to the allowed sub-agents through Orca orchestration until all tasks are done.
+ */
+export function buildDefaultPlanPrompt(plan: ForkPlanDetail, spec?: ForkPlanRunSpec): string {
+  const subAgents = spec?.subAgents ?? [];
+  const maxParallel = spec?.maxParallel ?? 2;
   const pending = plan.workItems.filter((t) => t.status !== 'done');
-  const lines = [
-    `Execute plan ${plan.id} ("${plan.title}") and keep work-item statuses updated in the agent store.`,
-    plan.summary ? `Summary: ${plan.summary}` : null,
-    plan.description ? `Description:\n${plan.description}` : null,
-    'Pending work items:',
-    ...(pending.length > 0
-      ? pending.map((t) => {
-          const deps = t.dependsOn.length ? ` [depends on: ${t.dependsOn.join(', ')}]` : '';
-          return `- ${t.id} (${t.status}): ${t.title}${deps}`;
-        })
-      : ['- (all tasks currently done)']),
-    `Agent store commands:\n- orca-util plan show ${plan.id}\n- orca-util plan item update ${plan.id} <taskId> --expect-version <v> --status <open|in-progress|blocked|done> [--result <text>] [--evidence <proof>]`,
-    extra?.trim() ? `Additional instructions:\n${extra.trim()}` : null,
-  ].filter(Boolean);
-  return lines.join('\n\n');
+  const workers = subAgents.map((sub, index) => {
+    const flags = [
+      `--agent ${sub.agent}`,
+      sub.model?.trim() ? `--model ${shellQuote(sub.model.trim())}` : null,
+    ]
+      .filter(Boolean)
+      .join(' ');
+    return `${index + 1}. ${sub.role.trim() || 'general'}: ${flags}`;
+  });
+  const hasWorkspaces = Object.keys(spec?.taskWorkspaces ?? {}).length > 0;
+  const orchestration =
+    subAgents.length > 0
+      ? [
+          'Delegate each ready task (all of its dependencies are done) to a sub-agent through Orca orchestration:',
+          '  orca orchestration worker-start --spec <task prompt> --task-title <task title> <sub-agent flags>',
+          ...(hasWorkspaces
+            ? [
+                "A task that lists a repo workspace belongs in that repo: start its worker there with the --worktree flag shown on the task (add it to worker-start) and tell the worker to change only that repo. Tasks without a repo run in your own workspace. Verify each worker's work in its workspace.",
+              ]
+            : []),
+          'Follow workers with `orca orchestration worker-list`, `worker-show --dispatch <id>` and `worker-read --dispatch <id>`.',
+          `Sub-agents you may start (pick by role):\n${workers.join('\n')}`,
+          `Run at most ${maxParallel} workers at once.`,
+          'Each task prompt must include the task id, its description, the plan id, the agent-store rules above and any skill files listed below, so the worker can follow them and report its own status.',
+          'Mark a task in-progress when its worker starts. When a worker finishes, verify its work, then mark the task done or blocked with --result and --evidence.',
+        ].join('\n')
+      : 'No sub-agents are allowed: implement the ready tasks yourself, one after another, in dependency order, updating each task status as you go.';
+  return [
+    `You are the main agent coordinating plan ${plan.id} ("${plan.title}"). Implement EVERY task of the plan, not only the first one.`,
+    plan.summary ? `Plan summary: ${plan.summary}` : null,
+    plan.description ? `Plan description:\n${plan.description}` : null,
+    `Tasks not done yet:\n${pending.map((t) => planTaskBlock(t, spec?.taskWorkspaces)).join('\n') || '(none)'}`,
+    AGENT_STORE_RULES(plan.id),
+    orchestration,
+    'Stop only when every task is done or the remaining ones are blocked, then summarize the outcome.',
+    spec?.instructions?.trim()
+      ? `Additional instructions. Treat any skill files listed here as the best practices for this work: read each one before you start and follow it.\n${spec.instructions.trim()}`
+      : null,
+  ]
+    .filter(Boolean)
+    .join('\n\n');
 }
 
 export function buildDefaultTaskPrompt(
