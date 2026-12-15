@@ -184,19 +184,36 @@ export function ChatComposer({ session, tab, paneId, reserveRight = 0 }: ChatCom
   const history = useMemo(() => collectUserHistory(projection.items), [projection.items])
 
   // Auto-grow up to MAX_LINES, then scroll; keep the caret visible at the end of the text.
+  // Also re-measure when the textarea gets its real size: a chat opened while its pane is hidden or
+  // not laid out yet (app relaunch, switching worktree tabs) measures 0 and would stay clipped
+  // until the first keystroke.
   useLayoutEffect(() => {
     const el = composerRef.current
     if (!el) return
-    el.style.height = 'auto'
-    const cs = getComputedStyle(el)
-    const lh = parseFloat(cs.lineHeight) || 20
-    const pad = (parseFloat(cs.paddingTop) || 0) + (parseFloat(cs.paddingBottom) || 0)
-    const max = lh * MAX_LINES + pad
-    el.style.height = `${Math.min(el.scrollHeight, max)}px`
-    el.style.overflowY = el.scrollHeight > max ? 'auto' : 'hidden'
-    if (document.activeElement === el && el.selectionStart === el.value.length) {
-      el.scrollTop = el.scrollHeight
+    const fit = () => {
+      if (el.offsetWidth === 0) return
+      el.style.height = 'auto'
+      const cs = getComputedStyle(el)
+      const lh = parseFloat(cs.lineHeight) || 20
+      const pad = (parseFloat(cs.paddingTop) || 0) + (parseFloat(cs.paddingBottom) || 0)
+      const max = lh * MAX_LINES + pad
+      const next = Math.min(Math.max(el.scrollHeight, lh + pad), max)
+      el.style.height = `${next}px`
+      el.style.overflowY = el.scrollHeight > max ? 'auto' : 'hidden'
+      if (document.activeElement === el && el.selectionStart === el.value.length) {
+        el.scrollTop = el.scrollHeight
+      }
     }
+    fit()
+    if (typeof ResizeObserver === 'undefined') return
+    let lastWidth = el.offsetWidth
+    const ro = new ResizeObserver(() => {
+      if (el.offsetWidth === lastWidth) return
+      lastWidth = el.offsetWidth
+      fit()
+    })
+    ro.observe(el)
+    return () => ro.disconnect()
   }, [input, composerRef])
 
   // Apply a caret requested by a programmatic edit once the new value is rendered.

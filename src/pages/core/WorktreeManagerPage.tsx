@@ -212,15 +212,22 @@ export function WorktreeManagerPage() {
   const checkMerges = useCallback(async () => {
     if (!repo || connStatus !== 'connected') return;
     const seq = ++loadSeq.current;
-    let base = typeof repo.baseRef === 'string' ? repo.baseRef.trim() : '';
-    if (!base) {
-      try {
-        const names = new Set(normalizeRefs(await forkApi.gitControl.refs(repo.path)).map((r) => r.name));
-        base = BASELINE_FALLBACKS.find((n) => names.has(n)) ?? '';
-      } catch {
-        base = '';
-      }
+    // The repo's configured base lives in `worktreeBaseRef` (host raw field) or `defaultBranch`.
+    const rawRepo = repo as unknown as Record<string, unknown>;
+    const configured = [rawRepo.worktreeBaseRef, repo.baseRef, rawRepo.defaultBranch]
+      .filter((v): v is string => typeof v === 'string' && v.trim().length > 0)
+      .map((v) => v.trim());
+    let names: Set<string> | null = null;
+    try {
+      names = new Set(normalizeRefs(await forkApi.gitControl.refs(repo.path)).map((r) => r.name));
+    } catch {
+      names = null;
     }
+    const candidates = [
+      ...configured.flatMap((c) => [c, `origin/${c.replace(/^origin\//, '')}`, c.replace(/^origin\//, '')]),
+      ...BASELINE_FALLBACKS,
+    ];
+    let base = names ? (candidates.find((n) => names.has(n)) ?? '') : (configured[0] ?? '');
     if (seq !== loadSeq.current) return;
     setBaseline(base);
     const next: Record<string, MergeState> = {};
@@ -231,7 +238,9 @@ export function WorktreeManagerPage() {
       repoWorktrees.map(async (w) => {
         const branch = shortBranch(w.branch);
         let state: MergeState = 'unknown';
-        if (branch && !(w.isMain || w.isMainWorktree) && branch !== base.replace(/^origin\//, '')) {
+        // `git log` answers an unknown ref with an empty list, which would read as merged: require the branch to exist.
+        const known = !names || names.has(branch);
+        if (known && branch && !(w.isMain || w.isMainWorktree) && branch !== base.replace(/^origin\//, '')) {
           try {
             const res = await forkApi.gitControl.log(repo.path, { ref: `${base}..${branch}`, limit: 1 });
             state = normalizeCommitsResponse(res).commits.length === 0 ? 'merged' : 'unmerged';
@@ -376,19 +385,27 @@ export function WorktreeManagerPage() {
                         <span className="text-xs font-semibold text-foreground truncate font-mono">
                           {shortBranch(w.branch) || w.displayName || w.name}
                         </span>
-                        {isMain && <Badge variant="neutral" className="text-[10px]">main checkout</Badge>}
+                        {isMain && <Badge variant="neutral" className="text-[10px] shrink-0">main checkout</Badge>}
                         {!isMain &&
                           (ms === 'checking' ? (
-                            <Badge variant="neutral" className="text-[10px]">Checking…</Badge>
+                            <Badge variant="neutral" className="text-[10px] shrink-0">Checking…</Badge>
                           ) : ms === 'merged' ? (
-                            <Badge variant="success" className="text-[10px]">Merged</Badge>
+                            <Badge variant="success" className="text-[10px] shrink-0">Merged</Badge>
                           ) : ms === 'unmerged' ? (
-                            <Badge variant="warning" className="text-[10px]">Not merged</Badge>
+                            <Badge variant="warning" className="text-[10px] shrink-0">Not merged</Badge>
                           ) : (
-                            <Badge variant="neutral" className="text-[10px]">Merge unknown</Badge>
+                            <Badge variant="neutral" className="text-[10px] shrink-0" title={baseline ? 'Could not compare with the baseline' : 'No baseline branch found'}>
+                              Merge unknown
+                            </Badge>
                           ))}
                       </div>
-                      <div className="text-[11px] text-muted-foreground font-mono truncate">{w.path}</div>
+                      <div className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5 text-[11px] text-muted-foreground">
+                        <span className="font-mono truncate max-w-full" title={w.path}>{w.path.split('/').slice(-2).join('/')}</span>
+                        {Boolean(w.dirtyCount) && <span className="text-warning">{w.dirtyCount} changed</span>}
+                        {Boolean(w.ahead) && <span>↑{w.ahead}</span>}
+                        {Boolean(w.behind) && <span>↓{w.behind}</span>}
+                        <span>{sessions.length === 0 ? 'idle' : `${sessions.length} session${sessions.length === 1 ? '' : 's'}`}</span>
+                      </div>
                     </div>
                     <div className="flex items-center gap-1.5 shrink-0">
                       <Button
