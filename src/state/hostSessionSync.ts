@@ -9,6 +9,7 @@ import {
   type HostSessionTabsSnapshot,
   type TerminalSessionInfo
 } from '../rpc'
+import { isMethodNotFound } from '../rpc/hostSupport'
 import { useConnectionStore } from './connectionStore'
 import { useWorkbenchStore, type SyncedHostTabInput } from './workbenchStore'
 import { resolveWorktreeSelector, useWorkspaceStore } from './workspaceStore'
@@ -192,7 +193,9 @@ function setAgentStatuses(next: AgentSessionStatusSummary[]): void {
  * Forces an immediate re-sync of the active worktree's remote host tabs,
  * restoring any tabs previously closed locally on iPad.
  */
-export async function forceSyncActiveWorktree(): Promise<void> {
+export async function forceSyncActiveWorktree(
+  opts: { keepDismissed?: boolean } = {}
+): Promise<void> {
   const { activeWorktreeId, activeWorktreePath } = useWorkspaceStore.getState()
   if (!activeWorktreeId) return
   const selector = resolveWorktreeSelector({
@@ -202,7 +205,7 @@ export async function forceSyncActiveWorktree(): Promise<void> {
   if (!selector) return
 
   const wb = useWorkbenchStore.getState()
-  wb.restoreDismissedHostTabs(activeWorktreeId)
+  if (!opts.keepDismissed) wb.restoreDismissedHostTabs(activeWorktreeId)
   wb.setSyncingWorkspace(activeWorktreeId)
   try {
     const [tabsRes, termsRes] = await Promise.allSettled([
@@ -228,6 +231,39 @@ export async function forceSyncActiveWorktree(): Promise<void> {
     if (useWorkbenchStore.getState().syncingWorkspaceId === activeWorktreeId) {
       useWorkbenchStore.getState().setSyncingWorkspace(null)
     }
+  }
+}
+
+export type ReopenClosedResult =
+  | { status: 'reopened' }
+  | { status: 'nothing' }
+  | { status: 'unsupported' }
+  | { status: 'error'; message: string }
+
+/**
+ * "Reopen closed tab" for the active worktree: asks the host to pop its closed-tab stack
+ * (`session.tabs.reopenClosed`), un-dismisses only that tab locally and re-syncs. Tabs this device closed
+ * for good through the host's terminal/chat close calls are not on the host's stack, so this mainly brings
+ * back tabs closed on the desktop or by other clients. A host without the method reports `unsupported`.
+ */
+export async function reopenClosedHostTab(): Promise<ReopenClosedResult> {
+  const { activeWorktreeId, activeWorktreePath } = useWorkspaceStore.getState()
+  if (!activeWorktreeId) return { status: 'nothing' }
+  const selector = resolveWorktreeSelector({
+    worktreeId: activeWorktreeId,
+    cwd: activeWorktreePath
+  })
+  if (!selector) return { status: 'nothing' }
+  try {
+    const res = await sessionTabsApi.reopenClosed(selector)
+    if (!res.reopened) return { status: 'nothing' }
+    useWorkbenchStore.getState().undismissReopenedHostTab(res.tabId)
+    await forceSyncActiveWorktree({ keepDismissed: true })
+    return { status: 'reopened' }
+  } catch (err) {
+    return isMethodNotFound(err)
+      ? { status: 'unsupported' }
+      : { status: 'error', message: err instanceof Error ? err.message : 'Could not reopen the tab' }
   }
 }
 

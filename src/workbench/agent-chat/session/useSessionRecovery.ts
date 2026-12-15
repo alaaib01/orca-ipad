@@ -246,6 +246,24 @@ export function useSessionRecovery(args: UseSessionRecoveryArgs): SessionRecover
       const card = restartCardFor({ sessions: res?.sessions, failed: res?.failed, taken }, sessionId)
       setOffered(card.offered)
       setRestartFailure(card.failure)
+      // Then follow the host's own continuation to its end (`until: 'settled'`) and re-read the offers: a
+      // chat it continued or failed meanwhile no longer shows a stale Resume card. Any failure (an older
+      // host rejects the param, a long wait times out) just leaves the card as it is.
+      if (taken === 'unsupported') return
+      void agentApi
+        .restartLaunchSettledDone()
+        .then(async () => {
+          if (cancelled) return
+          const again = await agentApi.restartResumable()
+          if (cancelled) return
+          const next = restartCardFor(
+            { sessions: again?.sessions, failed: again?.failed, taken },
+            sessionId
+          )
+          setOffered(next.offered)
+          setRestartFailure(next.failure)
+        })
+        .catch(() => {})
     })().catch(() => {})
     return () => {
       cancelled = true

@@ -44,6 +44,7 @@ import {
   cn,
 } from '@/components/ui';
 import type { ViewportTier } from './useViewportTier';
+import { TaskFolderChanges } from './TaskFolderChanges';
 
 const INSPECTOR_TABS: Array<{
   id: InspectorTabId;
@@ -990,6 +991,12 @@ export function RightInspector({ tier }: RightInspectorProps) {
 
   const openTab = useWorkbenchStore((s) => s.openTab);
 
+  // A Task Folder workspace (several member repositories under one folder) has no repo at its root, so its
+  // Git tab lists the members instead (`git.taskFolderStatus`, read-only).
+  const isTaskFolder =
+    Array.isArray(activeWorktree?.taskFolderMembers) &&
+    (activeWorktree?.taskFolderMembers as unknown[]).length > 0;
+
   if (!open) return null;
 
   const isOverlay = tier !== 'large';
@@ -1129,13 +1136,16 @@ export function RightInspector({ tier }: RightInspectorProps) {
             onOpenRelativePath={handleOpenRelativePath}
           />
         )}
-        {tab === 'git' && (
-          <GitTab
-            worktree={worktreeTarget}
-            onOpenDiff={handleOpenDiff}
-            onOpenGraph={handleOpenGraph}
-          />
-        )}
+        {tab === 'git' &&
+          (isTaskFolder && worktreeTarget ? (
+            <TaskFolderChanges worktree={worktreeTarget} />
+          ) : (
+            <GitTab
+              worktree={worktreeTarget}
+              onOpenDiff={handleOpenDiff}
+              onOpenGraph={handleOpenGraph}
+            />
+          ))}
         {tab === 'vault' && (
           <VaultTab
             cwd={activeWorktreePath}

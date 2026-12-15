@@ -47,6 +47,9 @@ import type {
   GitDiffFile,
   GitStatus,
   GitStatusEntry,
+  TaskFolderFileChange,
+  TaskFolderRepoStatus,
+  TaskFolderStatus,
   HostInfo,
   HostSessionTabsSnapshot,
   ListeningPortInfo,
@@ -708,6 +711,27 @@ export const workspacesApi = {
     ),
   ps: (opts?: RpcCallOptions) => orcaRpc.call<unknown>('worktree.ps', {}, opts),
   showWorktree: (id: string) => orcaRpc.call<WorktreeSummary>('worktree.show', { worktree: id }),
+
+  /** Workspaces whose host notifications are muted (`ui.get` → `notificationsMutedByWorktree`), by worktree id. */
+  getMutedWorkspaces: async (): Promise<Record<string, true>> => {
+    const raw = await orcaRpc.call<unknown>('ui.get', undefined)
+    const ui = typeof raw === 'object' && raw !== null ? (raw as { ui?: unknown }).ui : undefined
+    const map =
+      typeof ui === 'object' && ui !== null
+        ? (ui as { notificationsMutedByWorktree?: unknown }).notificationsMutedByWorktree
+        : undefined
+    const out: Record<string, true> = {}
+    if (typeof map === 'object' && map !== null) {
+      for (const [id, v] of Object.entries(map as Record<string, unknown>)) {
+        if (v === true) out[id] = true
+      }
+    }
+    return out
+  },
+
+  /** Mutes or unmutes a workspace's host notifications (`ui.setWorkspaceNotificationMuted`, strict params). */
+  setWorkspaceNotificationMuted: (worktreeId: string, muted: boolean) =>
+    orcaRpc.call<unknown>('ui.setWorkspaceNotificationMuted', { worktreeId, muted }),
   createWorktree: async (params: {
     repoId: string
     branch?: string
@@ -1226,7 +1250,18 @@ export const sessionTabsApi = {
       tabId,
       reason: 'user',
       ...(terminal ? { terminal } : {})
-    })
+    }),
+  /**
+   * Pops the host's closed-tab stack (`session.tabs.reopenClosed`, always allowed to phones).
+   * `reopened` is `true` (a tab came back, `tabId`), `'client'` (a desktop's own browser tab, nothing for
+   * this client to do) or `false` (nothing to reopen). A host without the method throws `method_not_found`.
+   */
+  reopenClosed: async (worktree: string): Promise<{ reopened: boolean; tabId?: string }> => {
+    const raw = await orcaRpc.call<unknown>('session.tabs.reopenClosed', { worktree })
+    const obj = typeof raw === 'object' && raw !== null ? (raw as Record<string, unknown>) : {}
+    const tabId = typeof obj.tabId === 'string' && obj.tabId ? obj.tabId : undefined
+    return { reopened: obj.reopened === true, ...(tabId ? { tabId } : {}) }
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -1492,6 +1527,28 @@ export const agentApi = {
     orcaRpc.call<{ sessions?: Array<{ sessionId?: string }> }>('agentSession.restartLaunchSettled', {
       until: 'taken'
     }),
+
+  /**
+   * Waits until the host's own launch continuation has finished (`until: 'settled'`, a paired client following
+   * along; it also tells the host this client has seen the answer). Answers the chats it continued and, when
+   * the host has an answer, the refreshed restart offers. Older hosts only take `until: 'taken'` and reject
+   * this with invalid params (or `method_not_found`), so callers treat any failure as "no news".
+   * Can stay pending for as long as the continuation runs.
+   */
+  restartLaunchSettledDone: async (
+    opts?: RpcCallOptions
+  ): Promise<{ continuedSessionIds: string[]; hasAnswer: boolean }> => {
+    const raw = await orcaRpc.call<unknown>(
+      'agentSession.restartLaunchSettled',
+      { until: 'settled' },
+      opts
+    )
+    const obj = typeof raw === 'object' && raw !== null ? (raw as Record<string, unknown>) : {}
+    const ids = Array.isArray(obj.continuedSessionIds)
+      ? obj.continuedSessionIds.filter((v): v is string => typeof v === 'string')
+      : []
+    return { continuedSessionIds: ids, hasAnswer: Array.isArray(obj.sessions) }
+  },
 
   /** Withdraws a scheduled usage-limit auto-continue (strict params, the cut's own reset). */
   cancelUsageLimitContinue: (params: { sessionId: string; turnItemId: string; resetsAt: number }) =>
@@ -2225,6 +2282,103 @@ export const gitApi = {
     }
   },
 
+  /**
+   * `git.upstreamStatus`. `fast` asks for the cheap ahead/behind probe (`divergedProbeMode: 'fast'`);
+   * the host reads anything else as exact. Hosts that predate the field strip it and answer exactly, so it
+   * is safe to send to any host. `git.status` already carries the exact numbers; use this when only the
+   * upstream counters are needed.
+   */
+  upstreamStatus: async (
+    worktree: string,
+    opts?: { fast?: boolean }
+  ): Promise<{ hasUpstream: boolean; upstreamName?: string; ahead: number; behind: number }> => {
+    const raw = await orcaRpc.call<unknown>('git.upstreamStatus', {
+      worktree,
+      ...(opts?.fast ? { divergedProbeMode: 'fast' } : {})
+    })
+    const o = typeof raw === 'object' && raw !== null ? (raw as Record<string, unknown>) : {}
+    return {
+      hasUpstream: o.hasUpstream === true,
+      ...(typeof o.upstreamName === 'string' ? { upstreamName: o.upstreamName } : {}),
+      ahead: typeof o.ahead === 'number' ? o.ahead : 0,
+      behind: typeof o.behind === 'number' ? o.behind : 0
+    }
+  },
+
+  /** Read-only status of every member repository of a Task Folder workspace (`git.taskFolderStatus`). */
+  taskFolderStatus: async (worktree: string): Promise<TaskFolderStatus> => {
+    const raw = await orcaRpc.call<unknown>('git.taskFolderStatus', { worktree })
+    const obj = typeof raw === 'object' && raw !== null ? (raw as Record<string, unknown>) : {}
+    const str = (v: unknown): string => (typeof v === 'string' ? v : '')
+    const num = (v: unknown): number => (typeof v === 'number' && Number.isFinite(v) ? v : 0)
+    const repositories = (Array.isArray(obj.repositories) ? obj.repositories : []).flatMap(
+      (item): TaskFolderRepoStatus[] => {
+        if (typeof item !== 'object' || item === null) return []
+        const r = item as Record<string, unknown>
+        const changes = (Array.isArray(r.changes) ? r.changes : []).flatMap(
+          (c): TaskFolderFileChange[] => {
+            if (typeof c !== 'object' || c === null) return []
+            const f = c as Record<string, unknown>
+            const path = str(f.path)
+            if (!path) return []
+            return [
+              {
+                path,
+                ...(typeof f.oldPath === 'string' && f.oldPath ? { oldPath: f.oldPath } : {}),
+                indexStatus: str(f.indexStatus),
+                worktreeStatus: str(f.worktreeStatus),
+                staged: f.staged === true,
+                unstaged: f.unstaged === true,
+                untracked: f.untracked === true,
+                unmerged: f.unmerged === true
+              }
+            ]
+          }
+        )
+        const rootPath = str(r.rootPath)
+        return [
+          {
+            rootPath,
+            relativePath: str(r.relativePath),
+            displayName: str(r.displayName) || str(r.relativePath) || rootPath,
+            ...(typeof r.memberId === 'string' ? { memberId: r.memberId } : {}),
+            ...(typeof r.statusToken === 'string' ? { statusToken: r.statusToken } : {}),
+            branch: typeof r.branch === 'string' ? r.branch : null,
+            upstream: typeof r.upstream === 'string' ? r.upstream : null,
+            ahead: num(r.ahead),
+            behind: num(r.behind),
+            changes,
+            ...(typeof r.error === 'string' && r.error ? { error: r.error } : {})
+          }
+        ]
+      }
+    )
+    return {
+      workspaceRoot: str(obj.workspaceRoot),
+      repositories,
+      totalChangedFiles: num(obj.totalChangedFiles),
+      scannedAt: num(obj.scannedAt)
+    }
+  },
+
+  /** Unified diff of one file in a Task Folder member (`git.taskFolderMemberDiff`); `rootPath` is the member's. */
+  taskFolderMemberDiff: async (
+    worktree: string,
+    member: { rootPath: string; statusToken?: string },
+    file: { path: string; oldPath?: string; untracked?: boolean }
+  ): Promise<string> => {
+    const raw = await orcaRpc.call<unknown>('git.taskFolderMemberDiff', {
+      worktree,
+      memberRootPath: member.rootPath,
+      ...(member.statusToken ? { expectedStatus: member.statusToken } : {}),
+      filePath: file.path,
+      ...(file.oldPath ? { oldPath: file.oldPath } : {}),
+      ...(file.untracked ? { untracked: true } : {})
+    })
+    const diff = typeof raw === 'object' && raw !== null ? (raw as { diff?: unknown }).diff : ''
+    return typeof diff === 'string' ? diff : ''
+  },
+
   branchDiff: (worktree: string, baseRef?: string) =>
     orcaRpc.call<GitDiffFile[]>('git.branchDiff', {
       worktree,
@@ -2469,6 +2623,23 @@ export const filesApi = {
       'files.stat',
       splitWorktreeAndRelativePath(worktreeOrPath, relativePath)
     ),
+  /**
+   * Which workspace-relative paths exist (`files.pathsExist`, at most 128 per call). One entry per input
+   * path, in order: `true`/`false`, or `null` when the host refused that path or the answer is unusable
+   * (treat `null` as "unknown", never as missing). Rejects when the call itself fails.
+   */
+  pathsExist: async (worktree: string, relativePaths: string[]): Promise<Array<boolean | null>> => {
+    if (relativePaths.length === 0) return []
+    const batch = relativePaths.slice(0, 128)
+    const raw = await orcaRpc.call<unknown>('files.pathsExist', { worktree, relativePaths: batch })
+    const list = Array.isArray(raw) ? raw : []
+    return relativePaths.map((_, i) => {
+      const entry = i < batch.length ? list[i] : undefined
+      return typeof entry === 'object' && entry !== null && typeof (entry as { exists?: unknown }).exists === 'boolean'
+        ? (entry as { exists: boolean }).exists
+        : null
+    })
+  },
   search: async (
     worktree: string,
     query: string,
@@ -2887,7 +3058,10 @@ export interface HostStatsSummary {
 }
 
 export const monitorApi = {
-  getMemorySnapshot: () => orcaRpc.call<HostMemorySnapshot>('diagnostics.memory', undefined),
+  // `includeAgents: true` asks a paired host for agent processes and per-chat rows too; without it the host
+  // answers terminals only. Hosts that predate the flag declared no params and ignore it.
+  getMemorySnapshot: () =>
+    orcaRpc.call<HostMemorySnapshot>('diagnostics.memory', { includeAgents: true }),
   getStatsSummary: () => orcaRpc.call<HostStatsSummary>('stats.summary', undefined)
 }
 

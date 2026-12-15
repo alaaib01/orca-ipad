@@ -6,9 +6,15 @@ export interface SessionStatusFacts {
   usageLimitContinue: UsageLimitContinuePublished | null
   /** The host says a person's Stop is still ending this session's work. */
   stopping: boolean
+  /** A bot's chat: it keeps working when its tab closes (host `keepRunningOnClose`; older hosts omit it). */
+  keepRunningOnClose: boolean
 }
 
-export const NO_STATUS_FACTS: SessionStatusFacts = { usageLimitContinue: null, stopping: false }
+export const NO_STATUS_FACTS: SessionStatusFacts = {
+  usageLimitContinue: null,
+  stopping: false,
+  keepRunningOnClose: false
+}
 
 type StatusEvent =
   | { type: 'snapshot'; sessions: Array<{ sessionId?: string } & Record<string, unknown>> }
@@ -25,7 +31,8 @@ export function statusFactsOf(summary: Record<string, unknown> | undefined): Ses
   if (!summary) return NO_STATUS_FACTS
   return {
     usageLimitContinue: readUsageLimitContinue(summary.usageLimitContinue),
-    stopping: summary.stopping === true
+    stopping: summary.stopping === true,
+    keepRunningOnClose: summary.keepRunningOnClose === true
   }
 }
 
@@ -35,6 +42,7 @@ export function sameStatusFacts(a: SessionStatusFacts, b: SessionStatusFacts): b
   const y = b.usageLimitContinue
   return (
     a.stopping === b.stopping &&
+    a.keepRunningOnClose === b.keepRunningOnClose &&
     (x === y ||
       (x !== null &&
         y !== null &&

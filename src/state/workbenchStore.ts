@@ -97,6 +97,11 @@ export interface WorkbenchStoreState {
     opts?: { authoritative?: boolean }
   ) => void
   restoreDismissedHostTabs: (worktreeId?: string | null) => void
+  /**
+   * Un-dismisses just the tab the host reopened (`session.tabs.reopenClosed`), so the next sync shows it
+   * while every other tab the user closed stays closed. Without an id it takes the newest local close.
+   */
+  undismissReopenedHostTab: (hostTabId?: string) => void
 
   openTab: (tab: Omit<PaneTab, 'id'>, paneId?: string) => string
   closeTab: (paneId: string, tabId: string) => void
@@ -158,6 +163,20 @@ function readDismissedMap(): Record<string, string[]> {
 
 export function loadPersistedDismissedKeys(workspaceKey: string): string[] {
   return readDismissedMap()[workspaceKey] ?? []
+}
+
+/**
+ * Identity keys of tabs closed on this device, newest last, per workspace (memory only). Lets "Reopen closed
+ * tab" un-dismiss exactly the tab the host brings back; a reload loses it and the host tab id alone is used.
+ */
+const recentlyClosedKeys = new Map<string, string[][]>()
+const MAX_REMEMBERED_CLOSES = 20
+
+function rememberClosedKeys(workspaceKey: string, keys: string[]): void {
+  const stack = recentlyClosedKeys.get(workspaceKey) ?? []
+  stack.push(keys)
+  if (stack.length > MAX_REMEMBERED_CLOSES) stack.shift()
+  recentlyClosedKeys.set(workspaceKey, stack)
 }
 
 function persistDismissedKeys(workspaceKey: string, keys: string[]): void {
@@ -562,6 +581,42 @@ export const useWorkbenchStore = create<WorkbenchStoreState>((set, get) => ({
     }
   },
 
+  undismissReopenedHostTab: (hostTabId) => {
+    const state = get()
+    const key = state.activeWorkspaceKey ?? DEFAULT_WORKSPACE_KEY
+    const stack = recentlyClosedKeys.get(key) ?? []
+    const drop = new Set<string>()
+    if (hostTabId) drop.add(`ht:${hostTabId}`)
+    let at = -1
+    for (let i = stack.length - 1; i >= 0; i--) {
+      const hit = hostTabId ? stack[i]!.includes(`ht:${hostTabId}`) : true
+      if (hit) {
+        at = i
+        break
+      }
+    }
+    if (at >= 0) {
+      for (const k of stack[at]!) drop.add(k)
+      stack.splice(at, 1)
+    }
+    if (drop.size === 0) return
+    const nextDismissed = state.dismissedHostKeys.filter((k) => !drop.has(k))
+    if (nextDismissed.length === state.dismissedHostKeys.length) return
+    persistDismissedKeys(key, nextDismissed)
+    const existing = state.workspaces[key]
+    set({
+      dismissedHostKeys: nextDismissed,
+      ...(existing
+        ? {
+            workspaces: {
+              ...state.workspaces,
+              [key]: { ...existing, dismissedHostKeys: nextDismissed }
+            }
+          }
+        : {})
+    })
+  },
+
   openTab: (tabInput, paneId) => {
     const state = get()
     const targetPane = paneId && state.panes[paneId] ? paneId : state.activePaneId
@@ -647,7 +702,9 @@ export const useWorkbenchStore = create<WorkbenchStoreState>((set, get) => ({
       ...hostIdentityKeys(closing).filter((k) => !state.dismissedHostKeys.includes(k))
     ].slice(-MAX_DISMISSED_KEYS_PER_WORKSPACE)
     if (hostIdentityKeys(closing).length > 0) {
-      persistDismissedKeys(state.activeWorkspaceKey ?? DEFAULT_WORKSPACE_KEY, nextDismissed)
+      const workspaceKey = state.activeWorkspaceKey ?? DEFAULT_WORKSPACE_KEY
+      persistDismissedKeys(workspaceKey, nextDismissed)
+      rememberClosedKeys(workspaceKey, hostIdentityKeys(closing))
     }
 
     const nextTabs = tabs.filter((t) => t.id !== tabId)

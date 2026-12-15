@@ -365,6 +365,13 @@ export function ChatHeader({ session, tab, onOpenInspector, inspectorOpen = fals
           providerId={agentId} quota={quota} anchorRef={usageAnchor} />
       </div>
 
+      {session.keepRunningOnClose && (
+        <div className="px-3.5 py-1 border-b border-border/60 flex items-center gap-2 text-[11px] text-muted-foreground shrink-0">
+          <Badge variant="outline">Keeps running</Badge>
+          <span className="truncate">A bot's chat: it keeps working when this tab is closed.</span>
+        </div>
+      )}
+
       {/* Pinned Thread Goal Banner — subtle neutral strip with crisp accent border */}
       {threadGoal && hasThreadGoal(threadGoal) && (
         <div className="px-3.5 py-1.5 border-b border-border/60 border-l-2 border-l-ai-action bg-surface/75 flex items-center justify-between gap-2 text-xs shrink-0">

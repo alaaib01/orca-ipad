@@ -2,6 +2,8 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Archive,
   ArchiveRestore,
+  Bell,
+  BellOff,
   Bot,
   Check,
   CheckCheck,
@@ -36,7 +38,13 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
-import { resolveWorktreeSelector, useUiStore, useWorkbenchStore, useWorkspaceStore } from '@/state';
+import {
+  resolveWorktreeSelector,
+  useNotificationMuteStore,
+  useUiStore,
+  useWorkbenchStore,
+  useWorkspaceStore,
+} from '@/state';
 import { gitApi, workspacesApi, type ProjectGroupSummary, type WorktreeSummary } from '@/rpc';
 import { syncProjectScopes } from '@/pages/core/agent-setup/syncScopes';
 import { nativeBridge } from '@/native/bridge';
@@ -267,6 +275,15 @@ export function ContextSidebar({ tier, onNavigate }: ContextSidebarProps) {
       setToastMsg((prev) => (prev === msg ? null : prev));
     }, 2200);
   };
+
+  // Host-side per-workspace notification mute: re-read whenever a worktree menu opens so the label is current.
+  const mutedWorkspaces = useNotificationMuteStore((s) => s.muted);
+  const refreshMuted = useNotificationMuteStore((s) => s.refresh);
+  const setWorkspaceMuted = useNotificationMuteStore((s) => s.setMuted);
+  const worktreeMenuOpen = openMenu?.kind === 'worktree';
+  useEffect(() => {
+    if (worktreeMenuOpen) void refreshMuted();
+  }, [worktreeMenuOpen, refreshMuted]);
 
   // Dismiss any open popover menu on outside click or Escape
   useEffect(() => {
@@ -885,6 +902,29 @@ export function ContextSidebar({ tier, onNavigate }: ContextSidebarProps) {
               <CheckCheck className="w-3.5 h-3.5 text-muted-foreground" />
               <span>{wt.isUnread || wt.agentStatus === 'unread' ? 'Mark Read' : 'Mark Unread'}</span>
             </button>
+            {wt.workspaceKind !== 'folder-workspace' && (
+              <button
+                type="button"
+                onClick={() => {
+                  setOpenMenu(null);
+                  const mute = !mutedWorkspaces[wt.id];
+                  void setWorkspaceMuted(wt.id, mute).then((failure) =>
+                    flashToast(
+                      failure ??
+                        (mute ? 'Notifications muted for this workspace' : 'Notifications on again')
+                    )
+                  );
+                }}
+                className="w-full text-left px-2.5 py-1.5 rounded-[7px] hover-surface flex items-center gap-2 text-foreground cursor-pointer"
+              >
+                {mutedWorkspaces[wt.id] ? (
+                  <Bell className="w-3.5 h-3.5 text-muted-foreground" />
+                ) : (
+                  <BellOff className="w-3.5 h-3.5 text-muted-foreground" />
+                )}
+                <span>{mutedWorkspaces[wt.id] ? 'Unmute Notifications' : 'Mute Notifications'}</span>
+              </button>
+            )}
             <button
               type="button"
               onClick={() => {

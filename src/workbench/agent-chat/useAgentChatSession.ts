@@ -1354,6 +1354,30 @@ export function useAgentChatSession({ paneId, tab }: UseAgentChatSessionArgs) {
   // rides along in tab metadata for editors that can jump to it.
   const handleOpenChangedFile = (filePath: string, line?: number) => {
     nativeBridge.haptic('light')
+    const selector =
+      connStatus === 'connected'
+        ? resolveWorktreeSelector({ worktreeId: tab.worktreeId, cwd: tab.cwd })
+        : null
+    if (!selector) {
+      openChangedFileTab(filePath, line)
+      return
+    }
+    // A file the agent deleted or moved would only open an error tab: ask the host first
+    // (`files.pathsExist`). Only a definite "missing" blocks; a slow, refused or failed check opens as before.
+    void (async () => {
+      const exists = await Promise.race([
+        filesApi.pathsExist(selector, [filePath]).then((r) => r[0] ?? null, () => null),
+        new Promise<null>((resolve) => setTimeout(() => resolve(null), 1500))
+      ])
+      if (exists === false) {
+        setError(`${filePath} no longer exists in this workspace.`)
+        return
+      }
+      openChangedFileTab(filePath, line)
+    })()
+  }
+
+  const openChangedFileTab = (filePath: string, line?: number) => {
     const id = openTab({
       kind: 'editor',
       title: filePath.split('/').pop() || filePath,
@@ -2458,7 +2482,10 @@ export function useAgentChatSession({ paneId, tab }: UseAgentChatSessionArgs) {
     usageLimitContinue: sessionStatus.usageLimitContinue
   })
 
+  const keepRunningOnClose = sessionStatus.keepRunningOnClose
+
   return {
+    keepRunningOnClose,
     findNav,
     recovery,
     // identity & options

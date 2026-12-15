@@ -23,10 +23,14 @@ export {
 export {
   buildSyncedHostTabs,
   forceSyncActiveWorktree,
+  reopenClosedHostTab,
+  type ReopenClosedResult,
   useHostSessionSync
 } from './hostSessionSync'
 
 export { useWorkspaceLiveRefresh } from './workspaceLiveRefresh'
+
+export { useNotificationMuteStore } from './notificationMuteStore'
 
 export {
   useAiCatalogStore,

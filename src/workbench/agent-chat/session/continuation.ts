@@ -332,8 +332,5 @@ export function restartCardFor(
   return { offered, failure: offered ? null : restartFailureFor(input.failed, sessionId) }
 }
 
-/** An older host has no such method: matched by the error code only. */
-export function isMethodNotFound(error: unknown): boolean {
-  const e = error as { code?: unknown; response?: { error?: { code?: unknown } } } | null
-  return (e?.code ?? e?.response?.error?.code) === 'method_not_found'
-}
+/** An older host has no such method: matched by the error code only (shared with other features). */
+export { isMethodNotFound } from '@/rpc/hostSupport'

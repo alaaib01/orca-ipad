@@ -13,6 +13,7 @@ import {
   MessageSquarePlus,
   Plus,
   RefreshCw,
+  Undo2,
   Rows2,
   Terminal,
   Workflow,
@@ -20,6 +21,7 @@ import {
 } from 'lucide-react';
 import {
   forceSyncActiveWorktree,
+  reopenClosedHostTab,
   getProviderMeta,
   resolveWorktreeSelector,
   useAiCatalog,
@@ -29,6 +31,7 @@ import {
 } from '@/state';
 import type { PaneTab, SplitNode } from '@/state';
 import { agentApi, sessionTabsApi, terminalApi } from '@/rpc';
+import { UPDATE_HOST_MESSAGE } from '@/rpc/hostSupport';
 import { nativeBridge } from '@/native/bridge';
 import { Badge, Button, IconButton, Modal, StatusDot, cn } from '@/components/ui';
 import { OrcaLogo } from '@/components/OrcaLogo';
@@ -558,6 +561,26 @@ function LeafPane({ paneId, canClosePane }: LeafPaneProps) {
   const activeTab = tabs.find((t) => t.id === activeTabId) ?? tabs[0];
   const [pendingCloseTab, setPendingCloseTab] = useState<PaneTab | null>(null);
   const [closingTab, setClosingTab] = useState(false);
+  const [reopenNote, setReopenNote] = useState<string | null>(null);
+  const [reopening, setReopening] = useState(false);
+
+  const handleReopenClosed = async () => {
+    if (reopening) return;
+    nativeBridge.haptic('light');
+    setReopening(true);
+    const res = await reopenClosedHostTab();
+    setReopening(false);
+    const note =
+      res.status === 'reopened'
+        ? null
+        : res.status === 'nothing'
+          ? 'No closed tab to reopen'
+          : res.status === 'unsupported'
+            ? UPDATE_HOST_MESSAGE
+            : res.message;
+    setReopenNote(note);
+    if (note) window.setTimeout(() => setReopenNote((prev) => (prev === note ? null : prev)), 3000);
+  };
 
   const requestCloseTab = (tab: PaneTab) => {
     nativeBridge.haptic('light');
@@ -784,6 +807,21 @@ function LeafPane({ paneId, canClosePane }: LeafPaneProps) {
             >
               <RefreshCw className={cn('w-3 h-3', isSyncing && 'animate-spin')} />
             </IconButton>
+          )}
+          {activeWorktreeId && (
+            <IconButton
+              label="Reopen closed tab"
+              size="xs"
+              disabled={reopening}
+              onClick={() => void handleReopenClosed()}
+            >
+              <Undo2 className="w-3 h-3" />
+            </IconButton>
+          )}
+          {reopenNote && (
+            <span role="status" className="text-[10.5px] text-muted-foreground whitespace-nowrap px-1">
+              {reopenNote}
+            </span>
           )}
         </div>
 

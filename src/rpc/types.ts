@@ -83,6 +83,40 @@ export interface WorktreeSummary {
   [key: string]: unknown
 }
 
+/** One changed file inside a Task Folder member repository (`git.taskFolderStatus`). */
+export interface TaskFolderFileChange {
+  path: string
+  oldPath?: string
+  indexStatus: string
+  worktreeStatus: string
+  staged: boolean
+  unstaged: boolean
+  untracked: boolean
+  unmerged: boolean
+}
+
+export interface TaskFolderRepoStatus {
+  rootPath: string
+  relativePath: string
+  displayName: string
+  memberId?: string
+  /** Echoed back as `expectedStatus` by member actions; read-only here, kept for parity. */
+  statusToken?: string
+  branch: string | null
+  upstream: string | null
+  ahead: number
+  behind: number
+  changes: TaskFolderFileChange[]
+  error?: string
+}
+
+export interface TaskFolderStatus {
+  workspaceRoot: string
+  repositories: TaskFolderRepoStatus[]
+  totalChangedFiles: number
+  scannedAt: number
+}
+
 export interface TerminalSessionInfo {
   id: string
   handle?: string
@@ -628,6 +662,8 @@ export interface AgentSessionStatusSummary {
   awaitsAnswer?: boolean
   /** Host-derived Stop progress while the turn ends; older hosts omit it. */
   stopping?: true
+  /** A bot's chat keeps working when its tab closes (host sets it on status rows; older hosts omit it). */
+  keepRunningOnClose?: true
   /** A usage-limited chat's automatic continue (host capability `agent-session.usage-limit-auto-continue.v1`). */
   usageLimitContinue?: {
     turnItemId: string
