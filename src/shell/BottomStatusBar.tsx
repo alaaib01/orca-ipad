@@ -9,7 +9,9 @@ import {
   Gauge,
   GitBranch,
   Loader2,
+  PawPrint,
   RefreshCw,
+  ShieldCheck,
   Terminal,
   Wifi,
   WifiOff,
@@ -33,8 +35,10 @@ import {
   type RateLimitWindow,
 } from '@/pages/fork/usage/types';
 import { cn } from '@/components/ui';
+import { nativeBridge } from '@/native/bridge';
+import { ApprovalComposer } from './ApprovalComposer';
 
-type PopoverId = 'monitor' | 'usage' | 'cli' | null;
+type PopoverId = 'monitor' | 'usage' | 'cli' | 'approval' | null;
 type UsageDisplayMode = 'remaining' | 'used';
 
 interface CliUpdateEntry {
@@ -84,6 +88,8 @@ export function BottomStatusBar() {
   const hostInfo = useConnectionStore((s) => s.hostInfo);
   const connect = useConnectionStore((s) => s.connect);
   const setActiveView = useUiStore((s) => s.setActiveView);
+  const petEnabled = useUiStore((s) => s.petSettings.enabled);
+  const updatePetSettings = useUiStore((s) => s.updatePetSettings);
   const worktrees = useWorkspaceStore((s) => s.worktrees);
   const activeWorktreeId = useWorkspaceStore((s) => s.activeWorktreeId);
   const activeWorktree = worktrees.find((w) => w.id === activeWorktreeId);
@@ -270,6 +276,39 @@ export function BottomStatusBar() {
       <div className="flex items-center gap-1 shrink-0">
         <button
           type="button"
+          onClick={() => togglePopover('approval')}
+          aria-expanded={openPopover === 'approval'}
+          aria-label="Write an approval line"
+          title="Write an approval line (USER-OVERRIDE, USER-APPROVE-BASE…)"
+          className={cn(
+            'inline-flex items-center px-1.5 py-0.5 rounded transition-colors cursor-pointer',
+            openPopover === 'approval'
+              ? 'bg-muted text-foreground'
+              : 'hover:bg-muted/70 hover:text-foreground'
+          )}
+        >
+          <ShieldCheck className="w-3.5 h-3.5 text-ai-action" />
+        </button>
+
+        <button
+          type="button"
+          onClick={() => {
+            nativeBridge.haptic('light');
+            updatePetSettings({ enabled: !petEnabled, peekMinimized: false });
+          }}
+          aria-pressed={petEnabled}
+          aria-label={petEnabled ? 'Hide desktop pet' : 'Show desktop pet'}
+          title={petEnabled ? 'Hide desktop pet' : 'Show desktop pet'}
+          className={cn(
+            'inline-flex items-center px-1.5 py-0.5 rounded transition-colors cursor-pointer hover:bg-muted/70',
+            petEnabled ? 'text-ai-action' : 'text-muted-foreground/60 hover:text-foreground'
+          )}
+        >
+          <PawPrint className="w-3.5 h-3.5" />
+        </button>
+
+        <button
+          type="button"
           onClick={() => togglePopover('monitor')}
           aria-expanded={openPopover === 'monitor'}
           className={cn(
@@ -324,7 +363,9 @@ export function BottomStatusBar() {
 
       {/* Quick Popover Panel */}
       {openPopover && (
-        <div className="absolute right-2.5 bottom-8 w-[340px] max-w-[calc(100vw-20px)] rounded-[14px] border border-border bg-card/98 backdrop-blur-xl shadow-[0_12px_36px_rgba(0,0,0,0.45)] p-3 space-y-2.5 z-50">
+        <div className="absolute right-2.5 bottom-8 w-[340px] max-w-[calc(100vw-20px)] max-h-[calc(100dvh-80px)] overflow-y-auto orca-scroll rounded-[14px] border border-border bg-card/98 backdrop-blur-xl shadow-[0_12px_36px_rgba(0,0,0,0.45)] p-3 space-y-2.5 z-50">
+          {openPopover === 'approval' && <ApprovalComposer />}
+
           {openPopover === 'monitor' && (
             <>
               <div className="flex items-center justify-between gap-2">

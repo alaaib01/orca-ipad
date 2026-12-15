@@ -20,6 +20,7 @@ import {
   ToggleSwitch,
   type HostSettingsController,
 } from './types';
+import { LinearConnectionCard } from './LinearConnectionCard';
 
 interface AccountEntry {
   id: string;
@@ -520,6 +521,8 @@ export function ProvidersSection({ ctrl }: { ctrl: HostSettingsController }) {
           }
         />
       </SettingCard>
+
+      <LinearConnectionCard hostLabel={hostLabel} />
     </div>
   );
 }

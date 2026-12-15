@@ -68,7 +68,7 @@ export const SETTINGS_SECTIONS: SettingsSectionMeta[] = [
     label: 'AI Providers',
     shortDesc: 'Switch Claude, Codex & Antigravity accounts on host',
     keywords:
-      'providers accounts claude codex antigravity copilot gemini deepseek kimi minimax switch subscription quota share history endpoint region overseas china glm zai z.ai zhipu bigmodel coding plan site usage',
+      'providers accounts claude codex antigravity copilot gemini deepseek kimi minimax switch subscription quota share history endpoint region overseas china glm zai z.ai zhipu bigmodel coding plan site usage linear integration api key tracker issues',
     icon: <Cpu className="w-4 h-4" />,
   },
   {

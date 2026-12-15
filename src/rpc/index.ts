@@ -2856,7 +2856,15 @@ export const tasksApi = {
     const raw = await orcaRpc.call<unknown>('linear.searchIssues', { query })
     return extractTaskArray(raw).map((item, idx) => normalizeLinearTaskItem(item, idx))
   },
-  linearStatus: () => orcaRpc.call<unknown>('linear.status', {})
+  linearStatus: () => orcaRpc.call<unknown>('linear.status', {}),
+  /** Saves a Linear API key on the connected host, so its agents' `orca linear` commands work there. */
+  linearConnect: (apiKey: string) =>
+    orcaRpc.call<{ ok: boolean; error?: string; viewer?: { displayName?: string; organizationName?: string } }>(
+      'linear.connect',
+      { apiKey }
+    ),
+  linearDisconnect: (workspaceId?: string) =>
+    orcaRpc.call<{ ok: true }>('linear.disconnect', workspaceId ? { workspaceId } : {})
 }
 
 export const activityApi = {
