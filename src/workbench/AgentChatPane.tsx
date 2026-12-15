@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import { Check } from 'lucide-react'
 import { SessionInspector } from './agent-chat/SessionInspector'
 import { SubagentSheet } from './agent-chat/SubagentSheet'
+import { WorkerDock, WorkerSheet, useWorkerDock, type WorkerDockRow } from './agent-chat/WorkerDock'
 import { stableStringMap, subagentIdByCall } from './agent-chat/session/subagents'
 import { useSessionBookmarks } from './agent-chat/session/bookmarks'
 import { outlineLayout, useWideTier } from './agent-chat/transcript/OutlineRail'
@@ -89,7 +90,11 @@ export function AgentChatPane({ paneId, tab }: AgentChatPaneProps) {
   const [revealRequest, setRevealRequest] = useState<{ itemId: string; sessionId: string | null; nonce: number } | null>(null)
   // The subagent whose transcript is open over the chat (null: the chat itself).
   const [openSubagentId, setOpenSubagentId] = useState<string | null>(null)
-  const subagentByCallRef = useRef<ReadonlyMap<string, string>>(new Map())
+  // Workers delegated through Orca orchestration, listed beside the chat's own subagents.
+  const workerRows = useWorkerDock(sessionId)
+  const [openWorkerId, setOpenWorkerId] = useState<string | null>(null)
+  const openWorker: WorkerDockRow | null = workerRows.find((r) => r.id === openWorkerId) ?? null
+  const subagentByCallRef =useRef<ReadonlyMap<string, string>>(new Map())
   const subagentByCall = useMemo(() => {
     void session.journalVersion
     const next = stableStringMap(subagentByCallRef.current, subagentIdByCall(session.readJournal() as Iterable<Record<string, unknown>>))
@@ -100,6 +105,7 @@ export function AgentChatPane({ paneId, tab }: AgentChatPaneProps) {
     setInspectorOpen(false)
     setRevealRequest(null)
     setOpenSubagentId(null)
+    setOpenWorkerId(null)
   }, [sessionId])
   const jumpToItem = (itemId: string) => {
     if (!dockedInspector) setInspectorOpen(false)
@@ -151,6 +157,9 @@ export function AgentChatPane({ paneId, tab }: AgentChatPaneProps) {
         onOpenSubagent={setOpenSubagentId}
       />
 
+      {/* Orchestration workers (subagents delegated through Orca) */}
+      <WorkerDock rows={workerRows} onOpen={(row) => setOpenWorkerId(row.id)} />
+
       {/* Queued Messages Rail */}
       <QueuedMessagesRail
         messages={queuedMessages}
@@ -169,6 +178,7 @@ export function AgentChatPane({ paneId, tab }: AgentChatPaneProps) {
 
       <ChatComposer session={session} tab={tab} paneId={paneId} reserveRight={reserveRight} />
 
+      {openWorker && <WorkerSheet row={openWorker} onClose={() => setOpenWorkerId(null)} />}
       {openSubagentId && (
         <SubagentSheet
           session={session}
