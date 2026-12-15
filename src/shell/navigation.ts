@@ -53,7 +53,7 @@ export const RAIL_NAV_GROUPS: RailNavGroupDef[] = [
     label: 'Code & Planning',
     icon: GitBranch,
     description: 'Git control, plans, tasks & build artifacts',
-    itemIds: ['fork:git-control', 'review', 'fork:plans', 'tasks', 'artifacts'],
+    itemIds: ['fork:git-control', 'worktrees', 'review', 'fork:plans', 'tasks', 'artifacts'],
   },
   {
     key: 'agents',
@@ -147,6 +147,13 @@ export const CORE_NAV_ITEMS: NavItemDef[] = [
     icon: BookMarked,
     group: 'core',
     description: 'ai-setup rules, skills, hooks, repo installs & publishing',
+  },
+  {
+    id: 'worktrees',
+    label: 'Worktrees',
+    icon: GitBranch,
+    group: 'core',
+    description: 'Worktrees per workspace with sessions, merge state & cleanup',
   },
   {
     id: 'review',

@@ -127,6 +127,7 @@ export type TopLevelViewId =
   | 'monitor'
   | 'agent-setup'
   | 'review'
+  | 'worktrees'
   | 'bots'
   | 'settings'
   | 'fork:git-control'

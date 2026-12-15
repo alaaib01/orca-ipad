@@ -28,6 +28,7 @@ import { WorkbenchLayout } from './WorkbenchLayout';
 import { useViewportTier } from './useViewportTier';
 
 // Lazy-loaded Core Pages
+const WorktreeManagerPage = lazy(() => import('@/pages/core/WorktreeManagerPage').then((m) => ({ default: m.WorktreeManagerPage })));
 const SessionsPage = lazy(() => import('@/pages/core/SessionsPage').then((m) => ({ default: m.SessionsPage })));
 const TasksPage = lazy(() => import('@/pages/core/TasksPage').then((m) => ({ default: m.TasksPage })));
 const ActivityPage = lazy(() => import('@/pages/core/ActivityPage').then((m) => ({ default: m.ActivityPage })));
@@ -85,6 +86,8 @@ function ActivePageRouter({ viewId }: { viewId: Exclude<TopLevelViewId, 'workben
       return <MonitorPage />;
     case 'agent-setup':
       return <AgentSetupPage />;
+    case 'worktrees':
+      return <WorktreeManagerPage />;
     case 'review':
       return <ReviewDeckPage />;
     case 'bots':
