@@ -10,6 +10,7 @@ import { Button, ErrorBanner, Modal } from '@/components/ui'
 import { RecoveryCards } from './agent-chat/RecoveryCards'
 import {
   BackgroundTasksDock,
+  ChangedFileDiffModal,
   ChangedFilesDock,
   ChatComposer,
   ChatHeader,
@@ -76,6 +77,7 @@ export function AgentChatPane({ paneId, tab }: AgentChatPaneProps) {
     handleImportCliSession,
     handleRenameChat
   } = session
+  const [diffPath, setDiffPath] = useState<string | null>(null)
   const paneRef = useRef<HTMLDivElement>(null)
   const chatRef = useRef<HTMLDivElement>(null)
   const dockedInspector = useWideTier(paneRef, 1120)
@@ -123,7 +125,23 @@ export function AgentChatPane({ paneId, tab }: AgentChatPaneProps) {
       <TodoPlanChecklistDock todos={projection.todos} />
 
       {/* Changed Files Summary Dock */}
-      <ChangedFilesDock files={projection.changedFiles} onOpenFile={handleOpenChangedFile} />
+      <ChangedFilesDock
+        files={projection.changedFiles}
+        onOpenFile={handleOpenChangedFile}
+        onShowDiff={setDiffPath}
+      />
+      <ChangedFileDiffModal
+        worktree={worktreeTarget ?? null}
+        worktreeRoot={session.worktreeRoot}
+        files={projection.changedFiles}
+        path={diffPath}
+        onSelect={setDiffPath}
+        onClose={() => setDiffPath(null)}
+        onOpenFile={(p) => {
+          setDiffPath(null)
+          handleOpenChangedFile(p)
+        }}
+      />
 
       {/* Background Tasks Dock */}
       <BackgroundTasksDock

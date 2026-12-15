@@ -1074,10 +1074,13 @@ export function TodoPlanChecklistDock({ todos }: { todos: ProjectedTodoItem[] })
 
 export function ChangedFilesDock({
   files,
-  onOpenFile
+  onOpenFile,
+  onShowDiff
 }: {
   files: ProjectedChangedFile[]
   onOpenFile?: (path: string) => void
+  /** Preferred over onOpenFile for a file chip: shows what git says changed. */
+  onShowDiff?: (path: string) => void
 }) {
   const [expanded, setExpanded] = useState(false)
   if (files.length === 0) return null
@@ -1116,7 +1119,7 @@ export function ChangedFilesDock({
               <button
                 key={f.path}
                 type="button"
-                onClick={() => onOpenFile?.(f.path)}
+                onClick={() => (onShowDiff ?? onOpenFile)?.(f.path)}
                 className="inline-flex items-center gap-1.5 px-2 py-1 pointer-coarse:min-h-11 rounded-[7px] border border-border bg-card hover:bg-surface text-[11px] font-mono text-foreground cursor-pointer max-w-[260px]"
                 title={f.path}
               >
