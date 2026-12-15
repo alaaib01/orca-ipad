@@ -706,6 +706,10 @@ def journal_summary(op: str, params: Dict[str, Any], result: Optional[Dict[str, 
         return clip(", ".join(str(x) for x in paths[:10]), 300) if isinstance(paths, list) else ""
     if op == "release.restore":
         return f"draft = release {p('id')}"
+    if op == "draft.apply":
+        changed, deleted = r.get("changed") or [], r.get("deleted") or []
+        return clip(f"{p('path')} at rev {p('baseRev')}: {len(changed)} changed, {len(deleted)} deleted: "
+                    + ", ".join(str(x) for x in (changed + deleted)[:10]), 300)
     if op in ("store.import", "store.export"):
         extra = f" (release {params['release']})" if isinstance(params.get("release"), int) else ""
         return p("path") + extra
@@ -1885,7 +1889,51 @@ def op_store_export(root: Path, params: Dict[str, Any], ctx: "Context") -> Dict[
         files = ctx.draft.files
     target.mkdir(parents=True, exist_ok=True)
     store_mod.write_tree(target, files, ctx.store.blobs(sha for sha, _m in files.values()), {})
-    return {"path": str(target), "files": len(files)}
+    result: Dict[str, Any] = {"path": str(target), "files": len(files)}
+    if not isinstance(release_id, int):
+        result["draftRev"] = ctx.draft.rev          # the baseRev for draft.apply
+    return result
+
+
+APPLY_LIST_MAX = 200
+
+
+def op_draft_apply(root: Path, params: Dict[str, Any], ctx: "Context") -> Dict[str, Any]:
+    """Write into the draft the files of an exported folder that differ from it (an agent's edits), fenced by `baseRev`.
+
+    Unlike store.import it never replaces the whole draft: unchanged files are left alone, and a draft file missing
+    from the folder is deleted only with `delete: true` (else reported as `kept`). `baseRev` is the draftRev that
+    store.export returned; a draft that moved since then (the app or another agent changed it) is a conflict."""
+    folder = params.get("path")
+    base = params.get("baseRev")
+    if not isinstance(folder, str) or not folder.startswith("/") or not Path(folder).is_dir():
+        raise HelperError("invalid_request", "path must be an existing absolute folder")
+    if not isinstance(base, int) or isinstance(base, bool):
+        raise HelperError("invalid_request", "baseRev is required: the draftRev that store.export returned")
+    source = Path(folder).resolve()
+    if source == ctx.home or ctx.home in source.parents:
+        raise HelperError("invalid_request", "apply from a folder outside the backend home")
+    if base != ctx.draft.rev:
+        raise HelperError("conflict", f"the draft moved from rev {base} to rev {ctx.draft.rev} since the export; "
+                                      "export again and redo the edits there")
+    files = store_mod.read_folder(source)
+    if "rule-sets/rule-sets.json" not in files or "setup.sh" not in files:
+        raise HelperError("not_ai_setup", f"{source} has no rule-sets/rule-sets.json and setup.sh")
+    for rel in files:
+        safe_rel(root, rel)
+    current = ctx.draft.files
+    listing = {rel: (store_mod.sha256(data), mode) for rel, (data, mode) in files.items()}
+    changed = sorted(p for p, entry in listing.items() if current.get(p) != entry)
+    missing = sorted(p for p in current if p not in listing)
+    deleting = params.get("delete") is True
+    target = {**current, **{p: listing[p] for p in changed}}
+    for rel in missing if deleting else []:
+        target.pop(rel)
+    store_mod.write_tree(root, target, {listing[p][0]: files[p][0] for p in changed}, current)
+    return {"changed": changed[:APPLY_LIST_MAX], "deleted": missing[:APPLY_LIST_MAX] if deleting else [],
+            "kept": [] if deleting else missing[:APPLY_LIST_MAX],
+            "counts": {"changed": len(changed), "deleted": len(missing) if deleting else 0,
+                       "kept": 0 if deleting else len(missing)}}
 
 
 def author() -> str:
@@ -1965,14 +2013,15 @@ OPS: Dict[str, Callable[[Path, Dict[str, Any], "Context"], Dict[str, Any]]] = {
     "release.diff": op_release_diff, "release.publish": op_release_publish, "release.list": op_release_list,
     "release.discard": op_release_discard, "release.restore": op_release_restore,
     "release.compare": op_release_compare,
-    "store.import": op_store_import, "store.export": op_store_export,
+    "store.import": op_store_import, "store.export": op_store_export, "draft.apply": op_draft_apply,
     "blocks.recent": op_blocks, "service": op_service, "scopes.sync": op_scopes_sync,
     "coverage.scan": op_coverage_scan, "coverage.repairWorktrees": op_coverage_repair_worktrees,
     "journal.list": op_journal_list,
 }
 # Ops that change files in the draft folder: their changes are sent to the database right after (one transaction).
 DRAFT_WRITES = {"rules.enableSupport", "config.save", "catalog.save", "ruleSet.create", "ruleSet.delete",
-                "doc.create", "skill.create", "skill.move", "skill.delete", "file.write", "file.delete", "file.rename"}
+                "doc.create", "skill.create", "skill.move", "skill.delete", "file.write", "file.delete", "file.rename",
+                "draft.apply"}
 # Ops the journal records (setup.run, service and scopes.sync only for some params: see journal_wanted).
 JOURNAL_OPS = DRAFT_WRITES | {"rules.setSwitch", "release.publish", "release.discard", "release.restore",
                               "store.import", "store.export", "setup.run", "service", "scopes.sync",

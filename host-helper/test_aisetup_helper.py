@@ -366,6 +366,29 @@ class BackendTest(unittest.TestCase):
                          {"rule-sets/agent-core/AGENTS.md": "M", "rule-sets/global/CLAUDE.md": "D"})
         self.assertEqual(self.call("store.import", path=str(self.backend))["error"]["code"], "invalid_request")
 
+    def test_draft_apply_writes_only_the_changes_fenced_by_rev(self) -> None:
+        out = Path(self.tmp.name) / "agent-export"
+        exported = self.ok("store.export", path=str(out))
+        base = exported["draftRev"]
+        (out / "rule-sets/agent-core/AGENTS.md").write_text("# Contract\n\nedited by an agent\n")
+        (out / "rule-sets/global/NEW.md").write_text("new\n")
+        (out / "rule-sets/global/CLAUDE.md").unlink()
+        self.assertEqual(self.call("draft.apply", path=str(out))["error"]["code"], "invalid_request")   # no baseRev
+        self.assertEqual(self.call("draft.apply", path=str(out), baseRev=base - 1)["error"]["code"], "conflict")
+        applied = self.ok("draft.apply", path=str(out), baseRev=base)
+        self.assertEqual(applied["changed"], ["rule-sets/agent-core/AGENTS.md", "rule-sets/global/NEW.md"])
+        self.assertEqual((applied["deleted"], applied["kept"]), ([], ["rule-sets/global/CLAUDE.md"]))
+        self.assertEqual(applied["draft"]["rev"], base + 1)
+        self.assertEqual({c["path"]: c["status"] for c in self.changed()},
+                         {"rule-sets/agent-core/AGENTS.md": "M", "rule-sets/global/NEW.md": "A"})
+        # The draft moved: a second apply from the same export is refused, so the app's edits are never overwritten.
+        self.assertEqual(self.call("draft.apply", path=str(out), baseRev=base)["error"]["code"], "conflict")
+        deleted = self.ok("draft.apply", path=str(out), baseRev=base + 1, delete=True)
+        self.assertEqual((deleted["changed"], deleted["deleted"]), ([], ["rule-sets/global/CLAUDE.md"]))
+        self.assertFalse((self.draft / "rule-sets/global/CLAUDE.md").exists())
+        self.assertEqual(self.call("draft.apply", path=str(self.backend), baseRev=base + 2)["error"]["code"],
+                         "invalid_request")
+
     def test_import_skips_agent_state(self) -> None:
         src = Path(self.tmp.name) / "state-src"
         for rel in ("plans/p/NOTES.md", "AI_SETUP_AUDIT_REPORT.md", "X-REPORT.md", "docs/plans/keep.md",

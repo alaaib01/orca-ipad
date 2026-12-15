@@ -94,11 +94,22 @@ database in one transaction, fenced by `draft_rev`. Reads first bring `draft/` u
 | Skills | `skill.create` (frontmatter checked like `scripts/test_skills.py`), `skill.move`, `skill.delete`, `catalog.save` |
 | Files | `file.write` (sha-fenced), `file.delete`, `file.rename` (paths stay inside the draft) |
 | Releases | `release.diff` (draft against the latest release, Git-style), `release.publish` (refused while `validate` finds problems; writes the backup), `release.list`, `release.discard` (paths back to the latest release), `release.restore` (draft = an earlier release; publish it to roll back), `release.compare` (`{from, to, path?}`: changed files between two releases and the Git-style diff of `path`, or of every file when there are at most 50 and no `path`; else `diff` is empty) |
-| Import and export | `store.import` (a folder replaces the draft: a Git checkout's tracked and staged files, else every file except caches and junk; a top-level `plans/` folder and root `*AUDIT*REPORT*.md` / `*-REPORT.md` files are skipped, since agent state belongs in orca-util records; into an empty store it is published as release 1), `store.export` (the draft or a release into a new folder) |
+| Import and export | `store.import` (a folder replaces the draft: a Git checkout's tracked and staged files, else every file except caches and junk; a top-level `plans/` folder and root `*AUDIT*REPORT*.md` / `*-REPORT.md` files are skipped, since agent state belongs in orca-util records; into an empty store it is published as release 1), `store.export` (the draft or a release into a new folder; a draft export also returns `draftRev`), `draft.apply` (`{path, baseRev, delete?}`: writes into the draft only the files of an exported folder that differ from it, fenced by `baseRev`, the export's `draftRev`, so a draft that moved since is a `conflict`; a draft file missing from the folder is deleted only with `delete: true`, else listed in `kept`; this is how agents edit, see below) |
 | Install | `setup.run` (`check`, `install`, `uninstall` with `--global`, `--repo`, `--installed-repos`; `repair`; `verify [--strict] [--tests]`), always from the latest release, and a successful install, repair or uninstall updates the install ledger; a repo install naming a rule set the latest release lacks fails with `unpublished_set` (publish it first); `tests.run` (`scripts/test_*.py` on a throwaway copy of the draft) |
 | Rule switches | `rules.enableSupport`, `rules.setSwitch` (turning a hard rule off needs `confirmHard: true`, else error `confirm_required`) |
 | Host | `service` (`install`, `uninstall`, `state`) |
 | Scope map | `scopes.sync` (`paths`: project folders added in the app; adds the missing ones to `~/.local/share/ai-setup/scopes.json`, which `orca-util` resolves projects from, with ids derived from the path; no database needed). A global `setup.run` `install`/`repair` keeps these entries when the release's own map replaces the file. The app calls it after adding or cloning a project. |
+
+## Agent edits
+
+The `call` command runs one op in the calling process without the mailbox, with the same draft lock and `draft_rev`
+fence as the app: `python3 -B ~/.local/state/ai-setup/app/bin/aisetup_helper.py call '{"op":"<op>","params":{...}}'`.
+ai-setup's hooks (rule R-RULESTORE, skill `rule-store`) let an agent run read ops at any time, and draft writes
+(`store.export` then `draft.apply`, `file.write`, `file.delete`, `file.rename`) only after the user typed
+`USER-OVERRIDE: R-RULESTORE ai-setup — <reason>` in that session. Publishing, installing, rule switches, restore,
+import, service and migrate stay with the user in the app. The agent's flow: export the draft to a scratch folder,
+edit the copies, `draft.apply` with the export's `draftRev`, then `validate`, `tests.run` and `release.diff`, and hand
+the diff to the user to publish.
 
 Saving JSON keeps the original text of every value that did not change, so the diff of a hand-formatted
 `rule-sets.json` or `skill-catalog.json` stays small. Every installer and test command is built from a fixed list of
