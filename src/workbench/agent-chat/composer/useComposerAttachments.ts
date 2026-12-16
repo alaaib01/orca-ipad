@@ -41,12 +41,14 @@ export interface ComposerAttachments {
 
 export function useComposerAttachments(args: {
   sessionId: string | null
+  /** Id reserved for the session the first send will create, so images can upload before it. */
+  draftSessionId: () => string
   attachedImages: AttachedImage[]
   setAttachedImages: React.Dispatch<React.SetStateAction<AttachedImage[]>>
   /** Cleared after each add so the same file can be picked again. */
   fileInput?: React.RefObject<HTMLInputElement | null>
 }): ComposerAttachments {
-  const { sessionId, attachedImages, setAttachedImages, fileInput } = args
+  const { sessionId, draftSessionId, attachedImages, setAttachedImages, fileInput } = args
   const [busy, setBusy] = useState(false)
   const [notices, setNotices] = useState<string[]>([])
   const [, setPreviewVersion] = useState(0)
@@ -108,10 +110,8 @@ export function useComposerAttachments(args: {
       let reserved: (File & AttachmentCandidate)[] = []
       try {
         if (picked.length === 0) return
-        if (!sid) {
-          setNotices(['Send a first message or open a session before attaching images.'])
-          return
-        }
+        // A chat with no session yet uploads under the id its first send will create the session with.
+        const uploadSid = sid ?? draftSessionId()
         const now = Date.now()
         const named =
           source === 'paste'
@@ -146,11 +146,12 @@ export function useComposerAttachments(args: {
               }
             }
             try {
-              const uploaded = await agentApi.uploadAttachment(sid, {
+              const uploaded = await agentApi.uploadAttachment(uploadSid, {
                 name: upload.name,
                 bytes: new Uint8Array(await upload.arrayBuffer())
               })
               // An attachment uploaded for a previous session must not join this one's composer.
+              // A draft id (no session yet) stays valid until another session takes the tab.
               if (sessionRef.current !== sid) return
               sizes.current.set(uploaded.path, upload.size)
               attachedRef.current = [...attachedRef.current, uploaded]
@@ -184,7 +185,7 @@ export function useComposerAttachments(args: {
         if (fileInput?.current) fileInput.current.value = ''
       }
     },
-    [setAttachedImages, fileInput, pruneDetached]
+    [setAttachedImages, fileInput, pruneDetached, draftSessionId]
   )
 
   const totalBytes = sizes.current.totalOf(attachedImages.map((p) => p.path))

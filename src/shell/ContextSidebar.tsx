@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   Archive,
   ArchiveRestore,
@@ -177,6 +177,46 @@ function rollupAgentDot(
   if (items.some((w) => w.agentStatus === 'working')) return 'working';
   if (items.some((w) => w.agentStatus === 'unread' || w.isUnread)) return 'unread';
   return null;
+}
+
+/**
+ * Row popover that opens below its row and flips above it when it would run past the scroll
+ * container's bottom edge (which would otherwise grow a scrollbar), as long as there is room above.
+ */
+function FlipMenu({ className, children }: { className?: string; children: React.ReactNode }) {
+  const ref = useRef<HTMLDivElement>(null);
+  const [up, setUp] = useState(false);
+  useLayoutEffect(() => {
+    const el = ref.current;
+    if (!el) return;
+    const rect = el.getBoundingClientRect();
+    let bottomLimit = window.innerHeight;
+    let topLimit = 0;
+    for (let p = el.parentElement; p; p = p.parentElement) {
+      const oy = getComputedStyle(p).overflowY;
+      if (oy === 'auto' || oy === 'scroll' || oy === 'hidden') {
+        const pr = p.getBoundingClientRect();
+        bottomLimit = Math.min(bottomLimit, pr.bottom);
+        topLimit = Math.max(topLimit, pr.top);
+        break;
+      }
+    }
+    const rowTop = el.parentElement?.getBoundingClientRect().top ?? rect.top;
+    const fitsAbove = rowTop - 4 - rect.height >= topLimit;
+    setUp(rect.bottom > bottomLimit && fitsAbove);
+  }, []);
+  return (
+    <div
+      ref={ref}
+      className={cn(
+        'absolute right-1 rounded-[12px] orca-popover p-1.5 z-50 animate-orca-in space-y-0.5 text-xs',
+        up ? 'bottom-full mb-1' : 'top-full mt-1',
+        className
+      )}
+    >
+      {children}
+    </div>
+  );
 }
 
 type OpenMenuState =
@@ -825,7 +865,7 @@ export function ContextSidebar({ tier, onNavigate }: ContextSidebarProps) {
         </button>
 
         {isMenuOpen && (
-          <div className="absolute right-1 top-full mt-1 w-52 rounded-[12px] orca-popover p-1.5 z-50 animate-orca-in space-y-0.5 text-xs">
+          <FlipMenu className="w-52">
             <button
               type="button"
               onClick={() => handleQuickLaunchInWorktree(wt, 'agent-session')}
@@ -993,7 +1033,7 @@ export function ContextSidebar({ tier, onNavigate }: ContextSidebarProps) {
                 <span>Delete Worktree…</span>
               </button>
             )}
-          </div>
+          </FlipMenu>
         )}
       </div>
       {isExpanded && (
@@ -1116,7 +1156,7 @@ export function ContextSidebar({ tier, onNavigate }: ContextSidebarProps) {
 
           {/* Project ⋯ Popover Menu */}
           {isMenuOpen && (
-            <div className="absolute right-1 top-full mt-1 w-56 rounded-[12px] orca-popover p-1.5 z-50 animate-orca-in space-y-0.5 text-xs">
+            <FlipMenu className="w-56">
               {project.canCreateWorktree && (
                 <button
                   type="button"
@@ -1257,7 +1297,7 @@ export function ContextSidebar({ tier, onNavigate }: ContextSidebarProps) {
                 <Trash2 className="w-3.5 h-3.5" />
                 <span>Remove Project…</span>
               </button>
-            </div>
+            </FlipMenu>
           )}
         </div>
 

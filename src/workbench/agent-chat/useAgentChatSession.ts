@@ -2627,6 +2627,7 @@ export function useAgentChatSession({ paneId, tab }: UseAgentChatSessionArgs) {
     handleForkFromItem: stableForkFromItem,
     handleContinueInTerminal,
     handleUploadFiles,
+    draftSessionId,
     handleInputChange,
     insertFileMention,
     selectSlashCommand,

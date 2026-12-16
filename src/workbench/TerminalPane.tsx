@@ -37,8 +37,10 @@ import {
   type PaneTab,
 } from '@/state';
 import {
+  agentApi,
   agentLaunchApi,
   generateAgentOperationId,
+  generateAgentSessionId,
   orcaRpc,
   sessionTabsApi,
   terminalApi,
@@ -292,6 +294,8 @@ export function TerminalPane({ paneId, tab }: TerminalPaneProps) {
 
   // Every paste path (DOM paste event, ⌘V fallback, accessory Paste button) goes through this guard.
   const pasteGuardRef = useRef(createPasteGuard());
+  /** Upload scope for images pasted into this terminal. */
+  const imageUploadIdRef = useRef(generateAgentSessionId());
 
   const handlePaste = useCallback(async () => {
     const text = await nativeBridge.readText();
@@ -801,6 +805,30 @@ export function TerminalPane({ paneId, tab }: TerminalPaneProps) {
       domPasteSeen = true;
       e.preventDefault();
       e.stopPropagation();
+      // A copied image (no text) can't reach a TUI such as Claude Code through the terminal: the
+      // CLI reads the clipboard of the machine it runs on. Upload it to the host and paste its path,
+      // which the CLI loads as an image attachment.
+      const image = text
+        ? null
+        : Array.from(e.clipboardData?.items ?? [])
+            .find((item) => item.kind === 'file' && item.type.startsWith('image/'))
+            ?.getAsFile();
+      if (image) {
+        void (async () => {
+          try {
+            const ext = image.type.split('/')[1]?.replace(/[^a-z0-9]/gi, '') || 'png';
+            const uploaded = await agentApi.uploadAttachment(imageUploadIdRef.current, {
+              name: image.name && image.name !== 'image.png' ? image.name : `pasted-${Date.now()}.${ext}`,
+              bytes: new Uint8Array(await image.arrayBuffer()),
+            });
+            term.paste(uploaded.path);
+            nativeBridge.haptic('success');
+          } catch {
+            nativeBridge.haptic('error');
+          }
+        })();
+        return;
+      }
       if (text && pasteGuardRef.current.accept(text)) term.paste(text);
     };
     // WebKit may also insert pasted text into xterm's hidden textarea as an `insertFromPaste` input.

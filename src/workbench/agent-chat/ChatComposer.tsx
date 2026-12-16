@@ -135,6 +135,7 @@ export function ChatComposer({ session, tab, paneId, reserveRight = 0 }: ChatCom
   const rootRef = useRef<HTMLDivElement>(null)
   const attachments = useComposerAttachments({
     sessionId,
+    draftSessionId: session.draftSessionId,
     attachedImages,
     setAttachedImages,
     fileInput: fileInputRef

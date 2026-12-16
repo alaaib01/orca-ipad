@@ -149,16 +149,19 @@ export function AgentChatPane({ paneId, tab }: AgentChatPaneProps) {
         }}
       />
 
-      {/* Background Tasks Dock */}
-      <BackgroundTasksDock
-        tasks={backgroundTasks}
-        onStopTask={handleStopBackgroundTask}
-        onStopAll={handleStopAllBackgroundTasks}
-        onOpenSubagent={setOpenSubagentId}
-      />
+      {/* Docks share the transcript's and composer's right reserve (outline rail) so all line up. */}
+      <div style={reserveRight > 0 ? { paddingRight: reserveRight } : undefined} className="shrink-0 empty:hidden">
+        {/* Background Tasks Dock */}
+        <BackgroundTasksDock
+          tasks={backgroundTasks}
+          onStopTask={handleStopBackgroundTask}
+          onStopAll={handleStopAllBackgroundTasks}
+          onOpenSubagent={setOpenSubagentId}
+        />
 
-      {/* Orchestration workers (subagents delegated through Orca) */}
-      <WorkerDock rows={workerRows} onOpen={(row) => setOpenWorkerId(row.id)} />
+        {/* Orchestration workers (subagents delegated through Orca) */}
+        <WorkerDock rows={workerRows} onOpen={(row) => setOpenWorkerId(row.id)} />
+      </div>
 
       {/* Queued Messages Rail */}
       <QueuedMessagesRail
