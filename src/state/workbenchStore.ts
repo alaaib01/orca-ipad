@@ -119,9 +119,11 @@ export interface WorkbenchStoreState {
 }
 
 let idCounter = 0
+// Local tab ids key per-tab drafts in storage, so they must not repeat after a reload.
+const idEpoch = Date.now().toString(36)
 function nextId(prefix: string): string {
   idCounter += 1
-  return `${prefix}-${idCounter}`
+  return `${prefix}-${idEpoch}-${idCounter}`
 }
 
 const INITIAL_PANE_ID = 'pane-main'
@@ -177,6 +179,47 @@ function rememberClosedKeys(workspaceKey: string, keys: string[]): void {
   stack.push(keys)
   if (stack.length > MAX_REMEMBERED_CLOSES) stack.shift()
   recentlyClosedKeys.set(workspaceKey, stack)
+}
+
+/*
+ * The tab last shown in each workspace is remembered by identity (host tab, terminal or chat id, not the
+ * local tab id) so a reload, which rebuilds tabs from the host, reopens the worktree on that same tab.
+ */
+export const LAST_ACTIVE_TAB_STORAGE_KEY = 'orca:workbench-last-active-tab:v1'
+const MAX_LAST_ACTIVE_WORKSPACES = 100
+
+function readLastActiveMap(): Record<string, string[]> {
+  const raw = dismissedStorage()?.getItem(LAST_ACTIVE_TAB_STORAGE_KEY)
+  if (!raw) return {}
+  try {
+    const parsed: unknown = JSON.parse(raw)
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {}
+    const out: Record<string, string[]> = {}
+    for (const [ws, keys] of Object.entries(parsed as Record<string, unknown>)) {
+      if (Array.isArray(keys)) out[ws] = keys.filter((k): k is string => typeof k === 'string')
+    }
+    return out
+  } catch {
+    return {}
+  }
+}
+
+function persistLastActiveKeys(workspaceKey: string, keys: string[]): void {
+  const storage = dismissedStorage()
+  if (!storage || keys.length === 0) return
+  const map = readLastActiveMap()
+  if (map[workspaceKey]?.join('|') === keys.join('|')) return
+  delete map[workspaceKey]
+  map[workspaceKey] = keys
+  const names = Object.keys(map)
+  for (const stale of names.slice(0, Math.max(0, names.length - MAX_LAST_ACTIVE_WORKSPACES))) {
+    delete map[stale]
+  }
+  try {
+    storage.setItem(LAST_ACTIVE_TAB_STORAGE_KEY, JSON.stringify(map))
+  } catch {
+    // Quota or private mode: the choice stays in memory for this session.
+  }
 }
 
 function persistDismissedKeys(workspaceKey: string, keys: string[]): void {
@@ -334,7 +377,8 @@ function reconcileWorkspaceSnapshot(
   snap: WorkspaceWorkbenchSnapshot,
   hostTabs: SyncedHostTabInput[],
   activeHostTabId?: string | null,
-  authoritative = false
+  authoritative = false,
+  lastActiveKeys: string[] = []
 ): WorkspaceWorkbenchSnapshot {
   const dismissed = new Set(snap.dismissedHostKeys)
   const paneIds = Object.keys(snap.panes)
@@ -439,7 +483,13 @@ function reconcileWorkspaceSnapshot(
     const list = nextPanes[pid]!
     const cur = nextActiveByPane[pid]
     if (!cur || !list.some((t) => t.id === cur)) {
-      if (pid === primaryPaneId && preferredActiveTabId && list.some((t) => t.id === preferredActiveTabId)) {
+      const remembered =
+        pid === primaryPaneId && lastActiveKeys.length > 0
+          ? list.find((t) => hostIdentityKeys(t).some((k) => lastActiveKeys.includes(k)))
+          : undefined
+      if (remembered) {
+        nextActiveByPane[pid] = remembered.id
+      } else if (pid === primaryPaneId && preferredActiveTabId && list.some((t) => t.id === preferredActiveTabId)) {
         nextActiveByPane[pid] = preferredActiveTabId
       } else if (pid === primaryPaneId && firstSyncedTabId && list.some((t) => t.id === firstSyncedTabId)) {
         nextActiveByPane[pid] = firstSyncedTabId
@@ -534,7 +584,8 @@ export const useWorkbenchStore = create<WorkbenchStoreState>((set, get) => ({
       currentSnap,
       hostTabs,
       activeHostTabId,
-      Boolean(opts?.authoritative)
+      Boolean(opts?.authoritative),
+      readLastActiveMap()[key] ?? []
     )
 
     const nextCounts = {
@@ -839,3 +890,19 @@ export const useWorkbenchStore = create<WorkbenchStoreState>((set, get) => ({
     })
   }
 }))
+
+// Remember which tab is showing in the active workspace (by identity) for the next reload.
+useWorkbenchStore.subscribe((state, prev) => {
+  const key = state.activeWorkspaceKey
+  if (!key || state.syncingWorkspaceId === key) return
+  const tabId = state.activeTabByPane[state.activePaneId]
+  if (
+    key === prev.activeWorkspaceKey &&
+    tabId === prev.activeTabByPane[prev.activePaneId] &&
+    state.activePaneId === prev.activePaneId
+  ) {
+    return
+  }
+  const tab = state.panes[state.activePaneId]?.find((t) => t.id === tabId)
+  if (tab) persistLastActiveKeys(key, hostIdentityKeys(tab))
+})

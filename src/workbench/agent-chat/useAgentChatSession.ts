@@ -283,8 +283,11 @@ export function useAgentChatSession({ paneId, tab }: UseAgentChatSessionArgs) {
   const [error, setError] = useState<string | null>(null)
 
   // Composer state
+  // An auto-submitted prompt (Run plan) is sent, not drafted: seeding it would save it as this tab's draft.
   const [input, setInput] = useState<string>(() =>
-    typeof tab.metadata?.initialPrompt === 'string' ? tab.metadata.initialPrompt : ''
+    typeof tab.metadata?.initialPrompt === 'string' && tab.metadata.autoSubmitPrompt !== true
+      ? tab.metadata.initialPrompt
+      : ''
   )
   const [attachedSkills, setAttachedSkills] = useState<AgentSendSkillRef[]>([])
   const [attachedImages, setAttachedImages] = useState<

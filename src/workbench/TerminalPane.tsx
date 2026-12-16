@@ -153,6 +153,31 @@ export function TerminalPane({ paneId, tab }: TerminalPaneProps) {
   const tabMetadataRef = useRef(tab.metadata);
   tabMetadataRef.current = tab.metadata;
 
+  // The terminal showing in the active pane takes keyboard focus when it opens or is switched to.
+  const isFrontTab = useWorkbenchStore(
+    (s) => s.activePaneId === paneId && s.activeTabByPane[paneId] === tab.id
+  );
+  useEffect(() => {
+    if (!isFrontTab) return;
+    let tries = 0;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    const focusWhenReady = () => {
+      const term = xtermRef.current;
+      if (term) {
+        const active = document.activeElement;
+        // Never pull focus out of another text field the user is typing in.
+        if (active instanceof HTMLElement && active !== term.textarea && !active.classList.contains('xterm-helper-textarea') && active.matches('input, textarea, [contenteditable="true"]')) return;
+        term.focus();
+        return;
+      }
+      if (++tries < 20) timer = setTimeout(focusWhenReady, 50);
+    };
+    focusWhenReady();
+    return () => {
+      if (timer) clearTimeout(timer);
+    };
+  }, [isFrontTab]);
+
   const clientIdRef = useRef<string>(`ipad-${tab.id}-${Math.random().toString(36).slice(2, 7)}`);
   const snapshotChunksRef = useRef<Uint8Array[]>([]);
   // Pending snapshot writes; while > 0, OSC 52 copies in restored bytes are ignored.
