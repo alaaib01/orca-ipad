@@ -6,7 +6,8 @@ import { WorkerDock, WorkerSheet, useWorkerDock, type WorkerDockRow } from './ag
 import { stableStringMap, subagentIdByCall } from './agent-chat/session/subagents'
 import { useSessionBookmarks } from './agent-chat/session/bookmarks'
 import { outlineLayout, useWideTier } from './agent-chat/transcript/OutlineRail'
-import { type PaneTab } from '@/state'
+import { useWorkbenchStore, type PaneTab } from '@/state'
+import { orcaRpc } from '@/rpc'
 import { Button, ErrorBanner, Modal } from '@/components/ui'
 import { RecoveryCards } from './agent-chat/RecoveryCards'
 import {
@@ -94,6 +95,35 @@ export function AgentChatPane({ paneId, tab }: AgentChatPaneProps) {
   const workerRows = useWorkerDock(sessionId)
   const [openWorkerId, setOpenWorkerId] = useState<string | null>(null)
   const openWorker: WorkerDockRow | null = workerRows.find((r) => r.id === openWorkerId) ?? null
+  const openWorkbenchTab = useWorkbenchStore((s) => s.openTab)
+  // A worker runs in its own terminal session: open that session as a tab beside this chat. A worker
+  // with no live terminal (finished, never started) falls back to its output sheet.
+  const onOpenWorker = async (row: WorkerDockRow) => {
+    try {
+      const shown = await orcaRpc.call<{
+        terminal?: { handle?: string; worktreeId?: string } | null
+        observation?: { terminalHandle?: string | null } | null
+      }>('orchestration.workerShow', { dispatch: row.dispatchId })
+      const handle = shown?.terminal?.handle || shown?.observation?.terminalHandle
+      if (handle) {
+        openWorkbenchTab(
+          {
+            kind: 'terminal',
+            title: row.title || row.name || 'Worker',
+            worktreeId: shown?.terminal?.worktreeId || tab.worktreeId,
+            cwd: tab.cwd,
+            terminalId: handle,
+            agentId: row.agent || undefined
+          },
+          paneId
+        )
+        return
+      }
+    } catch {
+      // fall through to the output sheet
+    }
+    setOpenWorkerId(row.id)
+  }
   const subagentByCallRef =useRef<ReadonlyMap<string, string>>(new Map())
   const subagentByCall = useMemo(() => {
     void session.journalVersion
@@ -149,20 +179,6 @@ export function AgentChatPane({ paneId, tab }: AgentChatPaneProps) {
         }}
       />
 
-      {/* Docks share the transcript's and composer's right reserve (outline rail) so all line up. */}
-      <div style={reserveRight > 0 ? { paddingRight: reserveRight } : undefined} className="shrink-0 empty:hidden">
-        {/* Background Tasks Dock */}
-        <BackgroundTasksDock
-          tasks={backgroundTasks}
-          onStopTask={handleStopBackgroundTask}
-          onStopAll={handleStopAllBackgroundTasks}
-          onOpenSubagent={setOpenSubagentId}
-        />
-
-        {/* Orchestration workers (subagents delegated through Orca) */}
-        <WorkerDock rows={workerRows} onOpen={(row) => setOpenWorkerId(row.id)} />
-      </div>
-
       {/* Queued Messages Rail */}
       <QueuedMessagesRail
         messages={queuedMessages}
@@ -179,7 +195,24 @@ export function AgentChatPane({ paneId, tab }: AgentChatPaneProps) {
 
       <RecoveryCards recovery={session.recovery} />
 
-      <ChatComposer session={session} tab={tab} paneId={paneId} reserveRight={reserveRight} />
+      <ChatComposer
+        session={session}
+        tab={tab}
+        paneId={paneId}
+        reserveRight={reserveRight}
+        dock={
+          <>
+            <BackgroundTasksDock
+              bare
+              tasks={backgroundTasks}
+              onStopTask={handleStopBackgroundTask}
+              onStopAll={handleStopAllBackgroundTasks}
+              onOpenSubagent={setOpenSubagentId}
+            />
+            <WorkerDock bare rows={workerRows} onOpen={onOpenWorker} />
+          </>
+        }
+      />
 
       {openWorker && <WorkerSheet row={openWorker} onClose={() => setOpenWorkerId(null)} />}
       {openSubagentId && (

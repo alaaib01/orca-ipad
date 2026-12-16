@@ -108,12 +108,12 @@ function label(row: WorkerDockRow): string {
   return row.title || row.name || row.dispatchId
 }
 
-export function WorkerDock({ rows, onOpen }: { rows: WorkerDockRow[]; onOpen: (row: WorkerDockRow) => void }) {
+export function WorkerDock({ rows, onOpen, bare }: { rows: WorkerDockRow[]; onOpen: (row: WorkerDockRow) => void; bare?: boolean }) {
   const [open, setOpen] = useState(true)
   if (rows.length === 0) return null
   const active = rows.filter((r) => WORKING.has(r.state)).length
   return (
-    <div className="px-3 sm:px-5 mb-1.5 shrink-0">
+    <div className={bare ? 'mb-1.5 shrink-0' : 'px-3 sm:px-5 mb-1.5 shrink-0'}>
       <div data-worker-dock className="orca-chat-reading-column rounded-xl border border-border/80 bg-surface/65 text-[11px] overflow-hidden">
         <button
           type="button"

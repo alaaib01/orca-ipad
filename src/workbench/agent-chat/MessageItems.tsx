@@ -1146,12 +1146,15 @@ export function BackgroundTasksDock({
   tasks,
   onStopTask,
   onStopAll,
-  onOpenSubagent
+  onOpenSubagent,
+  bare
 }: {
   tasks: AgentSessionBackgroundTask[]
   onStopTask: (task: AgentSessionBackgroundTask) => void
   onStopAll: () => void
   onOpenSubagent?: (agentId: string) => void
+  /** Hosted inside the composer's column: no side padding of its own. */
+  bare?: boolean
 }) {
   const [open, setOpen] = useState(true)
   const active = tasks.filter(backgroundTaskIsActive)
@@ -1159,7 +1162,7 @@ export function BackgroundTasksDock({
   const stoppable = active.filter(backgroundTaskStoppable)
 
   return (
-    <div className="px-3 sm:px-5 mb-1.5 shrink-0">
+    <div className={bare ? 'mb-1.5 shrink-0' : 'px-3 sm:px-5 mb-1.5 shrink-0'}>
       <div
         data-background-tasks-dock
         className="orca-chat-reading-column rounded-xl border border-border/80 bg-surface/65 text-[11px] overflow-hidden"

@@ -53,6 +53,8 @@ interface ChatComposerProps {
   /** The pane holding this tab; its active tab decides whether this composer is on screen. */
   paneId?: string
   reserveRight?: number
+  /** Docks shown above the input, inside its column so both share one left and right edge. */
+  dock?: React.ReactNode
 }
 
 /** Whether `tabId` is the tab its pane shows (inactive tabs stay mounted, hidden with CSS). */
@@ -88,7 +90,7 @@ function useCoarsePointer(): boolean {
 }
 
 /** Prompt suggestion, slash/@ popovers, refiner, attachment chips, textarea and Send/Queue/Stop. */
-export function ChatComposer({ session, tab, paneId, reserveRight = 0 }: ChatComposerProps) {
+export function ChatComposer({ session, tab, paneId, reserveRight = 0, dock }: ChatComposerProps) {
   const tabShown = useTabShown(paneId, tab.id)
   const [dragOverComposer, setDragOverComposer] = useState(false)
   const [libraryOpen, setLibraryOpen] = useState(false)
@@ -580,6 +582,7 @@ export function ChatComposer({ session, tab, paneId, reserveRight = 0 }: ChatCom
         returnFocusRef={composerRef}
       />}
       <div className="orca-chat-reading-column relative">
+      {dock}
       {/* Show the suggestion once. Inserting it never sends it. */}
       {promptSuggestion && !streaming && !input && (
         <div className="orca-chat-stream mx-auto mb-2 flex items-center gap-1.5">
