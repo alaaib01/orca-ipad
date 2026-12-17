@@ -1407,11 +1407,11 @@ export function ContextSidebar({ tier, onNavigate }: ContextSidebarProps) {
         )}
       </div>
 
-      {/* Scrollable Sidebar Body */}
-      <div className="flex-1 min-h-0 overflow-y-auto orca-scroll overscroll-contain px-2.5 py-3 space-y-4 pb-safe">
+      {/* Sidebar body: not scrollable itself; only the project list inside scrolls */}
+      <div className="flex-1 min-h-0 flex flex-col gap-4 px-2.5 pt-3 overflow-hidden">
         {/* Compact-only Core Views quick nav */}
         {tier === 'compact' && (
-          <section className="space-y-1.5">
+          <section className="space-y-1.5 shrink-0">
             <div className="px-2 text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
               Core Views
             </div>
@@ -1446,7 +1446,7 @@ export function ContextSidebar({ tier, onNavigate }: ContextSidebarProps) {
 
         {/* Pinned Worktrees Quick-Access Section */}
         {pinnedWorktrees.length > 0 && (
-          <section className="space-y-1">
+          <section className="space-y-1 shrink-0 max-h-[30%] overflow-y-auto orca-scroll overscroll-contain">
             <button
               type="button"
               onClick={() => setPinnedOpen((v) => !v)}
@@ -1468,7 +1468,7 @@ export function ContextSidebar({ tier, onNavigate }: ContextSidebarProps) {
         )}
 
         {/* Projects & Project Groups */}
-        <section className="space-y-2">
+        <section className="flex-1 min-h-0 flex flex-col gap-2">
           {/* Header Bar with Add Menu (+), Options, Collapse/Expand All, Scroll-to-Active & Refresh */}
           <div className="flex items-center justify-between px-1 relative" data-sidebar-menu-root="true">
             <div className="flex items-center gap-1.5 min-w-0">
@@ -1704,6 +1704,8 @@ export function ContextSidebar({ tier, onNavigate }: ContextSidebarProps) {
             </div>
           )}
 
+          {/* Only the project list scrolls; header, filter and errors stay pinned */}
+          <div className="flex-1 min-h-0 overflow-y-auto orca-scroll overscroll-contain pb-safe">
           {loading && projectNodes.length === 0 && projectGroups.length === 0 ? (
             <LoadingState compact label="Loading projects…" />
           ) : groupedSections.length === 0 && ungroupedProjects.length === 0 ? (
@@ -1993,6 +1995,7 @@ export function ContextSidebar({ tier, onNavigate }: ContextSidebarProps) {
               )}
             </div>
           )}
+          </div>
         </section>
       </div>
 

@@ -31,7 +31,7 @@ import {
   cn,
 } from '@/components/ui';
 import { PageFrame } from '../PageShell';
-import { normalizeCommitsResponse, normalizeRefs } from '../fork/git-control/types';
+import { normalizeCommitsResponse, normalizeRefs, normalizeWorkingStatus } from '../fork/git-control/types';
 
 type MergeState = 'checking' | 'merged' | 'unmerged' | 'unknown';
 
@@ -45,6 +45,38 @@ interface WtSession {
 
 const BASELINE_FALLBACKS = ['origin/main', 'main', 'origin/master', 'master'];
 const SELECTED_REPO_KEY = 'orca.worktreeManager.repoId';
+
+/**
+ * Are the branch's changes already in the baseline? Works for merges and squash merges.
+ * The host rejects `a..b` ranges, so find the merge-base from the two histories, then compare
+ * the files the branch changed since the merge-base with the files that still differ from the baseline.
+ */
+async function branchMergeState(repoPath: string, base: string, branch: string): Promise<MergeState> {
+  try {
+    const [baseLog, branchLog] = await Promise.all([
+      forkApi.gitControl.log(repoPath, { ref: base, limit: 500 }),
+      forkApi.gitControl.log(repoPath, { ref: branch, limit: 500 }),
+    ]);
+    const baseHashes = new Set(normalizeCommitsResponse(baseLog).commits.map((c) => c.hash));
+    const branchCommits = normalizeCommitsResponse(branchLog).commits;
+    const idx = branchCommits.findIndex((c) => baseHashes.has(c.hash));
+    if (idx === 0) return 'merged'; // branch tip is already in the baseline
+    if (idx === -1) return 'unknown'; // no common commit within the window
+    const files = async (from: string, to: string) => {
+      const res = await forkApi.gitControl.call<{ files?: unknown }>({ op: 'compareCommits', cwd: repoPath, fromHash: from, toHash: to });
+      return (Array.isArray(res?.files) ? res.files : []).flatMap((f) => {
+        const r = f as { path?: unknown; oldPath?: unknown };
+        return [r.path, r.oldPath].filter((p): p is string => typeof p === 'string' && p.length > 0);
+      });
+    };
+    const own = await files(branchCommits[idx].hash, branch);
+    if (own.length === 0) return 'merged';
+    const stillDiffering = new Set(await files(branch, base));
+    return own.some((p) => stillDiffering.has(p)) ? 'unmerged' : 'merged';
+  } catch {
+    return 'unknown';
+  }
+}
 
 function shortBranch(branch: string | undefined | null): string {
   return (branch ?? '').replace(/^refs\/heads\//, '');
@@ -80,7 +112,7 @@ function matchWorktree(
 type Confirm =
   | { type: 'kill'; session: WtSession }
   | { type: 'killAll'; worktree: WorktreeSummary; sessions: WtSession[] }
-  | { type: 'remove'; worktree: WorktreeSummary; sessions: WtSession[]; merge: MergeState };
+  | { type: 'remove'; worktree: WorktreeSummary; sessions: WtSession[]; merge: MergeState; dirty: number | null };
 
 export function WorktreeManagerPage() {
   const connStatus = useConnectionStore((s) => s.status);
@@ -108,7 +140,9 @@ export function WorktreeManagerPage() {
   const [confirm, setConfirm] = useState<Confirm | null>(null);
   const [force, setForce] = useState(false);
   const [busy, setBusy] = useState<string | null>(null);
+  const [dirty, setDirty] = useState<Record<string, number | null>>({});
   const loadSeq = useRef(0);
+  const dirtySeq = useRef(0);
 
   const repoWorktrees = useMemo(
     () =>
@@ -238,20 +272,36 @@ export function WorktreeManagerPage() {
       repoWorktrees.map(async (w) => {
         const branch = shortBranch(w.branch);
         let state: MergeState = 'unknown';
-        // `git log` answers an unknown ref with an empty list, which would read as merged: require the branch to exist.
         const known = !names || names.has(branch);
         if (known && branch && !(w.isMain || w.isMainWorktree) && branch !== base.replace(/^origin\//, '')) {
-          try {
-            const res = await forkApi.gitControl.log(repo.path, { ref: `${base}..${branch}`, limit: 1 });
-            state = normalizeCommitsResponse(res).commits.length === 0 ? 'merged' : 'unmerged';
-          } catch {
-            state = 'unknown';
-          }
+          state = await branchMergeState(repo.path, base, branch);
         }
         if (seq === loadSeq.current) setMerge((prev) => ({ ...prev, [w.id]: state }));
       })
     );
   }, [repo, repoWorktrees, connStatus]);
+
+  // Uncommitted files per worktree, read live from git (null = could not read).
+  const checkDirty = useCallback(async () => {
+    if (connStatus !== 'connected') return;
+    const seq = ++dirtySeq.current;
+    await Promise.all(
+      repoWorktrees.map(async (w) => {
+        let count: number | null = null;
+        try {
+          const st = normalizeWorkingStatus(await forkApi.gitControl.status(w.path));
+          count = st.staged.length + st.unstaged.length + st.untracked.length + st.conflicted.length;
+        } catch {
+          count = null;
+        }
+        if (seq === dirtySeq.current) setDirty((prev) => ({ ...prev, [w.id]: count }));
+      })
+    );
+  }, [repoWorktrees, connStatus]);
+
+  useEffect(() => {
+    void checkDirty();
+  }, [checkDirty]);
 
   useEffect(() => {
     void checkMerges();
@@ -261,6 +311,7 @@ export function WorktreeManagerPage() {
     setError(null);
     await Promise.all([refreshWorkspaces(), loadSessions()]);
     void checkMerges();
+    void checkDirty();
   };
 
   const killSession = async (s: WtSession) => {
@@ -313,7 +364,8 @@ export function WorktreeManagerPage() {
       body:
         `Kills ${c.sessions.length} session(s), then deletes the worktree folder at ${c.worktree.path}.` +
         (c.merge === 'unmerged' ? ' This branch is NOT merged into the baseline: its commits stay only in the branch.' : '') +
-        (c.merge === 'unknown' ? ' Merge state is unknown.' : ''),
+        (c.merge === 'unknown' ? ' Merge state is unknown.' : '') +
+        (c.dirty ? ` It has ${c.dirty} uncommitted file(s) that will be lost.` : ''),
       button: 'Remove worktree',
     };
   };
@@ -390,7 +442,7 @@ export function WorktreeManagerPage() {
                           (ms === 'checking' ? (
                             <Badge variant="neutral" className="text-[10px] shrink-0">Checking…</Badge>
                           ) : ms === 'merged' ? (
-                            <Badge variant="success" className="text-[10px] shrink-0">Merged</Badge>
+                            <Badge variant="success" className="text-[10px] shrink-0" title="Its changes already exist in the baseline">Merged</Badge>
                           ) : ms === 'unmerged' ? (
                             <Badge variant="warning" className="text-[10px] shrink-0">Not merged</Badge>
                           ) : (
@@ -398,10 +450,15 @@ export function WorktreeManagerPage() {
                               Merge unknown
                             </Badge>
                           ))}
+                        {!isMain && ms === 'merged' && dirty[w.id] === 0 && (
+                          <Badge variant="success" className="text-[10px] shrink-0">Safe to delete</Badge>
+                        )}
                       </div>
                       <div className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5 text-[11px] text-muted-foreground">
                         <span className="font-mono truncate max-w-full" title={w.path}>{w.path.split('/').slice(-2).join('/')}</span>
-                        {Boolean(w.dirtyCount) && <span className="text-warning">{w.dirtyCount} changed</span>}
+                        {(dirty[w.id] ?? w.dirtyCount) ? (
+                          <span className="text-warning">{dirty[w.id] ?? w.dirtyCount} uncommitted</span>
+                        ) : null}
                         {Boolean(w.ahead) && <span>↑{w.ahead}</span>}
                         {Boolean(w.behind) && <span>↓{w.behind}</span>}
                         <span>{sessions.length === 0 ? 'idle' : `${sessions.length} session${sessions.length === 1 ? '' : 's'}`}</span>
@@ -425,7 +482,7 @@ export function WorktreeManagerPage() {
                           icon={<Trash2 className="w-3 h-3" />}
                           onClick={() => {
                             setForce(false);
-                            setConfirm({ type: 'remove', worktree: w, sessions, merge: ms });
+                            setConfirm({ type: 'remove', worktree: w, sessions, merge: ms, dirty: dirty[w.id] ?? w.dirtyCount ?? null });
                           }}
                         >
                           Remove

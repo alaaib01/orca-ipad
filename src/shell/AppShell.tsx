@@ -9,6 +9,7 @@ import {
   useWorkspaceStore,
 } from '@/state';
 import type { TopLevelViewId } from '@/state';
+import { ensureClaudeChromeDefault } from '@/state/claudeChromeDefault';
 import { nativeBridge } from '@/native/bridge';
 import type { HardwareShortcutEvent } from '@/native/bridge';
 import { loadPushPrefs, syncPushRegistrationWithHost } from '@/native/push';
@@ -150,6 +151,7 @@ export function AppShell() {
   useEffect(() => {
     if (status === 'connected') {
       void useWorkspaceStore.getState().refresh();
+      void ensureClaudeChromeDefault();
       const prefs = loadPushPrefs();
       if (prefs.enabled && nativeBridge.isNativeIPad) {
         void syncPushRegistrationWithHost(prefs).catch(() => {});

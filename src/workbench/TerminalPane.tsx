@@ -250,6 +250,7 @@ export function TerminalPane({ paneId, tab }: TerminalPaneProps) {
   const [selectedText, setSelectedText] = useState('');
   const [showHandles, setShowHandles] = useState(false);
   const [overlayLayout, setOverlayLayout] = useState<OverlayLayout | null>(null);
+  const [scrolledUp, setScrolledUp] = useState(false);
   const [copiedFlash, setCopiedFlash] = useState(false);
   const [refinerOpen, setRefinerOpen] = useState(false);
 
@@ -322,6 +323,21 @@ export function TerminalPane({ paneId, tab }: TerminalPaneProps) {
   /** Upload scope for images pasted into this terminal. */
   const imageUploadIdRef = useRef(generateAgentSessionId());
 
+  /** Upload a copied image to the host and paste its path: the CLI (Claude Code) loads the path as an attachment. */
+  const pasteImage = useCallback(async (image: Blob, name?: string) => {
+    try {
+      const ext = image.type.split('/')[1]?.replace(/[^a-z0-9]/gi, '') || 'png';
+      const uploaded = await agentApi.uploadAttachment(imageUploadIdRef.current, {
+        name: name && name !== 'image.png' ? name : `pasted-${Date.now()}.${ext}`,
+        bytes: new Uint8Array(await image.arrayBuffer()),
+      });
+      xtermRef.current?.paste(uploaded.path);
+      nativeBridge.haptic('success');
+    } catch {
+      nativeBridge.haptic('error');
+    }
+  }, []);
+
   const handlePaste = useCallback(async () => {
     const text = await nativeBridge.readText();
     if (text && pasteGuardRef.current.accept(text)) {
@@ -330,8 +346,26 @@ export function TerminalPane({ paneId, tab }: TerminalPaneProps) {
       if (term) term.paste(text);
       else sendInput(text);
       nativeBridge.haptic('light');
+      return;
     }
-  }, [sendInput]);
+    if (text) return;
+    // No text on the clipboard: it may hold an image.
+    try {
+      for (const item of (await navigator.clipboard?.read?.()) ?? []) {
+        const type = item.types.find((t) => t.startsWith('image/'));
+        if (type) {
+          await pasteImage(await item.getType(type));
+          return;
+        }
+      }
+    } catch {
+      /* clipboard image read denied or unsupported */
+    }
+  }, [sendInput, pasteImage]);
+  const pasteImageRef = useRef(pasteImage);
+  pasteImageRef.current = pasteImage;
+  const handlePasteRef = useRef(handlePaste);
+  handlePasteRef.current = handlePaste;
 
   const recomputeOverlayLayout = useCallback(() => {
     const term = xtermRef.current;
@@ -835,23 +869,18 @@ export function TerminalPane({ paneId, tab }: TerminalPaneProps) {
       // which the CLI loads as an image attachment.
       const image = text
         ? null
-        : Array.from(e.clipboardData?.items ?? [])
+        : (Array.from(e.clipboardData?.items ?? [])
             .find((item) => item.kind === 'file' && item.type.startsWith('image/'))
-            ?.getAsFile();
+            ?.getAsFile() ??
+            Array.from(e.clipboardData?.files ?? []).find((f) => f.type.startsWith('image/')) ??
+            null);
       if (image) {
-        void (async () => {
-          try {
-            const ext = image.type.split('/')[1]?.replace(/[^a-z0-9]/gi, '') || 'png';
-            const uploaded = await agentApi.uploadAttachment(imageUploadIdRef.current, {
-              name: image.name && image.name !== 'image.png' ? image.name : `pasted-${Date.now()}.${ext}`,
-              bytes: new Uint8Array(await image.arrayBuffer()),
-            });
-            term.paste(uploaded.path);
-            nativeBridge.haptic('success');
-          } catch {
-            nativeBridge.haptic('error');
-          }
-        })();
+        void pasteImageRef.current(image, image.name);
+        return;
+      }
+      if (!text) {
+        // Image-only clipboards sometimes arrive without file items: read the clipboard directly.
+        void handlePasteRef.current();
         return;
       }
       if (text && pasteGuardRef.current.accept(text)) term.paste(text);
@@ -930,6 +959,8 @@ export function TerminalPane({ paneId, tab }: TerminalPaneProps) {
     );
 
     const scrollDisp = term.onScroll(() => {
+      const b = term.buffer.active;
+      setScrolledUp(b.type === 'normal' && b.viewportY < b.baseY);
       if (selEndpointsRef.current) {
         recomputeOverlayLayout();
       }
@@ -2216,6 +2247,22 @@ export function TerminalPane({ paneId, tab }: TerminalPaneProps) {
               </div>
             )}
           </>
+        )}
+
+        {scrolledUp && (
+          <button
+            type="button"
+            aria-label="Scroll to bottom"
+            onPointerDown={(e) => e.preventDefault()}
+            onClick={() => {
+              xtermRef.current?.scrollToBottom();
+              setScrolledUp(false);
+              nativeBridge.haptic('selection');
+            }}
+            className="absolute right-3 bottom-3 z-20 w-9 h-9 rounded-full bg-card/90 border border-border shadow-lg flex items-center justify-center text-foreground active:scale-95"
+          >
+            <ChevronDown className="w-4 h-4" />
+          </button>
         )}
 
         {/* Floating Selection Action Pill (works for BOTH touch handles and trackpad/mouse selection) */}
